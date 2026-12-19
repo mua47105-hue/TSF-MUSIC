@@ -161,7 +161,11 @@ suspend fun fetchWithTimeout(
         return@suspendCancellableCoroutine
     }
     val timeoutMs = options.timeoutMs
-    val doFetch = options.fetchImpl ?: defaultFetch
+    // Route through effectiveFetch() so the documented NetworkRuntime.fetchImpl
+    // seam actually works (tests inject a bounded local fetch; production uses
+    // the real OkHttp default). Wiring the seam here is what keeps provider
+    // tests deterministic instead of silently hitting live endpoints.
+    val doFetch = options.fetchImpl ?: effectiveFetch()
     val ctrl = AbortController()
     val settled = AtomicBoolean(false)
     var timer: ScheduledFuture<*>? = null
