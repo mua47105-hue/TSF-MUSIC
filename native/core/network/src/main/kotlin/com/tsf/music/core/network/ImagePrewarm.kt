@@ -1,6 +1,10 @@
 package com.tsf.music.core.network
 
 import com.tsf.music.core.model.Track
+import kotlinx.coroutines.CancellationException
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.util.concurrent.Executors
 
 /**
  * IMAGE PREWARM (F3) + network kind mapping (FIX-B3, A47) — exact port
@@ -72,7 +76,33 @@ fun setImagePrefetcher(fn: ImagePrefetcher?) {
     injectedPrefetcher = fn
 }
 
-private fun nativePrefetch(uri: String): Boolean = false
+private val prefetchHttpClient: OkHttpClient by lazy { OkHttpClient.Builder().build() }
+
+/**
+ * Production image prefetch: a real GET that warms the connection and cache,
+ * dropping the body without materializing it. Transport failures are observed
+ * through [NetworkRuntime.bestEffortFailure] (G8) and never thrown into the
+ * player. Tests inject [setImagePrefetcherForTests] instead of hitting network.
+ */
+private fun nativePrefetch(uri: String): Boolean {
+    if (uri.isBlank()) return false
+    return try {
+        val request = Request.Builder().url(uri).get().build()
+        prefetchHttpClient.newCall(request).execute().use { response -> response.isSuccessful }
+    } catch (t: CancellationException) {
+        throw t
+    } catch (t: Throwable) {
+        NetworkRuntime.bestEffortFailure("image.prewarm.fetch", t)
+        false
+    }
+}
+
+/** Off-thread dispatcher so the player never blocks on network-state I/O (A47). */
+private val networkRefreshExecutor by lazy {
+    Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "tsf-network-kind-refresh").apply { isDaemon = true }
+    }
+}
 
 fun primeImagePrewarm(queue: List<Track>, activeIndex: Int, now: Long = NetworkRuntime.nowMs()) {
     val active = queue.getOrNull(activeIndex) ?: return
@@ -82,9 +112,18 @@ fun primeImagePrewarm(queue: List<Track>, activeIndex: Int, now: Long = NetworkR
     primedForId = active.id
     primedFingerprint = fingerprint
     if (sameTrackNewQueue) done.clear()
-    // Throttled; the cached kind gates this prime (A47 wiring also uses
-    // the explicit force=true refresh at boot).
-    kotlinx.coroutines.runBlocking { refreshNetworkKind(false) }
+    // Throttled; the cached kind gates this prime (A47 boot wiring calls the
+    // explicit force=true refresh separately). Dispatch off the caller thread:
+    // the player must never block on ConnectivityManager / provider I/O.
+    if (networkStateProvider != null) {
+        networkRefreshExecutor.execute {
+            try {
+                kotlinx.coroutines.runBlocking { refreshNetworkKind(false) }
+            } catch (t: Throwable) {
+                NetworkRuntime.bestEffortFailure("network.kind.refresh", t)
+            }
+        }
+    }
     val uris = imagePrefetchUris(queue, activeIndex, NetworkRuntime.dataSaverActive, currentNetworkKind())
     val prefetch = injectedPrefetcher ?: ImagePrefetcher { uri -> nativePrefetch(uri) }
     for (uri in uris) {
@@ -128,6 +167,10 @@ suspend fun refreshNetworkKind(force: Boolean = false) {
     if (provider == null) {
         networkModuleFailed = true
         cachedNetworkKind = "unknown"
+        NetworkRuntime.bestEffortFailure(
+            "network.kind.missing",
+            IllegalStateException("network state provider is not installed"),
+        )
         return
     }
     try {
@@ -139,8 +182,13 @@ suspend fun refreshNetworkKind(force: Boolean = false) {
             "NONE" -> "none"
             else -> "unknown"
         }
-    } catch (_: Throwable) {
-        // transient — keep the last-known kind; next window retries
+        networkModuleFailed = false
+    } catch (t: CancellationException) {
+        throw t // cancellation is control flow, never a transient provider failure
+    } catch (t: Throwable) {
+        // transient — keep the last-known kind; next window retries. Reported
+        // so the degradation is observable (G8) instead of silently swallowed.
+        NetworkRuntime.bestEffortFailure("network.kind", t)
     }
 }
 

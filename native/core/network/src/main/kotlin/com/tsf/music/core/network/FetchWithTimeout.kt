@@ -60,8 +60,9 @@ class AbortSignal {
         for (fn in toFire) {
             try {
                 fn()
-            } catch (_: Throwable) {
-                /* abort listeners are best-effort */
+            } catch (t: Throwable) {
+                // Abort listeners are best-effort, but never silently swallowed (G8).
+                NetworkRuntime.bestEffortFailure("fetch.abortListener", t)
             }
         }
     }
@@ -132,7 +133,7 @@ val defaultFetch: FetchFn = FetchFn { url, init, signal ->
             call.execute()
         }
         val text = kotlinx.coroutines.withContext(Dispatchers.IO) {
-            response.use { it.body?.string() ?: "" }
+            response.use { it.body.string() }
         }
         FetchResponse(response.code, text)
     } finally {

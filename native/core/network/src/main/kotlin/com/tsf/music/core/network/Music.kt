@@ -94,8 +94,11 @@ suspend fun rememberResolve(deps: SearchLearnDeps, normalizedQuery: String, trac
                 .forEach { map.remove(it) }
         }
         deps.kvSet(FRAGMENT_KEY, JsonObject(map))
-    } catch (_: Throwable) {
-        /* learning is best-effort by contract */
+    } catch (t: CancellationException) {
+        throw t
+    } catch (t: Throwable) {
+        // Learning is best-effort by contract — but reported, never silent.
+        NetworkRuntime.bestEffortFailure("search.learn.persist", t)
     }
 }
 
@@ -741,8 +744,9 @@ suspend fun runRescueLadder(
             if (tracks.isNotEmpty()) return RescueOutcome(tracks, rung)
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Throwable) {
-            /* rung failure = no row; keep climbing */
+        } catch (t: Throwable) {
+            // A failed rung yields no row; report it and keep climbing.
+            NetworkRuntime.bestEffortFailure("rescue.rung", t)
         }
     }
     return RescueOutcome(emptyList(), null)
@@ -856,8 +860,9 @@ suspend fun searchMusicV2(query: String, opts: SearchV2Options = SearchV2Options
             if (originTracks.isNotEmpty()) pools.add(Pool("origin", originTracks))
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Throwable) {
-            /* origin resolve is opportunistic */
+        } catch (t: Throwable) {
+            // Origin expansion is opportunistic; the primary pool is intact.
+            NetworkRuntime.bestEffortFailure("search.origin.resolve", t)
         }
     }
 
@@ -1086,8 +1091,9 @@ suspend fun searchMusicV2(query: String, opts: SearchV2Options = SearchV2Options
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Throwable) {
-                /* rung failed — keep climbing */
+            } catch (t: Throwable) {
+                // A failed relaxation rung is reported; the ladder continues.
+                NetworkRuntime.bestEffortFailure("relaxation.rung", t)
             }
         }
     }

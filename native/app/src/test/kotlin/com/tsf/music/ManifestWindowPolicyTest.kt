@@ -76,8 +76,8 @@ class ManifestWindowPolicyTest {
         val metas = application.children("meta-data")
         val maxAspect = metas.filter { it.attr("name") == "android.max_aspect" }
         assertEquals(1, maxAspect.size)
-        assertEquals("2.6", maxAspect.single().attr("value"))
-        assertEquals(2.6, "2.6".toDouble())
+        // Parse the ACTUAL manifest value (not a literal-vs-literal tautology).
+        assertEquals(2.6, maxAspect.single().attr("value")!!.toDouble())
     }
 
     @DisplayName("F31: all four compat-framework properties present exactly once, value false")

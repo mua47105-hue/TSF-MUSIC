@@ -1,5 +1,7 @@
 package com.tsf.music.core.network
 
+import kotlinx.coroutines.CancellationException
+
 import com.tsf.music.core.model.Collection
 import com.tsf.music.core.model.CollectionKind
 import com.tsf.music.core.model.SafetyFilter
@@ -452,8 +454,11 @@ suspend fun getAlbumTracks(albumId: String, title: String? = null): List<Track> 
                 if (!matchesAlbum) null else mapSaavnSong(it)
             }
             if (matches.isNotEmpty()) return dedupeRecordings(matches)
-        } catch (_: Throwable) {
-            // fall through to honest empty
+        } catch (t: CancellationException) {
+            throw t
+        } catch (t: Throwable) {
+            // Expand failure degrades to an honest empty pool, observably.
+            NetworkRuntime.bestEffortFailure("saavn.artist.expand", t)
         }
     }
     return emptyList()

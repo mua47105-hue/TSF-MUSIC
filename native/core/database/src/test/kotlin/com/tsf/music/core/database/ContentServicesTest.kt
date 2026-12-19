@@ -9,6 +9,9 @@ import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /** E5–E8/E12 — real SQLite CRUD with counted LRU eviction and serialized writes. */
 class ContentServicesTest {
@@ -93,6 +96,56 @@ class ContentServicesTest {
             assertEquals(1000, svc.count())
             assertNotNull(svc.getStory("fresh"))
         }
+    }
+
+    @Test
+    @DisplayName("E5: concurrent rapid taps serialize — no lost updates, cap never exceeded")
+    fun e5ConcurrentMutations() {
+        db("concurrent.db").use { d ->
+            val svc = StoriesService(d)
+            val pool = Executors.newFixedThreadPool(8)
+            val start = CountDownLatch(1)
+            val tasks = ArrayList<java.util.concurrent.Future<*>>()
+            for (i in 1..200) {
+                tasks += pool.submit {
+                    start.await()
+                    svc.setStory("c$i", "text $i", i.toLong())
+                }
+            }
+            // 50 taps on ONE key: @Synchronized serialization keeps exactly one row.
+            for (i in 1..50) {
+                tasks += pool.submit {
+                    start.await()
+                    svc.setStory("same", "tap $i", i.toLong())
+                }
+            }
+            start.countDown()
+            tasks.forEach { it.get(60, TimeUnit.SECONDS) }
+            pool.shutdown()
+            assertTrue(pool.awaitTermination(60, TimeUnit.SECONDS))
+            assertEquals(201, svc.count())
+            assertEquals(1, svc.listStories().count { it.recordingKey == "same" })
+            for (i in 1..200) assertNotNull(svc.getStory("c$i"))
+        }
+    }
+
+    @Test
+    @DisplayName("E8: global cap 500 evicts oldest across recordings FIFO; note cap 120; no streamUrl field")
+    fun e8GlobalCap() {
+        db("global.db").use { d ->
+            val svc = BookmarksService(d)
+            for (i in 0 until 600) svc.add("r$i", (i + 1) * 1000L, "n$i", (i + 1) * 1000L)
+            assertEquals(500, svc.count())
+            val evicted = d.allBookmarks().count { b ->
+                b.recordingKey.removePrefix("r").toIntOrNull()?.let { it < 100 } == true
+            }
+            assertEquals(0, evicted, "oldest 100 must be evicted across recordings")
+            assertTrue(svc.list("r599").isNotEmpty(), "the just-saved row must survive")
+        }
+        assertEquals(120, ContentSanitizer.bookmarkNote("x".repeat(400)).length)
+        assertFalse(BookmarkRow::class.java.declaredFields.any {
+            it.name.contains("streamUrl", ignoreCase = true)
+        })
     }
 
     @Test

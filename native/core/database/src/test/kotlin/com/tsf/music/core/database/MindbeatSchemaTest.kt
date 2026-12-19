@@ -63,16 +63,54 @@ class MindbeatSchemaTest {
     }
 
     @Test
+    @DisplayName("E1: EXPLAIN proves each hot-path index is used (never SCAN)")
+    fun e1IndexesAreUsed() {
+        val path = dir.resolve("explain.db").toString()
+        MindbeatDb(path).use { db ->
+            for (i in 0 until 40) {
+                db.appendEvent("e$i", 100L + i, if (i % 2 == 0) "play" else "skip", "s$i", "t$i", "{}")
+            }
+            fun plan(sql: String, vararg args: Any?) =
+                db.connection.queryAll("EXPLAIN QUERY PLAN $sql", *args) { it.getString("detail") }
+
+            val byTrack = plan("SELECT * FROM events WHERE trackId = ? AND ts > ?", "t1", 0L)
+            assertTrue(byTrack.any { it.contains("USING INDEX idx_events_track_ts") }, byTrack.toString())
+            assertFalse(byTrack.any { it.contains("SCAN events") }, byTrack.toString())
+            val byType = plan("SELECT * FROM events WHERE type = ? AND ts > ?", "play", 0L)
+            assertTrue(byType.any { it.contains("USING INDEX idx_events_type_ts") }, byType.toString())
+            val bySession = plan("SELECT * FROM events WHERE sessionId = ?", "s1")
+            assertTrue(bySession.any { it.contains("USING INDEX idx_events_session") }, bySession.toString())
+        }
+    }
+
+    @Test
+    @DisplayName("E1: kv flag is probed before sqlite_master and raised only after index creates")
+    fun e1ProbeOrder() {
+        val queries = ArrayList<String>()
+        SqliteTrace.onQuery = { queries.add(it) }
+        try {
+            MindbeatDb(dir.resolve("order.db").toString()).use { /* open is the behaviour under test */ }
+        } finally {
+            SqliteTrace.reset()
+        }
+        val kvAt = queries.indexOfFirst { it.startsWith("SELECT value FROM kv") }
+        val masterAt = queries.indexOfFirst { it.contains("sqlite_master") }
+        assertTrue(kvAt >= 0 && masterAt > kvAt, "flag probe must precede sqlite_master: $queries")
+        val firstCreate = queries.indexOfFirst { it.contains("CREATE INDEX IF NOT EXISTS idx_events_track_ts") }
+        // The flag key is a bound argument, not part of the SQL text.
+        val raiseFlag = queries.indexOfFirst { it.startsWith("INSERT OR REPLACE INTO kv") }
+        assertTrue(firstCreate in 0 until raiseFlag, "flag raised before creates: $queries")
+    }
+
+    @Test
     @DisplayName("E1: degraded-but-open failures are reported, never silently swallowed (G8)")
     fun e1DegradedIsObservable() {
         val seen = ArrayList<String>()
         DatabaseRuntime.onDegraded = { stage, _ -> seen.add(stage) }
-        try {
-            DatabaseRuntime.degraded("test.migration", IllegalStateException("boom"))
-            assertEquals(listOf("test.migration"), seen)
-        } finally {
-            DatabaseRuntime.resetForTests()
-        }
-        assertFalse(DatabaseRuntime.onDegraded != null)
+        DatabaseRuntime.degraded("test.migration", IllegalStateException("boom"))
+        assertEquals(listOf("test.migration"), seen)
+        DatabaseRuntime.resetForTests()
+        DatabaseRuntime.degraded("after.reset", IllegalStateException("boom2"))
+        assertEquals(listOf("test.migration"), seen) // observer truly detached after reset
     }
 }

@@ -35,6 +35,14 @@ APK_RELEASE_URL = "https://github.com/mua47105-hue/TSF-MUSIC/releases/tag/nightl
 START_MARKER = "<!-- TELEMETRY:START -->"
 END_MARKER = "<!-- TELEMETRY:END -->"
 
+# Audit-reverted IDs (AUDIT_LOG.md @ 2f31996). A passing display name alone is
+# NOT evidence: these IDs remain uncounted until the owning module ships real
+# Kotlin code AND a lock test exercising the full clause. Remove an ID from
+# this set only in the same commit that restores its [x] in WHATS_NOT_BUILT.md.
+REVERTED_IDS = {
+    "A33", "A47", "C3", "E1", "E3", "E4", "E5", "E8", "E9", "E12", "G8",
+}
+
 
 def load_canonical_invariants(doc_path: Path) -> set[str]:
     if not doc_path.exists():
@@ -85,18 +93,33 @@ def scan_kotlin_anti_cheat(native_dir: Path) -> list[dict]:
 
             if re.search(r"\bTODO\s*\(", code):
                 violations.append({"file": rel, "line": lineno, "rule": "NO_TODO_STUB", "snippet": raw_line.strip()[:120]})
+            if re.search(r"\bTODO\s*:|\bFIXME\b", raw_line):
+                violations.append({"file": rel, "line": lineno, "rule": "NO_TODO_COMMENT", "snippet": raw_line.strip()[:120]})
             if re.search(r"\bNotImplementedError\b", code):
                 violations.append({"file": rel, "line": lineno, "rule": "NO_NOT_IMPLEMENTED", "snippet": raw_line.strip()[:120]})
+            # A one-line expression-bodied Boolean function returning the
+            # literal `false` is a production no-op stub (e.g. nativePrefetch).
+            if re.search(r"\bfun\s+\w+\s*\([^)]*\)\s*:\s*Boolean\s*=\s*false\b", code):
+                violations.append({"file": rel, "line": lineno, "rule": "NO_FALSE_STUB", "snippet": raw_line.strip()[:120]})
 
             # Determinism law: no kotlin.random.Random or java.util.Random in mindbeat/audio main sources
             if ("/core/mindbeat/src/main/" in rel or "/core/audio/src/main/" in rel):
                 if re.search(r"\b(kotlin\.random\.Random|java\.util\.Random|ThreadLocalRandom)\b", code):
                     violations.append({"file": rel, "line": lineno, "rule": "DETERMINISM_NO_RANDOM", "snippet": raw_line.strip()[:120]})
 
-        # Multi-line empty catch detector: catch (...) { } with only whitespace/comments inside
-        for m in re.finditer(r"catch\s*\([^)]*\)\s*\{\s*\}", text):
-            lineno = text[: m.start()].count("\n") + 1
-            violations.append({"file": rel, "line": lineno, "rule": "NO_EMPTY_CATCH", "snippet": m.group(0).replace("\n", " ")[:120]})
+        # Catch bodies containing only whitespace and/or comments are silent
+        # failures, even though a regex for literally `{}` would pass them.
+        for m in re.finditer(r"catch\s*\([^)]*\)\s*\{([^}]*)\}", text, re.S):
+            body = re.sub(r"/\*.*?\*/", "", m.group(1), flags=re.S)
+            body = re.sub(r"//[^\n]*", "", body)
+            if body.strip() == "":
+                lineno = text[: m.start()].count("\n") + 1
+                violations.append({
+                    "file": rel,
+                    "line": lineno,
+                    "rule": "NO_SILENT_CATCH",
+                    "snippet": " ".join(m.group(0).split())[:120],
+                })
 
     return violations
 
@@ -127,7 +150,10 @@ def parse_junit_results(native_dir: Path, canonical_ids: set[str]) -> dict:
                 continue
             # Passing test: extract any canonical invariant IDs from name or classname
             combined = f"{tc.attrib.get('classname', '')} {tc.attrib.get('name', '')}"
-            for match in re.findall(r"(?<![A-Za-z0-9])([A-G]\d+)(?![A-Za-z0-9])", combined):
+            # Trailing '/' is excluded so "C3/C1 support" no longer credits C3.
+            for match in re.findall(r"(?<![A-Za-z0-9])([A-G]\d+)(?![A-Za-z0-9/])", combined):
+                if match in REVERTED_IDS:
+                    continue
                 if not canonical_ids or match in canonical_ids:
                     verified_ids.add(match)
 

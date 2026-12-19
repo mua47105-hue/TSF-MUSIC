@@ -63,8 +63,13 @@ class StoreKeysTest {
         assertFalse(StoreDefaults.smartShuffle(null))
         assertFalse(StoreDefaults.dataSaver(null))
         assertEquals("auto", StoreDefaults.hapticGenreMode(null))
+        assertEquals("auto", StoreDefaults.hapticGenreMode(""))
         assertEquals("auto", StoreDefaults.hapticGenreMode("random"))
-        assertEquals("on", StoreDefaults.hapticGenreMode("on"))
+        // TS truth (store.ts:433-436): only 'uniform'/'off' are valid; the
+        // legacy 'on' literal is corrupt data and must degrade to 'auto'.
+        assertEquals("auto", StoreDefaults.hapticGenreMode("on"))
+        assertEquals("uniform", StoreDefaults.hapticGenreMode("uniform"))
+        assertEquals("off", StoreDefaults.hapticGenreMode("off"))
         assertTrue(StoreDefaults.smartVolume(null))
         assertEquals(0, StoreDefaults.crossfade(null))
         assertEquals(1.0, StoreDefaults.playbackRate(null))

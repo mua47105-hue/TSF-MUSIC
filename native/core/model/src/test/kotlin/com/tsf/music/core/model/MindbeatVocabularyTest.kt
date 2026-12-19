@@ -83,7 +83,7 @@ class MindbeatVocabularyTest {
         assertEquals("Top result from the catalog", ReasonLines.forSearchCode(SearchReasonCode.PROVIDER_TOP))
     }
 
-    @DisplayName("C3/C1 support: reasonLine() fixed lines for all 9 decision codes")
+    @DisplayName("C1: reasonLine() fixed lines for all 9 decision codes")
     @Test
     fun decisionReasonLines() {
         assertEquals("Because you play Arijit Singh a lot", ReasonLines.forCode(ReasonCode.BECAUSE_PLAYED, "Arijit Singh"))

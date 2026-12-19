@@ -4,6 +4,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
 
@@ -59,6 +60,8 @@ class NetworkKindAndCopyTest {
     @Test
     @DisplayName("A47: transient state failure keeps last-known kind; injection overrides provider")
     fun a47TransientAndInjection() = runBlocking {
+        val seen = ArrayList<String>()
+        NetworkRuntime.onBestEffortFailure = { stage, _ -> seen.add(stage) }
         var calls = 0
         networkStateProvider = {
             calls++
@@ -68,6 +71,8 @@ class NetworkKindAndCopyTest {
         assertEquals("wifi", currentNetworkKind())
         refreshNetworkKind(force = true)
         assertEquals("wifi", currentNetworkKind()) // last-known retained
+        // The transient failure is observable, not silently swallowed (G8).
+        assertEquals(listOf("network.kind"), seen)
         assertFalse(isNetworkModuleFailed())
 
         setNetworkKindForTests("cellular")
@@ -75,6 +80,24 @@ class NetworkKindAndCopyTest {
         refreshNetworkKind(force = true)
         assertEquals("cellular", currentNetworkKind()) // injected wins, no provider call
         assertEquals(2, calls)
+    }
+
+    @Test
+    @DisplayName("G8/A47: missing network-state provider degrades to unknown and is reported")
+    fun a47MissingProviderIsObservable() = runBlocking {
+        networkStateProvider = null
+        setNetworkKindForTests("cellular")
+        refreshNetworkKind(force = true) // injected kind wins; no provider probe
+        assertEquals("cellular", currentNetworkKind())
+        assertFalse(isNetworkModuleFailed())
+
+        setNetworkKindForTests(null)
+        val seen = ArrayList<String>()
+        NetworkRuntime.onBestEffortFailure = { stage, _ -> seen.add(stage) }
+        refreshNetworkKind(force = true)
+        assertEquals("unknown", currentNetworkKind())
+        assertTrue(isNetworkModuleFailed())
+        assertEquals(listOf("network.kind.missing"), seen)
     }
 
     @Test

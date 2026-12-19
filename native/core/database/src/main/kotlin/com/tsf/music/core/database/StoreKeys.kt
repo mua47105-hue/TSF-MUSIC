@@ -43,8 +43,12 @@ object StoreDefaults {
     fun smartShuffle(v: Boolean?): Boolean = v == true
     fun dataSaver(v: Boolean?): Boolean = v == true
     fun reducedHaptics(v: Boolean?): Boolean = v == true
-    /** Corrupt / unknown haptic genre mode is honest 'auto'. */
-    fun hapticGenreMode(v: String?): String = if (v == "on" || v == "off") v else "auto"
+    /**
+     * Corrupt / unknown haptic genre mode is honest 'auto'. TS truth
+     * `src/storage/store.ts:433-436` accepts EXACTLY `uniform` / `off`;
+     * the legacy `on` literal is invalid and must degrade to `auto`.
+     */
+    fun hapticGenreMode(v: String?): String = if (v == "uniform" || v == "off") v else "auto"
     /** `null ⇒ true` for smart volume. */
     fun smartVolume(v: Boolean?): Boolean = v != false
     /** `null ⇒ 0` crossfade seconds. */

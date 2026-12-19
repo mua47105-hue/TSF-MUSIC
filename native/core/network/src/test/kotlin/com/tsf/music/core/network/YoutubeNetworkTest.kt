@@ -1,5 +1,6 @@
 package com.tsf.music.core.network
 
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import org.junit.jupiter.api.AfterEach
@@ -46,6 +47,36 @@ class YoutubeNetworkTest {
         noteYtFailure(t0)
         noteYtFailure(t0)
         assertFalse(ytAvailable(t0))
+    }
+
+    @Test
+    @DisplayName("A21: ytSearchMusicMore is gated to {tracks:[], error:true} BEFORE any request while disabled")
+    fun a21SearchMusicMoreDisabledGate() = runBlocking {
+        val t0 = 10_000L
+        NetworkRuntime.now = { t0 }
+        resetYtKillSwitch()
+        var requests = 0
+        NetworkRuntime.fetchImpl = FetchFn { _, _, _ ->
+            requests++
+            FetchResponse(200, """{"responseContext":{},"contents":{}}""")
+        }
+        // Three systemic failures latch the 1h soft-disable.
+        noteYtFailure(t0)
+        noteYtFailure(t0)
+        noteYtFailure(t0)
+        assertFalse(ytAvailable(t0))
+
+        val gated = ytSearchMusicMore("CONT-TOKEN")
+        assertTrue(gated.tracks.isEmpty())
+        assertEquals(true, gated.error)
+        assertEquals(0L, gated.latencyMs)
+        assertEquals(0, requests, "no request may be issued while soft-disabled")
+
+        // After cooldown a fresh window allows the request through again.
+        NetworkRuntime.now = { t0 + 3_600_000L }
+        assertTrue(ytAvailable())
+        ytSearchMusicMore("CONT-TOKEN")
+        assertTrue(requests > 0, "cooldown must restore the provider")
     }
 
     @Test

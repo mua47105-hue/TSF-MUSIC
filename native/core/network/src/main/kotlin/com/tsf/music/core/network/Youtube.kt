@@ -155,8 +155,10 @@ private suspend fun ensureSession(): String {
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Throwable) {
-            // offline — proceed without a visitor; rungs handle it
+        } catch (t: Throwable) {
+            // Offline: proceed without a visitor; rungs handle it, but the
+            // failure is reported rather than silently swallowed (G8).
+            NetworkRuntime.bestEffortFailure("youtube.visitor", t)
         }
         sessionVisitorData ?: ""
     }
@@ -274,8 +276,11 @@ private suspend fun innertube(
                         }
                     }
                 }
-            } catch (_: Throwable) {
-                // token best-effort
+            } catch (t: CancellationException) {
+                throw t
+            } catch (t: Throwable) {
+                // PO-token attachment is best-effort; provider stays tokenless.
+                NetworkRuntime.bestEffortFailure("youtube.poToken.attach", t)
             }
         }
     }
@@ -667,7 +672,10 @@ suspend fun ytSearchMusicMore(
     val remix = YT_CLIENTS.first { it.name == "WEB_REMIX" }
     val data: JsonElement = try {
         innertube("search", remix, mapOf("continuation" to continuation), signal)
-    } catch (_: Throwable) {
+    } catch (t: CancellationException) {
+        throw t
+    } catch (t: Throwable) {
+        NetworkRuntime.bestEffortFailure("youtube.search.more", t)
         return YtMoreResult(emptyList(), latencyMs = NetworkRuntime.nowMs() - t0, error = true)
     }
     val parsed = parseSearchRows(data)

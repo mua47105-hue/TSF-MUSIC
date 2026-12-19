@@ -1,10 +1,10 @@
 # What's Not Built — TSF Music Native Android Port (`v6.0.0`)
 
 <!-- TELEMETRY:START -->
-### Live CI Telemetry (`2026-12-19 20:04 UTC`)
-- **Verified Invariants (from real JUnit XML):** `71 / 220` [████░░░░░░░░] 32%
-- **Slice Coverage:** `A:47/47` · `B:1/27` · `C:2/50` · `D:0/44` · `E:12/12` · `F:7/32` · `G:2/8`
-- **JUnit Suite:** `149 passed` / `149 total` (`0 failed`, `0 skipped` across 28 XML reports)
+### Live CI Telemetry (`2026-12-19 21:46 UTC`)
+- **Verified Invariants (from real JUnit XML):** `60 / 220` [███░░░░░░░░░] 27%
+- **Slice Coverage:** `A:45/47` · `B:1/27` · `C:1/50` · `D:0/44` · `E:5/12` · `F:7/32` · `G:1/8`
+- **JUnit Suite:** `156 passed` / `156 total` (`0 failed`, `0 skipped` across 28 XML reports)
 - **Anti-Cheat Gate:** `PASS (0 stubs, 0 forbidden RNG)`
 - **Latest Debug APK:** [nightly-kotlin-debug Release](https://github.com/mua47105-hue/TSF-MUSIC/releases/tag/nightly-kotlin-debug)
 <!-- TELEMETRY:END -->
@@ -40,6 +40,17 @@ Full evidence per ID is in `AUDIT_LOG.md`. This was an audit-only pass: no produ
 - **Issues filed (deduplicated; no open issues existed before this pass):** #3 `P0-blocker`, #4–#11 `P1-bug`, #12–#13 `P2-gap`. No issue was closed by this audit.
 - **Manual corrected total:** **60 / 220**. `verify_invariants.py` still reports **71 / 220** / `PASS (0 regex hits)` because it counts IDs from passing JUnit display names (including the accidental C3 match at `MindbeatVocabularyTest.kt:86` and reverted IDs), and its anti-cheat regex misses comment-only catches and `nativePrefetch = false`; CI dashboard auto-updates may overwrite these manual counts until #11 is fixed.
 - **Concrete parity bug:** `StoreDefaults.hapticGenreMode` accepts `"on"` instead of TS `"uniform"` (`StoreKeys.kt:47`, locked wrong at `StoreKeysTest.kt:67`) — #4.
+
+### Audit-fix milestone (`2026-12-19` @ `21:46 UTC`, 156 green tests)
+
+Verified locally with `cd native && ./gradlew testDebugUnitTest assembleDebug --no-daemon` → BUILD SUCCESSFUL (97 tasks), **156 passed / 156 total**, and `python3 .github/scripts/verify_invariants.py` → exit 0. No invariant checkbox was re-checked: the P0 Android-wiring blocker (#3) is still open, so reverted IDs stay uncounted.
+
+- **#4 (haptic parity, root fixed):** `StoreDefaults.hapticGenreMode` now accepts exactly `uniform`/`off` (TS `store.ts:433-436`); `on`/null/empty/garbage ⇒ `auto`. `StoreKeysTest` locks all five cases. Round-trip + downstream haptics consumer land with the E4 store / Wave 5.
+- **#11 (anti-cheat + traceability, root fixed):** `verify_invariants.py` now (a) detects comment-only/whitespace catch bodies as `NO_SILENT_CATCH`, (b) detects expression-bodied `Boolean = false` stubs as `NO_FALSE_STUB`, (c) scans `TODO:`/`FIXME`, (d) excludes audit-reverted IDs and no longer credits `C3` from the `"C3/C1 support"` display name. Dashboard telemetry is now truthful: `60 / 220` (was falsely `71 / 220`). Seven previously hidden comment-only catches in `Music.kt`/`Saavn.kt`/`Youtube.kt` were replaced with `NetworkRuntime.bestEffortFailure(stage, cause)` plus cancellation rethrows.
+- **#11 (vacuous assertions removed):** `BestEffortFailureTest.g8NoObserverIsSafe` now captures the real FINE `LogRecord` + cause; `ManifestWindowPolicyTest` parses the actual `android.max_aspect` value (no literal-vs-literal tautology); `NetworkKindAndCopyTest` asserts the observable `network.kind` / `network.kind.missing` stage; added a direct `A21` `ytSearchMusicMore` pre-request gate test and exact E2 `session_snapshots`/FTS/`entry_key UNINDEXED`/index-column assertions. `MindbeatVocabularyTest` display name no longer inflates C3.
+- **#10 (E1/E3/E5/E8 lock tests hardened, no `[x]` restored yet):** E1 `EXPLAIN QUERY PLAN` proves each hot-path index is used (never `SCAN events`) and a `SqliteTrace` seam proves the kv flag is probed before `sqlite_master` and raised only after index creates; E3 drives the LIKE fallback through real `AppContentDb.noteSearch` (test seam) plus a 1000-note/`<10 ms` FTS budget; E5 adds an 8-thread/250-task concurrency lock test; E8 adds 500-cross-recording FIFO eviction + note cap 120 + no-`streamUrl` field lock.
+- **#9 (partial):** `nativePrefetch` is now a real OkHttp GET (no `= false` stub), `primeImagePrewarm` dispatches its state refresh off the caller thread, and transient/missing-provider failures are reported. Boot wiring in the player and the A33 WebView host remain pending.
+- **#12 (partial):** `FetchWithTimeout` abort-listener catch now reports via `bestEffortFailure`; the `Unnecessary safe call` compiler warning is gone. The `:core:database -> :core:network` layering inversion remains open.
 
 ## Exact Invariant Progress (60 / 220 verified in Kotlin — audit-corrected)
 

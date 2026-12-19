@@ -164,18 +164,31 @@ object MetaOverrides {
  * E1–E3 — `appcontent.db`. One file, its own connection, WAL + NORMAL.
  * FTS5 is optional: an unavailable build degrades to an honest LIKE scan.
  */
-class AppContentDb(path: String) : AutoCloseable {
+class AppContentDb(
+    path: String,
+    /** Test seam: simulate a build without FTS5 so the honest LIKE fallback
+     *  can be exercised through the real [noteSearch] path. Production never
+     *  sets this; the shipped default always attempts FTS5. */
+    private val ftsDisabledForTests: Boolean = false,
+) : AutoCloseable {
     val connection: Connection = openSqlite(path)
     val ftsAvailable: Boolean
 
     init {
         connection.execAll(TABLE_STATEMENTS)
         var fts = false
-        try {
-            connection.createStatement().use { it.execute(FTS_SCHEMA) }
-            fts = true
-        } catch (t: Throwable) {
-            DatabaseRuntime.degraded("appcontent.fts5", t)
+        if (ftsDisabledForTests) {
+            DatabaseRuntime.degraded(
+                "appcontent.fts5",
+                IllegalStateException("FTS5 disabled (test seam)"),
+            )
+        } else {
+            try {
+                connection.createStatement().use { it.execute(FTS_SCHEMA) }
+                fts = true
+            } catch (t: Throwable) {
+                DatabaseRuntime.degraded("appcontent.fts5", t)
+            }
         }
         ftsAvailable = fts
         if (fts) backfillIfEmpty()

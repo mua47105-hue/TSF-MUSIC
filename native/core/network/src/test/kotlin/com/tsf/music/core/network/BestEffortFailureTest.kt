@@ -3,10 +3,15 @@ package com.tsf.music.core.network
 import com.tsf.music.core.model.Track
 import com.tsf.music.core.model.TrackSource
 import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Assertions.assertDoesNotThrow
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
+import java.util.logging.Handler
+import java.util.logging.Level
+import java.util.logging.LogRecord
+import java.util.logging.Logger
 
 /**
  * G8 — defensive, observable failure handling. Best-effort provider work
@@ -58,10 +63,29 @@ class BestEffortFailureTest {
     }
 
     @Test
-    @DisplayName("G8: no observer installed means no crash — logged at FINE, caller unaffected")
+    @DisplayName("G8: with no observer the failure is still logged at FINE and never throws")
     fun g8NoObserverIsSafe() {
+        val logger = Logger.getLogger("com.tsf.music.core.network.best-effort")
+        val records = ArrayList<LogRecord>()
+        val handler = object : Handler() {
+            override fun publish(record: LogRecord) { records.add(record) }
+            override fun flush() {}
+            override fun close() {}
+        }
+        val oldLevel = logger.level
+        logger.level = Level.FINE
+        logger.addHandler(handler)
         NetworkRuntime.onBestEffortFailure = null
-        NetworkRuntime.bestEffortFailure("unit.noObserver", RuntimeException("ignored"))
-        assertTrue(true)
+        try {
+            val cause = RuntimeException("ignored")
+            assertDoesNotThrow { NetworkRuntime.bestEffortFailure("unit.noObserver", cause) }
+            assertEquals(1, records.size)
+            assertEquals(Level.FINE, records[0].level)
+            assertTrue(records[0].message?.contains("unit.noObserver") == true)
+            assertTrue(records[0].thrown === cause)
+        } finally {
+            logger.removeHandler(handler)
+            logger.level = oldLevel
+        }
     }
 }

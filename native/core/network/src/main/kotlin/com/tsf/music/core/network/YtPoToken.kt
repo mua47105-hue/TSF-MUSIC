@@ -1,5 +1,6 @@
 package com.tsf.music.core.network
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
@@ -82,13 +83,15 @@ class YtPoTokenBridge(private val host: PoWebViewHost) {
                 val pair = CachedPair(visitor, webPot!!, NetworkRuntime.nowMs() + YT_PO_PAIR_TTL_MS)
                 cached = pair
                 pair
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
                 // failed setup poisons the VM — force full reload next time
                 cached = null
                 try {
                     host.onPoisoned()
-                } catch (t: Throwable) {
-                    NetworkRuntime.bestEffortFailure("ytPoToken.onPoisoned.session", t)
+                } catch (poison: Throwable) {
+                    if (poison is CancellationException) throw poison
+                    NetworkRuntime.bestEffortFailure("ytPoToken.onPoisoned.session", poison)
                 }
                 null
             }
@@ -107,12 +110,14 @@ class YtPoTokenBridge(private val host: PoWebViewHost) {
             }
             val pot = resp?.str("pot")
             if (!validToken(pot)) null else pot
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
             cached = null
             try {
                 host.onPoisoned()
-            } catch (t: Throwable) {
-                NetworkRuntime.bestEffortFailure("ytPoToken.onPoisoned.player", t)
+            } catch (poison: Throwable) {
+                if (poison is CancellationException) throw poison
+                NetworkRuntime.bestEffortFailure("ytPoToken.onPoisoned.player", poison)
             }
             null
         }

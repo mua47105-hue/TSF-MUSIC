@@ -35,11 +35,24 @@ fun openSqlite(path: String): Connection {
     return conn
 }
 
+/**
+ * Optional query tracer. Production leaves this null (a single volatile null
+ * check); lock tests install it to prove ordered probe behaviour such as E1's
+ * "kv flag before sqlite_master" requirement.
+ */
+object SqliteTrace {
+    @Volatile var onQuery: ((String) -> Unit)? = null
+    fun reset() { onQuery = null }
+}
+
+private fun trace(sql: String) { SqliteTrace.onQuery?.invoke(sql) }
+
 fun Connection.execAll(statements: List<String>) {
-    createStatement().use { st -> statements.forEach { st.execute(it) } }
+    createStatement().use { st -> statements.forEach { st.execute(it); trace(it) } }
 }
 
 fun <T> Connection.queryOne(sql: String, vararg args: Any?, map: (ResultSet) -> T): T? {
+    trace(sql)
     prepareStatement(sql).use { ps ->
         args.forEachIndexed { i, v -> ps.setObject(i + 1, v) }
         ps.executeQuery().use { rs -> return if (rs.next()) map(rs) else null }
@@ -47,6 +60,7 @@ fun <T> Connection.queryOne(sql: String, vararg args: Any?, map: (ResultSet) -> 
 }
 
 fun <T> Connection.queryAll(sql: String, vararg args: Any?, map: (ResultSet) -> T): List<T> {
+    trace(sql)
     prepareStatement(sql).use { ps ->
         args.forEachIndexed { i, v -> ps.setObject(i + 1, v) }
         ps.executeQuery().use { rs ->
@@ -58,6 +72,7 @@ fun <T> Connection.queryAll(sql: String, vararg args: Any?, map: (ResultSet) -> 
 }
 
 fun Connection.exec(sql: String, vararg args: Any?) {
+    trace(sql)
     prepareStatement(sql).use { ps ->
         args.forEachIndexed { i, v -> ps.setObject(i + 1, v) }
         ps.executeUpdate()
