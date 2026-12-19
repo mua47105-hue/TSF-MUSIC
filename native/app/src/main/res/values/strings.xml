@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">TSF Music</string>
+    <color name="paper">#F4F1EA</color>
+    <color name="ink">#161513</color>
+    <color name="orange">#FF4D00</color>
+</resources>
