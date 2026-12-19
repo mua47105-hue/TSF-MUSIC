@@ -104,6 +104,31 @@ class MindbeatSchemaTest {
     }
 
     @Test
+    @DisplayName("E1: a real failed index migration still opens the DB and reports the stage (G8)")
+    fun e1RealMigrationFailureIsNonFatal() {
+        val path = dir.resolve("failed-migration.db").toString()
+        MindbeatDb(path).use { /* create schema + indexes + flag */ }
+        // Force CREATE INDEX to fail on the next open: a VIEW may not share a
+        // name with an index, and the kv flag is cleared so migration re-runs.
+        val setup = MindbeatDb(path)
+        setup.connection.exec("DELETE FROM kv WHERE key = ?", MindbeatSchema.FLAG_KEY)
+        setup.connection.exec("DROP INDEX idx_events_track_ts")
+        setup.connection.exec("CREATE VIEW idx_events_track_ts AS SELECT 1")
+        setup.close()
+
+        val stages = ArrayList<String>()
+        DatabaseRuntime.onDegraded = { stage, _ -> stages.add(stage) }
+        try {
+            MindbeatDb(path).use { db ->
+                assertEquals(0L, db.eventCount()) // failure never blocks open
+            }
+            assertTrue(stages.contains("mindbeat.indexMigration"), "migration failure must be observed: $stages")
+        } finally {
+            DatabaseRuntime.resetForTests()
+        }
+    }
+
+    @Test
     @DisplayName("E1: degraded-but-open failures are reported, never silently swallowed (G8)")
     fun e1DegradedIsObservable() {
         val seen = ArrayList<String>()
