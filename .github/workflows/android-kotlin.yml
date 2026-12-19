@@ -53,9 +53,8 @@ jobs:
 
       - name: Run unit tests & build debug APK
         if: steps.check.outputs.ready == 'true'
-        env:
-          TSF_VERSION_CODE: ${{ 50000 + github.run_number }}
         run: |
+          export TSF_VERSION_CODE=$((50000 + GITHUB_RUN_NUMBER))
           chmod +x native/gradlew
           cd native
           ./gradlew testDebugUnitTest assembleDebug --no-daemon
