@@ -498,7 +498,8 @@ suspend fun getArtistCatalog(rawName: String, limit: Int = 60): ArtistCatalog {
         val data = saavnGet(mapOf("__call" to "search.getResults", "q" to primary, "p" to "1", "n" to "40"))
         rawRows = ((data as? JsonObject)?.get("results") as? JsonArray)?.mapNotNull { it as? JsonObject } ?: emptyList()
         seed = dedupeRecordings(rawRows.mapNotNull(::mapSaavnSong)).toMutableList()
-    } catch (_: Throwable) {
+    } catch (t: Throwable) {
+        NetworkRuntime.bestEffortFailure("saavn.artistCatalog.seed", t)
     }
     var matched = seed.filter { artistNameMatches(it.artist, needle) }
     if (matched.isEmpty() && primary != rawName.trim()) {
@@ -526,7 +527,8 @@ suspend fun getArtistCatalog(rawName: String, limit: Int = 60): ArtistCatalog {
             }
             if (artistId != null) break
         }
-    } catch (_: Throwable) {
+    } catch (t: Throwable) {
+        NetworkRuntime.bestEffortFailure("saavn.artistCatalog.idLookup", t)
     }
 
     if (artistId == null) {
@@ -606,7 +608,8 @@ suspend fun getTrending(limit: Int = 14): List<Track> {
             val tracks = getCollectionTracks(chart.id)
             val clean = dedupeRecordings(SafetyFilter.filterClean(tracks))
             if (clean.size >= 5) return clean.take(limit)
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            NetworkRuntime.bestEffortFailure("saavn.trending.chart", t)
         }
     }
     return emptyList()

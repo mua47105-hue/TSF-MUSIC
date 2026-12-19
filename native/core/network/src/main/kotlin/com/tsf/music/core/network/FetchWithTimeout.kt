@@ -170,11 +170,13 @@ suspend fun fetchWithTimeout(
     fun cleanup() {
         try {
             timer?.cancel(false)
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            NetworkRuntime.bestEffortFailure("fetch.cleanup.timerCancel", t)
         }
         try {
             removeOuter?.invoke()
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            NetworkRuntime.bestEffortFailure("fetch.cleanup.abortHandler", t)
         }
     }
 

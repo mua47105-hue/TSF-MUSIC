@@ -87,7 +87,8 @@ class YtPoTokenBridge(private val host: PoWebViewHost) {
                 cached = null
                 try {
                     host.onPoisoned()
-                } catch (_: Throwable) {
+                } catch (t: Throwable) {
+                    NetworkRuntime.bestEffortFailure("ytPoToken.onPoisoned.session", t)
                 }
                 null
             }
@@ -110,7 +111,8 @@ class YtPoTokenBridge(private val host: PoWebViewHost) {
             cached = null
             try {
                 host.onPoisoned()
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                NetworkRuntime.bestEffortFailure("ytPoToken.onPoisoned.player", t)
             }
             null
         }

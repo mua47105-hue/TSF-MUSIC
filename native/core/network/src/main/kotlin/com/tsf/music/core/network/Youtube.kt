@@ -617,7 +617,8 @@ suspend fun ytSearchMusic(
             try {
                 songsData = innertube("search", remix, mapOf("query" to query, "params" to chipParams), signal)
                 songsParsed = parseSearchRows(songsData)
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                NetworkRuntime.bestEffortFailure("youtube.songsChipRefetch", t)
             }
         }
     }
@@ -815,7 +816,8 @@ private suspend fun getDecipherer(jsPath: String): suspend (String) -> String {
                     return { s -> runDecipher(program.body, s) }
                 }
             }
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            NetworkRuntime.bestEffortFailure("youtube.cipherCacheLoad", t)
         }
     }
     val res = fetchWithTimeout(
@@ -866,7 +868,8 @@ private suspend fun getDecipherer(jsPath: String): suspend (String) -> String {
     if (deps != null) {
         try {
             saveCipherCache(deps, jsPath, body)
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            NetworkRuntime.bestEffortFailure("youtube.cipherCacheSave", t)
         }
     }
     return { s -> runDecipher(program.body, s) }

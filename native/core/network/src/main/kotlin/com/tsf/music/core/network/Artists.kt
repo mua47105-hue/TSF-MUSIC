@@ -139,7 +139,8 @@ suspend fun searchSaavnArtists(query: String, limit: Int = 24): List<ArtistInfo>
             )
             if (out.size >= limit) break
         }
-    } catch (_: Throwable) {
+    } catch (t: Throwable) {
+        NetworkRuntime.bestEffortFailure("artist.searchAutocomplete", t)
     }
     return out
 }
@@ -156,7 +157,8 @@ suspend fun getArtistPhoto(artistId: String?): String {
             mapOf("__call" to "artist.getArtistPageDetails", "artistId" to artistId, "n_song" to "1"),
         ) as? JsonObject
         url = sanitizeArtistImage(data?.str("image"))
-    } catch (_: Throwable) {
+    } catch (t: Throwable) {
+        NetworkRuntime.bestEffortFailure("artist.photo", t)
     }
     photoCache.set(artistId, url)
     return url
@@ -189,7 +191,8 @@ private suspend fun deepScanArtist(name: String): DeepScan {
                 }
             }
         }
-    } catch (_: Throwable) {
+    } catch (t: Throwable) {
+        NetworkRuntime.bestEffortFailure("artist.deepScan", t)
     }
     return DeepScan(image, id)
 }

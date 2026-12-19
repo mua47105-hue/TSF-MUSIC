@@ -9,6 +9,7 @@ kotlin {
 
 dependencies {
     api(libs.kotlinx.serialization.json)
+    testImplementation(project(":core:testing"))
     testImplementation(libs.junit.jupiter)
     testRuntimeOnly(libs.junit.platform.launcher)
     testImplementation(libs.kotlin.test.junit5)

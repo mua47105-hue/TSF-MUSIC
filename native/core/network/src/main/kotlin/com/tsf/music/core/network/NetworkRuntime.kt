@@ -1,5 +1,7 @@
 package com.tsf.music.core.network
 
+import java.util.logging.Level
+import java.util.logging.Logger
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -30,6 +32,27 @@ object NetworkRuntime {
      *  wires its DataStore-backed store here; tests inject in-memory deps. */
     @Volatile var cipherCacheDeps: CipherCacheDeps? = null
 
+    /**
+     * Best-effort failures (image prewarm, optional artist metadata, cipher
+     * cache writes, cleanup) are deliberately non-fatal: the caller proceeds
+     * with a degraded-but-valid fallback. They are never silently swallowed —
+     * production logs them at FINE and tests may inject an observer to assert
+     * that the failure was observed with the correct stage label (G8).
+     */
+    @Volatile var onBestEffortFailure: ((stage: String, Throwable) -> Unit)? = null
+
+    private val bestEffortLogger: Logger = Logger.getLogger("com.tsf.music.core.network.best-effort")
+
+    /** Record a non-fatal provider failure and keep the documented fallback. */
+    fun bestEffortFailure(stage: String, cause: Throwable) {
+        val observer = onBestEffortFailure
+        if (observer != null) {
+            observer(stage, cause)
+        } else {
+            bestEffortLogger.log(Level.FINE, "best-effort provider failure: $stage", cause)
+        }
+    }
+
     fun nowMs(): Long = now()
 
     fun resetForTests() {
@@ -43,6 +66,7 @@ object NetworkRuntime {
         now = { System.currentTimeMillis() }
         dataSaverActive = false
         cipherCacheDeps = null
+        onBestEffortFailure = null
     }
 }
 

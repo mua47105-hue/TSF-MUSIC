@@ -97,7 +97,8 @@ fun primeImagePrewarm(queue: List<Track>, activeIndex: Int, now: Long = NetworkR
         done[uri] = now
         try {
             prefetch.prefetch(uri)
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            NetworkRuntime.bestEffortFailure("image.prewarm", t)
         }
     }
 }
