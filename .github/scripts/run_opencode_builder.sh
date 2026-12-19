@@ -23,6 +23,7 @@ COOLDOWN_SECONDS="${CHAIN_COOLDOWN_SECONDS:-180}"
 RUN_ID="${GITHUB_RUN_ID:-local-$(date +%s)}"
 REPO="${GITHUB_REPOSITORY:-mua47105-hue/TSF-MUSIC}"
 REPO_URL="${GITHUB_SERVER_URL:-https://github.com}/${REPO}"
+INITIAL_HEAD="$(git rev-parse HEAD 2>/dev/null || echo '')"
 
 [[ "$CHAIN_DEPTH" =~ ^[0-9]+$ ]] || CHAIN_DEPTH=0
 [[ "$MAX_CHAIN" =~ ^[0-9]+$ ]] || MAX_CHAIN=10
@@ -171,30 +172,47 @@ else
   echo "native/gradlew not yet present — skipping Gradle gate."
 fi
 
+# Check for source progress independently of telemetry dashboard edits.
+git fetch origin "$BRANCH" || true
+BASE_COMMIT="$(git merge-base HEAD "origin/${BRANCH}" 2>/dev/null || echo "$INITIAL_HEAD")"
+AGENT_COMMITS="$(git rev-list --count "${BASE_COMMIT}..HEAD" 2>/dev/null || echo 0)"
+AGENT_DIRTY="$(git status --porcelain)"
+REAL_PROGRESS=0
+if [ "$AGENT_COMMITS" -gt 0 ] || [ -n "$AGENT_DIRTY" ]; then
+  REAL_PROGRESS=1
+fi
+
 # 6b. Deterministic Anti-Cheat & JUnit XML Invariant Telemetry Gate
 VRC=0
 if [ -f ".github/scripts/verify_invariants.py" ]; then
   echo "=== Running deterministic anti-cheat & invariant verifier ==="
-  python3 .github/scripts/verify_invariants.py --update-dashboard 2>&1 | tee /tmp/verify-gate.log
+  if [ "$REAL_PROGRESS" -eq 1 ]; then
+    python3 .github/scripts/verify_invariants.py --update-dashboard 2>&1 | tee /tmp/verify-gate.log
+  else
+    python3 .github/scripts/verify_invariants.py 2>&1 | tee /tmp/verify-gate.log
+  fi
   VRC="${PIPESTATUS[0]}"
   echo "=== Anti-cheat verifier exit=${VRC} ==="
 fi
 
 # 7. Auto-checkpoint uncommitted files (including updated telemetry dashboard)
-if [ -n "$(git status --porcelain)" ]; then
+if [ "$REAL_PROGRESS" -eq 1 ] && [ -n "$(git status --porcelain)" ]; then
   git add -A
   git commit -m "chore(opencode-${RUN_MODE}): auto-checkpoint run ${RUN_ID} (oc=${OC_RC}, gradle=${GRC}, cheat=${VRC}) [skip ci]" || true
 fi
 
 # 7b. Strip any accidental .github/workflows/* edits (GITHUB_TOKEN cannot push workflow files)
-git fetch origin "$BRANCH" || true
-WF_TOUCHED="$(git diff --name-only "origin/${BRANCH}..HEAD" -- .github/workflows/ 2>/dev/null || true)"
+WF_TOUCHED="$(git diff --name-only "${BASE_COMMIT}..HEAD" -- .github/workflows/ 2>/dev/null || true)"
 if [ -n "$WF_TOUCHED" ]; then
   echo "::warning::Stripping .github/workflows/* edits so GITHUB_TOKEN push succeeds: ${WF_TOUCHED}"
-  git reset --soft "origin/${BRANCH}"
-  git checkout "origin/${BRANCH}" -- .github/workflows/
+  git reset --soft "$BASE_COMMIT"
+  git reset HEAD -- .github/workflows/ 2>/dev/null || true
+  git checkout "$BASE_COMMIT" -- .github/workflows/ 2>/dev/null || true
+  git clean -fd -- .github/workflows/ 2>/dev/null || true
   git add -A
-  git commit -m "feat(native-port): opencode ${RUN_MODE} run ${RUN_ID} (workflow files preserved)" || true
+  if ! git diff --cached --quiet; then
+    git commit -m "feat(native-port): opencode ${RUN_MODE} run ${RUN_ID} (workflow files preserved)" || true
+  fi
 fi
 
 # 8. Rebase-safe push
@@ -202,6 +220,7 @@ AHEAD="$(git rev-list --count "origin/${BRANCH}..HEAD" 2>/dev/null || echo 0)"
 echo "Commits ahead of origin/${BRANCH}: ${AHEAD}"
 
 PUSH_STATUS="no-changes"
+APK_STATUS="skipped"
 PUSH_WIP=0
 WIP_REASON=""
 
@@ -224,6 +243,32 @@ if [ "$AHEAD" -gt 0 ]; then
       else
         PUSH_STATUS="pushed-green"
         echo "=== Pushed green checkpoint cleanly to ${BRANCH} ==="
+        APK_FILE="$(find native/app/build/outputs/apk/debug -maxdepth 2 -type f -name '*.apk' -print -quit 2>/dev/null || true)"
+        if [ -z "$APK_FILE" ]; then
+          APK_STATUS="no-apk-yet"
+        elif cp "$APK_FILE" /tmp/tsf-music-kotlin-debug.apk; then
+          APK_NOTES="Rolling debug APK built by the autonomous Kotlin factory for ${BRANCH}."
+          if gh release view nightly-kotlin-debug >/dev/null 2>&1; then
+            if gh release upload nightly-kotlin-debug /tmp/tsf-music-kotlin-debug.apk --clobber &&
+              gh release edit nightly-kotlin-debug --target "$BRANCH" --notes "$APK_NOTES"; then
+              APK_STATUS="updated"
+            else
+              APK_STATUS="failed"
+              echo "::warning::Failed to update nightly-kotlin-debug release."
+            fi
+          elif gh release create nightly-kotlin-debug /tmp/tsf-music-kotlin-debug.apk \
+            --prerelease --target "$BRANCH" \
+            --title "TSF Music Native Kotlin (Nightly Debug APK)" \
+            --notes "$APK_NOTES"; then
+            APK_STATUS="created"
+          else
+            APK_STATUS="failed"
+            echo "::warning::Failed to create nightly-kotlin-debug release."
+          fi
+        else
+          APK_STATUS="failed"
+          echo "::warning::Failed to stage debug APK for nightly-kotlin-debug release."
+        fi
       fi
     fi
   fi
@@ -255,11 +300,18 @@ tar -czf "/tmp/artifact-bundle/logs-${RUN_ID}.tar.gz" \
 cp HANDOFF.md WHATS_NOT_BUILT.md /tmp/artifact-bundle/ 2>/dev/null || true
 
 echo "=== Auto-pruning old opencode-run-* artifacts (keeping latest 3) ==="
-gh api --paginate "repos/${REPO}/actions/artifacts?per_page=100" \
+PRUNED=0
+while read -r ART_ID; do
+  [ -n "$ART_ID" ] || continue
+  if gh api -X DELETE "repos/${REPO}/actions/artifacts/${ART_ID}" >/dev/null 2>&1; then
+    PRUNED=$((PRUNED + 1))
+  else
+    echo "::warning::Failed to prune artifact ${ART_ID} (check actions:write permission)."
+  fi
+done < <(gh api --paginate "repos/${REPO}/actions/artifacts?per_page=100" \
   --jq '[.artifacts[] | select(.expired == false and (.name | startswith("opencode-run-")))] | sort_by(.created_at) | reverse | .[3:] | .[].id' \
-  2>/dev/null | while read -r ART_ID; do
-    [ -n "$ART_ID" ] && gh api -X DELETE "repos/${REPO}/actions/artifacts/${ART_ID}" >/dev/null 2>&1 || true
-  done
+  2>/dev/null)
+echo "Pruned ${PRUNED} old artifact(s)."
 
 # 10. Decide whether to immediately chain the next run (24/7 loop with all safety brakes)
 NEXT_ACTION="waiting-for-3h-cron"
@@ -274,7 +326,7 @@ elif [ "$REMAINING_WAVES_AFTER" -eq 0 ]; then
   NEXT_ACTION="completed (all 7 waves done!)"
 elif [ "$NEXT_DEPTH" -gt "$MAX_CHAIN" ]; then
   NEXT_ACTION="chain-cap-reached (${CHAIN_DEPTH}/${MAX_CHAIN}; resets on next 3h cron)"
-elif [ "$AHEAD" -eq 0 ] && [ "$RUN_MODE" = "build" ]; then
+elif [ "$REAL_PROGRESS" -eq 0 ] && [ "$RUN_MODE" = "build" ]; then
   NEXT_ACTION="zero-progress-brake (0 commits; waiting for 3h cron)"
 elif [ "$ELAPSED" -lt 180 ]; then
   NEXT_ACTION="fast-exit-brake (${ELAPSED}s < 180s; waiting for 3h cron)"
@@ -314,6 +366,7 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     echo "| Elapsed | \`${ELAPSED}s\` (OpenCode exit \`${OC_RC}\`) |"
     echo "| Gates | Gradle \`exit ${GRC}\` · Anti-Cheat \`exit ${VRC}\` |"
     echo "| Commits / Push | \`${AHEAD}\` commits → \`${PUSH_STATUS}\` |"
+    echo "| Rolling APK | \`${APK_STATUS}\` |"
     echo "| Next Action | \`${NEXT_ACTION}\` |"
     echo ""
     if [ -f /tmp/invariant-summary.md ]; then

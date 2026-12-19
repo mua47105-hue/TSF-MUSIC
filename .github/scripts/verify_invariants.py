@@ -127,7 +127,7 @@ def parse_junit_results(native_dir: Path, canonical_ids: set[str]) -> dict:
                 continue
             # Passing test: extract any canonical invariant IDs from name or classname
             combined = f"{tc.attrib.get('classname', '')} {tc.attrib.get('name', '')}"
-            for match in re.findall(r"\b([A-G]\d+)\b", combined):
+            for match in re.findall(r"(?<![A-Za-z0-9])([A-G]\d+)(?![A-Za-z0-9])", combined):
                 if not canonical_ids or match in canonical_ids:
                     verified_ids.add(match)
 
