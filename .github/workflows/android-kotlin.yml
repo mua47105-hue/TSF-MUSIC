@@ -1,0 +1,72 @@
+name: Android Kotlin (Native)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [native-kotlin-compose]
+    paths:
+      - 'native/**'
+      - '.github/workflows/android-kotlin.yml'
+    tags: ['v6*']
+
+concurrency:
+  group: android-kotlin-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check native/ scaffold
+        id: check
+        run: |
+          if [ -f "native/gradlew" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "native/gradlew does not exist yet (Wave 1 pending)."
+          fi
+
+      - name: Set up JDK 17
+        if: steps.check.outputs.ready == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK (API 36)
+        if: steps.check.outputs.ready == 'true'
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-36 build-tools;36.0.0 platform-tools'
+
+      - name: Set up Gradle
+        if: steps.check.outputs.ready == 'true'
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run unit tests & build debug APK
+        if: steps.check.outputs.ready == 'true'
+        env:
+          TSF_VERSION_CODE: ${{ 50000 + github.run_number }}
+        run: |
+          chmod +x native/gradlew
+          cd native
+          ./gradlew testDebugUnitTest assembleDebug --no-daemon
+
+      - name: Upload debug APK & test reports
+        if: always() && steps.check.outputs.ready == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: tsf-music-kotlin-debug-${{ github.run_number }}
+          retention-days: 14
+          path: |
+            native/app/build/outputs/apk/debug/*.apk
+            native/**/build/test-results/**/*.xml
+          if-no-files-found: ignore
