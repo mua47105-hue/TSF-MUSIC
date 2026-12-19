@@ -1,10 +1,10 @@
 # What's Not Built — TSF Music Native Android Port (`v6.0.0`)
 
 <!-- TELEMETRY:START -->
-### Live CI Telemetry (`2026-12-19 18:28 UTC`)
-- **Verified Invariants (from real JUnit XML):** `35 / 220` [██░░░░░░░░░░] 16%
-- **Slice Coverage:** `A:23/47` · `B:1/27` · `C:2/50` · `D:0/44` · `E:0/12` · `F:7/32` · `G:2/8`
-- **JUnit Suite:** `75 passed` / `75 total` (`0 failed`, `0 skipped` across 17 XML reports)
+### Live CI Telemetry (`2026-12-19 18:36 UTC`)
+- **Verified Invariants (from real JUnit XML):** `47 / 220` [███░░░░░░░░░] 21%
+- **Slice Coverage:** `A:23/47` · `B:1/27` · `C:2/50` · `D:0/44` · `E:12/12` · `F:7/32` · `G:2/8`
+- **JUnit Suite:** `94 passed` / `94 total` (`0 failed`, `0 skipped` across 22 XML reports)
 - **Anti-Cheat Gate:** `PASS (0 stubs, 0 forbidden RNG)`
 - **Latest Debug APK:** [nightly-kotlin-debug Release](https://github.com/mua47105-hue/TSF-MUSIC/releases/tag/nightly-kotlin-debug)
 <!-- TELEMETRY:END -->
@@ -30,7 +30,7 @@ Canonical docs: `docs/native-port/WAVE0-REPORT.md` · `docs/native-port/PORT_PLA
 
 ---
 
-## Exact Invariant Progress (35 / 220 verified in Kotlin)
+## Exact Invariant Progress (47 / 220 verified in Kotlin)
 
 | Slice | Module(s) | Done / Total | Status |
 |---|---|---|---|
@@ -38,16 +38,21 @@ Canonical docs: `docs/native-port/WAVE0-REPORT.md` · `docs/native-port/PORT_PLA
 | `B1–B27` | `:core:search` | 1 / 27 | `B17` closed 5 search reason codes + fixed lines verified in `:core:model`; rank engine lands W3. |
 | `C1–C50` | `:core:mindbeat` | 1 / 50 | `C1` closed vocabularies (20 events / 15 surfaces / 10 grades / 9 reason codes) + exact grade weights including `REPLAY_EFFECTIVE = 3.0` verified. |
 | `D1–D44` | `:core:audio` | 0 / 44 | Not started (Wave 5) |
-| `E1–E12` | `:core:database` | 0 / 12 | `:core:database` Gradle module exists; persistence implementation and lock tests land next in Wave 2. |
+| `E1–E12` | `:core:database` | 12 / 12 | **Wave 2 persistence complete:** two real WAL SQLite files (`mindbeat.db`/`appcontent.db`, flag-gated exact indexes), byte-exact appcontent schema + FTS5 (with LIKE fallback + backfill), verbatim `tsf.*` keys/defaults, serialized mutations with counted LRU eviction, stories/tags/bookmarks/snapshots/meta-overrides/library-order/downloads — 19 named JUnit tests over real sqlite-jdbc. |
 | `F1–F32` | `:core:designsystem`, `:feature:*` | 7 / 32 | `F1` colors, `F2` type scale/fonts/Figtree absent, `F3` geometry/hard shadows, `F5` Kicker/MonoText, `F6` Brutal/OutlineText/PulseDot/Ticker primitives, `F12` windowing math, `F31` manifest window policy (source + merged manifest) verified. |
 | `G1–G8` | Cross-cutting system laws | 2 / 8 | `G7` `BoundedLruMap` (:core:model) and `G8` observable best-effort failure reporting (`BestEffortFailureTest`, the WIP NO_EMPTY_CATCH fix) have named lock tests; remaining system-wide laws land with owning modules. |
 
-**Verified total: 35 / 220** (exact CI telemetry from real JUnit XML, `verify_invariants.py`: A:23 · B:1 · C:2 · D:0 · E:0 · F:7 · G:2). Counts include invariants whose contract is pinned by a passing named JUnit test; cross-surface integration (e.g. A3/A6–A8/A11–A14/A16–A20/A22–A25/A34–A39, A45 search-keeps-explicit, G1–G6/G8 system-wide) remains for later waves.
+**Verified total: 47 / 220** (exact CI telemetry from real JUnit XML, `verify_invariants.py`: A:23 · B:1 · C:2 · D:0 · E:12 · F:7 · G:2). Counts include invariants whose contract is pinned by a passing named JUnit test; cross-surface integration (e.g. A3/A6–A8/A11–A14/A16–A20/A22–A25/A34–A39, A45 search-keeps-explicit, G1–G6/G8 system-wide) remains for later waves.
 
 ### Wave 2 network lock-test inventory (32 tests, 0 failed, 0 skipped)
 
 - `:core:network` — **32 tests** in 8 classes: `NetworkConstantsTest` (5: A2 timeout literal, A29 TTL, A33 PO-token config, A46 honest copy, shared tuning literals), `SaavnProviderTest` (5: A4 DES-ECB fixed-key decrypt, A5 stream ladder/320 gate, A9 pagination, A10 merge dedup, A15 artist name), `RecordingIdentityTest` (4: A40–A43), `YtCipherCacheTest` (4: A29–A32), `YoutubeNetworkTest` (3: A21 kill switch, A26 counts, A27 audio chain), `NetworkKindAndCopyTest` (4: A46 fresh-share cap, A47 mapping/injection/throttle), `FetchWithTimeoutTest` (4: A1 pre-abort/outer-abort, A2 timeout/success), `BestEffortFailureTest` (3: G8 observable non-fatal failures).
-- **W2 production fixes found by the gauntlet:** (1) restored `:core:testing` test dep dropped by the recovered WIP commit; (2) replaced all 14 `NO_EMPTY_CATCH` violations with `NetworkRuntime.bestEffortFailure(stage, cause)` (G8); (3) fixed an A46 floating-point drift (`7 * 0.3/0.7 == 2.9999…`) by using exact integer `seeds * 3 / 7`.
+- **W2 production fixes found by the gauntlet:** (1) restored `:core:testing` test dep dropped by the recovered WIP commit; (2) replaced all 14 `NO_EMPTY_CATCH` violations with `NetworkRuntime.bestEffortFailure(stage, cause)` (G8); (3) fixed an A46 floating-point drift (`7 * 0.3/0.7 == 2.9999…`) by using exact integer `seeds * 3 / 7`; (4) the TS FTS5 sketch `UNINDEXED(entry_key)` is invalid SQLite — the Kotlin port uses the semantically identical, actually-valid `entry_key UNINDEXED` (verified against sqlite-jdbc 3.50.3).
+
+### Wave 2 persistence lock-test inventory (19 tests, 0 failed, 0 skipped)
+
+- `:core:database` — **19 tests** in 5 classes: `MindbeatSchemaTest` (3: E1 two WAL DBs / exactly-gated indexes / observable degradation), `AppContentSchemaTest` (5: E2 exact tables/columns/indexes, E3 pure FTS helpers + index discipline + one-time backfill + LIKE fallback), `StoreKeysTest` (4: E4 verbatim keys/defaults, E10 four-field whitelist + identity passthrough, E11 pinned-first stable order), `ContentServicesTest` (5: E5 counted eviction under backwards clock, E6 stories, E7 tags, E8 bookmarks, E12 snapshots), `DownloadsTest` (2: E9 safe path + honest index pruning).
+- Persistence runs on **real SQLite** via `sqlite-jdbc` in temp files — no mocked store in any shipped path; degraded optional upgrades (FTS5, migrations) are reported through `DatabaseRuntime.onDegraded` (G8).
 
 ### Wave 1 verified test inventory (43 tests, 0 failed, 0 skipped)
 
