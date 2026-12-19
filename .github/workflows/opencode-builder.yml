@@ -3,6 +3,16 @@ name: OpenCode Autonomous Kotlin Builder
 # Thin wrapper kept identical on `main` and `native-kotlin-compose`.
 # All runner logic lives in `.github/scripts/run_opencode_builder.sh` on
 # `native-kotlin-compose` so updates take effect without touching `main`.
+#
+# Optional Repo Secrets (Settings -> Secrets and variables -> Actions -> Secrets):
+#   - CHAIN_DISPATCH_TOKEN : Fine-grained PAT (Actions: Read & Write on this repo)
+#                            enables immediate 24/7 run-to-run chaining.
+#                            If omitted, gracefully falls back to the 3-hour cron.
+#
+# Optional Repo Variables (Settings -> Secrets and variables -> Actions -> Variables):
+#   - MAX_CHAIN            : Max consecutive chained runs (default: 10)
+#   - CRITIC_EVERY_N       : Run Brutal Critic QA mode every Nth chained run (default: 4)
+#   - BUILDER_PAUSED       : Set to "true" for an instant 1-click kill-switch (default: false)
 
 on:
   workflow_dispatch:
@@ -12,20 +22,33 @@ on:
         required: false
         default: 'opencode/deepseek-v4.1-flash-free#max'
       budget_minutes:
-        description: 'OpenCode time budget in minutes (default 110, max 115)'
+        description: 'OpenCode time budget in minutes (default 110)'
         required: false
         default: '110'
+      mode:
+        description: 'Execution mode: auto, build, or critic'
+        required: false
+        default: 'auto'
+        type: choice
+        options:
+          - auto
+          - build
+          - critic
+      chain_depth:
+        description: 'Internal chain counter (leave 0 for manual runs)'
+        required: false
+        default: '0'
       extra_instruction:
         description: 'Optional extra focus for this run'
         required: false
         default: ''
       force_run:
-        description: 'Bypass 2-strike circuit breaker if true'
+        description: 'Bypass 2-strike breaker / pause flag if true'
         required: false
         default: 'false'
-  # Runs 4x/day (every 6 hours = ~8h/day): 00:00, 06:00, 12:00, 18:00 IST
+  # 8x/day watchdog cron (every 3h): wakes the 24/7 chain if paused/throttled
   schedule:
-    - cron: '30 */6 * * *'
+    - cron: '30 */3 * * *'
 
 concurrency:
   group: opencode-kotlin-builder
@@ -35,6 +58,7 @@ permissions:
   contents: write
   issues: write
   pull-requests: write
+  actions: write
 
 jobs:
   build-wave:
@@ -77,28 +101,31 @@ jobs:
           export PATH="$HOME/.opencode/bin:$HOME/.local/bin:$PATH"
           opencode --version
 
-      - name: Run OpenCode Wave Builder + Gradle Gate + Safe Push
+      - name: Run 24/7 OpenCode Factory (Builder / Critic + Gradle Gate + Auto-Chain)
         env:
           GH_TOKEN: ${{ github.token }}
+          CHAIN_DISPATCH_TOKEN: ${{ secrets.CHAIN_DISPATCH_TOKEN }}
+          MAX_CHAIN_VAR: ${{ vars.MAX_CHAIN || '10' }}
+          CRITIC_EVERY_N_VAR: ${{ vars.CRITIC_EVERY_N || '4' }}
+          BUILDER_PAUSED_VAR: ${{ vars.BUILDER_PAUSED || 'false' }}
           OPENCODE_MODEL_INPUT: ${{ github.event.inputs.model || 'opencode/deepseek-v4.1-flash-free#max' }}
           OPENCODE_BUDGET_MINUTES: ${{ github.event.inputs.budget_minutes || '110' }}
+          RUN_MODE_INPUT: ${{ github.event.inputs.mode || 'auto' }}
+          CHAIN_DEPTH_INPUT: ${{ github.event.inputs.chain_depth || '0' }}
           EXTRA_INSTRUCTION_INPUT: ${{ github.event.inputs.extra_instruction }}
           FORCE_RUN_INPUT: ${{ github.event.inputs.force_run || 'false' }}
         run: |
           chmod +x .github/scripts/run_opencode_builder.sh
           bash .github/scripts/run_opencode_builder.sh
 
-      - name: Upload run logs & test reports (3-day retention to stay well under 500MB cap)
+      - name: Upload gzipped run logs (auto-pruned to latest 3 runs)
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: opencode-run-${{ github.run_id }}
           retention-days: 3
           path: |
-            /tmp/opencode-events.jsonl
-            /tmp/opencode-stderr.log
-            /tmp/gradle-gate.log
-            HANDOFF.md
-            WHATS_NOT_BUILT.md
-            native/**/build/test-results/**/*.xml
+            /tmp/artifact-bundle/logs-${{ github.run_id }}.tar.gz
+            /tmp/artifact-bundle/HANDOFF.md
+            /tmp/artifact-bundle/WHATS_NOT_BUILT.md
           if-no-files-found: ignore
