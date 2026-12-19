@@ -59,13 +59,35 @@ jobs:
           cd native
           ./gradlew testDebugUnitTest assembleDebug --no-daemon
 
-      - name: Upload debug APK & test reports
+      - name: Publish debug APK to rolling GitHub Release (0 MB artifact storage)
+        if: steps.check.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          APK_PATH="$(find native/app/build/outputs/apk/debug -name '*.apk' | head -n 1)"
+          if [ -z "$APK_PATH" ]; then
+            echo "No debug APK found to publish."
+            exit 0
+          fi
+          cp "$APK_PATH" /tmp/tsf-music-kotlin-debug.apk
+          TAG="nightly-kotlin-debug"
+          NOTES="Latest green Kotlin + Jetpack Compose + Media3 debug build from \`native-kotlin-compose\` (\`${GITHUB_SHA:0:8}\`, run #${GITHUB_RUN_NUMBER})."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" /tmp/tsf-music-kotlin-debug.apk --clobber
+            gh release edit "$TAG" --notes "$NOTES" --target native-kotlin-compose
+          else
+            gh release create "$TAG" /tmp/tsf-music-kotlin-debug.apk \
+              --prerelease \
+              --target native-kotlin-compose \
+              --title "TSF Music Kotlin Nightly Debug" \
+              --notes "$NOTES"
+          fi
+
+      - name: Upload JUnit test reports (3-day retention)
         if: always() && steps.check.outputs.ready == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: tsf-music-kotlin-debug-${{ github.run_number }}
-          retention-days: 14
-          path: |
-            native/app/build/outputs/apk/debug/*.apk
-            native/**/build/test-results/**/*.xml
+          name: tsf-kotlin-tests-${{ github.run_number }}
+          retention-days: 3
+          path: native/**/build/test-results/**/*.xml
           if-no-files-found: ignore

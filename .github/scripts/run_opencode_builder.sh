@@ -1,38 +1,73 @@
 #!/usr/bin/env bash
 set -uo pipefail
-# NOTE: Intentionally NO `set -e` anywhere in this script so a non-zero exit
-# from OpenCode (timeout, rate limit, cancelled tool call) NEVER skips the
-# independent Gradle gate, auto-commit, or git push.
+# Industrial-grade 24/7 Self-Chaining OpenCode v2 Kotlin Builder & Critic
+# NOTE: Intentionally NO `set -e` so any non-zero exit from OpenCode NEVER
+# skips the independent Gradle gate, auto-commit, push, log compression, or cleanup.
 
 BRANCH="native-kotlin-compose"
 REQUESTED_MODEL="${OPENCODE_MODEL_INPUT:-opencode/deepseek-v4.1-flash-free#max}"
 EXTRA_INSTRUCTION="${EXTRA_INSTRUCTION_INPUT:-}"
 FORCE_RUN="${FORCE_RUN_INPUT:-false}"
 BUDGET_MINUTES="${OPENCODE_BUDGET_MINUTES:-110}"
+CHAIN_DEPTH="${CHAIN_DEPTH_INPUT:-0}"
+MAX_CHAIN="${MAX_CHAIN_VAR:-10}"
+CRITIC_EVERY_N="${CRITIC_EVERY_N_VAR:-4}"
+BUILDER_PAUSED="${BUILDER_PAUSED_VAR:-false}"
+MODE_INPUT="${RUN_MODE_INPUT:-auto}"
+COOLDOWN_SECONDS="${CHAIN_COOLDOWN_SECONDS:-180}"
 RUN_ID="${GITHUB_RUN_ID:-local-$(date +%s)}"
-REPO_URL="${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:-mua47105-hue/TSF-MUSIC}"
+REPO="${GITHUB_REPOSITORY:-mua47105-hue/TSF-MUSIC}"
+REPO_URL="${GITHUB_SERVER_URL:-https://github.com}/${REPO}"
 
-echo "=== TSF-MUSIC OpenCode Autonomous Builder (run=${RUN_ID}) ==="
-echo "Branch: ${BRANCH} | Budget: ${BUDGET_MINUTES}m | Requested model: ${REQUESTED_MODEL} | Force: ${FORCE_RUN}"
+# Sanitize numeric env vars
+[[ "$CHAIN_DEPTH" =~ ^[0-9]+$ ]] || CHAIN_DEPTH=0
+[[ "$MAX_CHAIN" =~ ^[0-9]+$ ]] || MAX_CHAIN=10
+[[ "$CRITIC_EVERY_N" =~ ^[0-9]+$ ]] || CRITIC_EVERY_N=4
+[[ "$BUDGET_MINUTES" =~ ^[0-9]+$ ]] || BUDGET_MINUTES=110
+[[ "$COOLDOWN_SECONDS" =~ ^[0-9]+$ ]] || COOLDOWN_SECONDS=180
 
-# 1. Ensure standard GitHub Issue labels exist
+# Determine execution mode: build vs critic
+RUN_MODE="build"
+if [ "$MODE_INPUT" = "critic" ]; then
+  RUN_MODE="critic"
+elif [ "$MODE_INPUT" = "auto" ] && [ "$CRITIC_EVERY_N" -gt 0 ] && [ "$CHAIN_DEPTH" -gt 0 ] && [ $((CHAIN_DEPTH % CRITIC_EVERY_N)) -eq 0 ]; then
+  RUN_MODE="critic"
+fi
+
+echo "=== TSF-MUSIC 24/7 Autonomous Factory (run=${RUN_ID}) ==="
+echo "Mode: ${RUN_MODE} | Chain: ${CHAIN_DEPTH}/${MAX_CHAIN} | Budget: ${BUDGET_MINUTES}m | Model: ${REQUESTED_MODEL} | Paused: ${BUILDER_PAUSED}"
+
+# 0. Instant kill-switch check
+if [ "$BUILDER_PAUSED" = "true" ] && [ "$FORCE_RUN" != "true" ]; then
+  echo "::notice::BUILDER_PAUSED=true — halting cleanly. Set repo variable BUILDER_PAUSED=false (or force_run=true) to resume."
+  exit 0
+fi
+
+# 1. Hard stop condition: all 7 waves complete
+REMAINING_WAVES="$(grep -c '^- \[ \] \*\*Wave ' WHATS_NOT_BUILT.md 2>/dev/null || echo 1)"
+if [ "$REMAINING_WAVES" -eq 0 ] && [ "$FORCE_RUN" != "true" ]; then
+  echo "::notice::All waves in WHATS_NOT_BUILT.md are complete! Stopping 24/7 loop."
+  exit 0
+fi
+
+# 2. Ensure GitHub Issue labels exist
 gh label create "P0-blocker" --color "B60205" --description "Blocks wave completion or breaks build" --force >/dev/null 2>&1 || true
 gh label create "P1-bug" --color "D93F0B" --description "Behavioral bug or invariant failure" --force >/dev/null 2>&1 || true
 gh label create "P2-gap" --color "FBCA04" --description "Missing parity feature or edge case" --force >/dev/null 2>&1 || true
-gh label create "opencode-builder" --color "0E8A16" --description "Managed by OpenCode autonomous builder" --force >/dev/null 2>&1 || true
+gh label create "opencode-builder" --color "0E8A16" --description "Managed by OpenCode autonomous factory" --force >/dev/null 2>&1 || true
 
-# 2. 2-strike circuit breaker: halt if >=2 unresolved builder P0-blocker issues exist
+# 3. 2-strike circuit breaker
 OPEN_BREAKERS="$(gh issue list --state open --label "P0-blocker" --label "opencode-builder" --json number,title --limit 20 2>/dev/null || echo '[]')"
 BREAKER_COUNT="$(python3 -c 'import sys,json; print(len(json.loads(sys.stdin.read())))' <<< "$OPEN_BREAKERS" 2>/dev/null || echo 0)"
-echo "Open builder P0-blocker issues: ${BREAKER_COUNT}"
+echo "Open P0-blocker builder issues: ${BREAKER_COUNT}"
 
 if [ "$BREAKER_COUNT" -ge 2 ] && [ "$FORCE_RUN" != "true" ]; then
-  echo "::warning::2-strike circuit breaker tripped (${BREAKER_COUNT} open P0-blocker builder issues). Halting to avoid runaway retries. Re-run with force_run=true after reviewing."
+  echo "::warning::2-strike circuit breaker tripped (${BREAKER_COUNT} open P0-blocker issues). Halting until resolved or force_run=true."
   python3 -c 'import sys,json; [print(f"  #{i[\"number\"]}: {i[\"title\"]}") for i in json.loads(sys.stdin.read())]' <<< "$OPEN_BREAKERS" || true
   exit 0
 fi
 
-# 3. Resolve active free model (with safe fallback if catalog rotates)
+# 4. Resolve active free model with fallback
 MODELS_OUT="$(opencode models 2>/dev/null || true)"
 echo "=== Free models snapshot ==="
 echo "$MODELS_OUT" | grep -iE 'deepseek|free' | head -n 20 || true
@@ -48,18 +83,21 @@ if [ -n "$MODELS_OUT" ] && ! echo "$MODELS_OUT" | grep -qF "$BASE_ID"; then
 fi
 echo "Selected OpenCode model: ${ACTIVE_MODEL}"
 
-# 4. Build prompt file
+# 5. Assemble prompt (builder vs critic)
 PROMPT_FILE="/tmp/run-prompt.md"
-cp .github/prompts/wave_builder.md "$PROMPT_FILE"
+if [ "$RUN_MODE" = "critic" ]; then
+  cp .github/prompts/wave_critic.md "$PROMPT_FILE"
+else
+  cp .github/prompts/wave_builder.md "$PROMPT_FILE"
+fi
 if [ -n "$EXTRA_INSTRUCTION" ]; then
   printf '\n\n---\n### Run-Specific Override\n%s\n' "$EXTRA_INSTRUCTION" >> "$PROMPT_FILE"
 fi
 
-# Helper: run OpenCode with live streaming to stdout AND full JSONL capture
 run_opencode_live() {
   local model_arg="$1"
   local budget_arg="$2"
-  echo "=== Starting OpenCode (${model_arg}, budget ${budget_arg}m) ==="
+  echo "=== Starting OpenCode [${RUN_MODE}] (${model_arg}, budget ${budget_arg}m) ==="
   timeout --signal=TERM --kill-after=60s "${budget_arg}m" \
     opencode run --standalone --auto --archived --format json \
     --model "$model_arg" \
@@ -99,21 +137,21 @@ run_opencode_live "$ACTIVE_MODEL" "$BUDGET_MINUTES"
 OC_RC=$?
 ELAPSED=$(( $(date +%s) - START_TS ))
 
-# Only retry without `#variant` if OpenCode failed FAST (<60s) due to unsupported variant metadata
+# Fast-fail (<60s) variant fallback
 if [ "$OC_RC" -ne 0 ] && [ "$ELAPSED" -lt 60 ] && echo "$ACTIVE_MODEL" | grep -q '#'; then
   FALLBACK_MODEL="${ACTIVE_MODEL%%#*}"
   echo "Variant run failed quickly (${ELAPSED}s, exit ${OC_RC}); retrying with ${FALLBACK_MODEL}" >&2
+  START_TS="$(date +%s)"
   run_opencode_live "$FALLBACK_MODEL" "$BUDGET_MINUTES"
   OC_RC=$?
+  ELAPSED=$(( $(date +%s) - START_TS ))
 fi
-echo "=== OpenCode finished (exit=${OC_RC}, elapsed=${ELAPSED}s) ==="
+echo "=== OpenCode finished (mode=${RUN_MODE}, exit=${OC_RC}, elapsed=${ELAPSED}s) ==="
 
-# 5. Independent Gradle verification gate
+# 6. Independent Gradle gate
 GRC=0
-GRAN="false"
 : > /tmp/gradle-gate.log
 if [ -f "native/gradlew" ]; then
-  GRAN="true"
   chmod +x native/gradlew
   echo "=== Running independent Gradle gate (testDebugUnitTest assembleDebug) ==="
   (cd native && ./gradlew testDebugUnitTest assembleDebug --no-daemon --stacktrace) 2>&1 | tee /tmp/gradle-gate.log
@@ -123,39 +161,38 @@ else
   echo "native/gradlew not yet present — skipping Gradle gate."
 fi
 
-# 6. Auto-checkpoint any uncommitted changes left on exit/timeout
+# 7. Auto-checkpoint uncommitted files
 if [ -n "$(git status --porcelain)" ]; then
   git add -A
-  git commit -m "chore(opencode): auto-checkpoint run ${RUN_ID} (oc=${OC_RC}, gradle=${GRC}) [skip ci]" || true
+  git commit -m "chore(opencode-${RUN_MODE}): auto-checkpoint run ${RUN_ID} (oc=${OC_RC}, gradle=${GRC}) [skip ci]" || true
 fi
 
-# 7. Rebase-safe push: green -> native-kotlin-compose, red/conflict -> wip/opencode-run-<id> + Issue
+# 8. Rebase-safe push
 git fetch origin "$BRANCH" || true
 AHEAD="$(git rev-list --count "origin/${BRANCH}..HEAD" 2>/dev/null || echo 0)"
 echo "Commits ahead of origin/${BRANCH}: ${AHEAD}"
 
-if [ "$AHEAD" -eq 0 ]; then
-  echo "No new commits produced in this run."
-  exit 0
-fi
-
+PUSH_STATUS="no-changes"
 PUSH_WIP=0
 WIP_REASON=""
 
-if [ "$GRC" -ne 0 ]; then
-  PUSH_WIP=1
-  WIP_REASON="Gradle gate failed (exit ${GRC})"
-else
-  if ! git rebase "origin/${BRANCH}"; then
-    git rebase --abort || true
+if [ "$AHEAD" -gt 0 ]; then
+  if [ "$GRC" -ne 0 ]; then
     PUSH_WIP=1
-    WIP_REASON="Git rebase conflict onto origin/${BRANCH}"
+    WIP_REASON="Gradle gate failed (exit ${GRC})"
   else
-    if ! git push origin "HEAD:${BRANCH}"; then
+    if ! git rebase "origin/${BRANCH}"; then
+      git rebase --abort || true
       PUSH_WIP=1
-      WIP_REASON="git push to ${BRANCH} rejected"
+      WIP_REASON="Git rebase conflict onto origin/${BRANCH}"
     else
-      echo "=== Pushed green checkpoint cleanly to ${BRANCH} ==="
+      if ! git push origin "HEAD:${BRANCH}"; then
+        PUSH_WIP=1
+        WIP_REASON="git push to ${BRANCH} rejected"
+      else
+        PUSH_STATUS="pushed-green"
+        echo "=== Pushed green checkpoint cleanly to ${BRANCH} ==="
+      fi
     fi
   fi
 fi
@@ -163,6 +200,7 @@ fi
 if [ "$PUSH_WIP" -eq 1 ]; then
   WIP_BRANCH="wip/opencode-run-${RUN_ID}"
   git push origin "HEAD:refs/heads/${WIP_BRANCH}" || true
+  PUSH_STATUS="pushed-wip (${WIP_BRANCH})"
   echo "=== Saved WIP to ${WIP_BRANCH} (${WIP_REASON}) ==="
   TAIL_ERR="$(tail -n 45 /tmp/gradle-gate.log | sed 's/`/\\`/g')"
   if [ -z "$TAIL_ERR" ]; then
@@ -171,7 +209,79 @@ if [ "$PUSH_WIP" -eq 1 ]; then
   gh issue create \
     --title "Builder WIP (${WIP_REASON}) — run ${RUN_ID}" \
     --label "P0-blocker,opencode-builder" \
-    --body "$(printf 'Automated OpenCode builder run `%s` saved WIP to branch `%s` so `%s` stays green.\n\n- Reason: %s\n- OpenCode exit code: `%s`\n- Gradle exit code: `%s`\n- Workflow run: %s/actions/runs/%s\n\n### Log Tail\n```text\n%s\n```\n\nNext builder run must inspect `origin/%s`, fix the root cause, pass `./gradlew testDebugUnitTest assembleDebug`, close this issue, and delete the remote `%s` branch.' "$RUN_ID" "$WIP_BRANCH" "$BRANCH" "$WIP_REASON" "$OC_RC" "$GRC" "$REPO_URL" "$RUN_ID" "$TAIL_ERR" "$WIP_BRANCH" "$WIP_BRANCH")" || true
+    --body "$(printf 'Automated OpenCode `%s` run `%s` saved WIP to branch `%s` so `%s` stays green.\n\n- Reason: %s\n- OpenCode exit code: `%s`\n- Gradle exit code: `%s`\n- Workflow run: %s/actions/runs/%s\n\n### Log Tail\n```text\n%s\n```\n\nNext builder run must inspect `origin/%s`, fix the root cause, pass `./gradlew testDebugUnitTest assembleDebug`, close this issue, and delete the remote `%s` branch.' "$RUN_MODE" "$RUN_ID" "$WIP_BRANCH" "$BRANCH" "$WIP_REASON" "$OC_RC" "$GRC" "$REPO_URL" "$RUN_ID" "$TAIL_ERR" "$WIP_BRANCH" "$WIP_BRANCH")" || true
 fi
 
+# 9. Compress logs (~1-2 MB instead of ~14 MB) + auto-prune old artifacts (keep latest 3)
+mkdir -p /tmp/artifact-bundle
+tar -czf "/tmp/artifact-bundle/logs-${RUN_ID}.tar.gz" \
+  /tmp/opencode-events.jsonl /tmp/opencode-stderr.log /tmp/gradle-gate.log 2>/dev/null || true
+cp HANDOFF.md WHATS_NOT_BUILT.md /tmp/artifact-bundle/ 2>/dev/null || true
+
+echo "=== Auto-pruning old opencode-run-* artifacts (keeping latest 3) ==="
+gh api --paginate "repos/${REPO}/actions/artifacts?per_page=100" \
+  --jq '[.artifacts[] | select(.expired == false and (.name | startswith("opencode-run-")))] | sort_by(.created_at) | reverse | .[3:] | .[].id' \
+  2>/dev/null | while read -r ART_ID; do
+    [ -n "$ART_ID" ] && gh api -X DELETE "repos/${REPO}/actions/artifacts/${ART_ID}" >/dev/null 2>&1 || true
+  done
+
+# 10. Decide whether to immediately chain the next run (24/7 loop with all safety brakes)
+NEXT_ACTION="waiting-for-3h-cron"
+REMAINING_WAVES_AFTER="$(grep -c '^- \[ \] \*\*Wave ' WHATS_NOT_BUILT.md 2>/dev/null || echo 1)"
+NEXT_DEPTH=$((CHAIN_DEPTH + 1))
+
+if [ -z "${CHAIN_DISPATCH_TOKEN:-}" ]; then
+  NEXT_ACTION="no-chain-token (add CHAIN_DISPATCH_TOKEN secret for 24/7 immediate chaining; 3h cron active)"
+elif [ "$BUILDER_PAUSED" = "true" ]; then
+  NEXT_ACTION="halted (BUILDER_PAUSED=true)"
+elif [ "$REMAINING_WAVES_AFTER" -eq 0 ]; then
+  NEXT_ACTION="completed (all 7 waves done!)"
+elif [ "$NEXT_DEPTH" -gt "$MAX_CHAIN" ]; then
+  NEXT_ACTION="chain-cap-reached (${CHAIN_DEPTH}/${MAX_CHAIN}; resets on next 3h cron)"
+elif [ "$AHEAD" -eq 0 ] && [ "$RUN_MODE" = "build" ]; then
+  NEXT_ACTION="zero-progress-brake (0 commits; waiting for 3h cron)"
+elif [ "$ELAPSED" -lt 180 ]; then
+  NEXT_ACTION="fast-exit-brake (${ELAPSED}s < 180s; waiting for 3h cron)"
+else
+  # Re-check 2-strike breaker after any issue opened in this run
+  OPEN_BREAKERS_AFTER="$(gh issue list --state open --label "P0-blocker" --label "opencode-builder" --json number --limit 20 2>/dev/null || echo '[]')"
+  BREAKER_AFTER="$(python3 -c 'import sys,json; print(len(json.loads(sys.stdin.read())))' <<< "$OPEN_BREAKERS_AFTER" 2>/dev/null || echo 0)"
+  if [ "$BREAKER_AFTER" -ge 2 ]; then
+    NEXT_ACTION="circuit-breaker-tripped (${BREAKER_AFTER} open P0-blockers)"
+  else
+    echo "=== Cooldown (${COOLDOWN_SECONDS}s) before dispatching chained run ${NEXT_DEPTH}/${MAX_CHAIN} ==="
+    sleep "$COOLDOWN_SECONDS"
+    DISPATCH_CODE="$(curl -s -o /tmp/chain-dispatch.out -w "%{http_code}" \
+      -X POST \
+      -H "Accept: application/vnd.github+json" \
+      -H "Authorization: Bearer ${CHAIN_DISPATCH_TOKEN}" \
+      "https://api.github.com/repos/${REPO}/actions/workflows/opencode-builder.yml/dispatches" \
+      -d "{\"ref\":\"${BRANCH}\",\"inputs\":{\"model\":\"${REQUESTED_MODEL}\",\"budget_minutes\":\"${BUDGET_MINUTES}\",\"chain_depth\":\"${NEXT_DEPTH}\",\"mode\":\"auto\"}}")"
+    if [ "$DISPATCH_CODE" = "204" ]; then
+      NEXT_ACTION="chained-run-${NEXT_DEPTH}-dispatched"
+      echo "=== Dispatched next chained run (depth=${NEXT_DEPTH}/${MAX_CHAIN}) ==="
+    else
+      NEXT_ACTION="chain-dispatch-failed (HTTP ${DISPATCH_CODE}; 3h cron fallback)"
+      echo "::warning::Chain dispatch returned HTTP ${DISPATCH_CODE}: $(cat /tmp/chain-dispatch.out)"
+    fi
+  fi
+fi
+
+# 11. Write crisp GitHub Actions Step Summary dashboard
+if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+  {
+    echo "## TSF-MUSIC Autonomous Kotlin Factory — Run \`${RUN_ID}\`"
+    echo "| Field | Value |"
+    echo "|---|---|"
+    echo "| Mode | \`${RUN_MODE}\` |"
+    echo "| Model | \`${ACTIVE_MODEL}\` |"
+    echo "| Chain Depth | \`${CHAIN_DEPTH} / ${MAX_CHAIN}\` (Critic every ${CRITIC_EVERY_N}) |"
+    echo "| Elapsed | \`${ELAPSED}s\` (OpenCode exit \`${OC_RC}\`) |"
+    echo "| Gradle Gate | \`exit ${GRC}\` |"
+    echo "| Commits / Push | \`${AHEAD}\` commits → \`${PUSH_STATUS}\` |"
+    echo "| Next Action | \`${NEXT_ACTION}\` |"
+  } >> "$GITHUB_STEP_SUMMARY"
+fi
+
+echo "=== Summary: mode=${RUN_MODE} commits=${AHEAD} push=${PUSH_STATUS} next=${NEXT_ACTION} ==="
 exit 0
