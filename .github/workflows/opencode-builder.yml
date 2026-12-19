@@ -1,0 +1,204 @@
+name: OpenCode Autonomous Kotlin Builder
+
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: 'OpenCode model selector (provider/model#variant)'
+        required: false
+        default: 'opencode/deepseek-v4.1-flash-free#max'
+      extra_instruction:
+        description: 'Optional extra focus for this run (e.g., "Finish Wave 1 only")'
+        required: false
+        default: ''
+  # Note: GitHub Actions runs `schedule` triggers from the default branch.
+  # Once copied to `main` (or when `native-kotlin-compose` is default), this runs
+  # every 4 hours on the IST half-hour (00:00, 04:00, 08:00, 12:00, 16:00, 20:00 IST).
+  schedule:
+    - cron: '30 */4 * * *'
+
+concurrency:
+  group: opencode-kotlin-builder
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+jobs:
+  build-wave:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+
+    steps:
+      - name: Checkout native-kotlin-compose
+        uses: actions/checkout@v4
+        with:
+          ref: native-kotlin-compose
+          fetch-depth: 0
+
+      - name: Configure git identity
+        run: |
+          git config user.name "tsf-opencode-bot"
+          git config user.email "tsf-opencode-bot@users.noreply.github.com"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK (API 36)
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-36 build-tools;36.0.0 platform-tools'
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
+
+      - name: Install OpenCode v2 CLI
+        run: |
+          curl -fsSL https://opencode.ai/v2/install | bash
+          echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.opencode/bin:$HOME/.local/bin:$PATH"
+          opencode --version
+          opencode run --help | head -n 40
+
+      - name: Ensure GitHub Issue labels exist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh label create "P0-blocker" --color "B60205" --description "Blocks wave completion or breaks build" --force || true
+          gh label create "P1-bug" --color "D93F0B" --description "Behavioral bug or invariant failure" --force || true
+          gh label create "P2-gap" --color "FBCA04" --description "Missing parity feature or edge case" --force || true
+          gh label create "opencode-builder" --color "0E8A16" --description "Managed by OpenCode autonomous builder" --force || true
+
+      - name: Resolve active free model (with fallback)
+        id: model
+        run: |
+          REQUESTED="${{ github.event.inputs.model || 'opencode/deepseek-v4.1-flash-free#max' }}"
+          MODELS_OUT="$(opencode models 2>/dev/null || true)"
+          echo "Available free models snapshot:"
+          echo "$MODELS_OUT" | grep -iE 'deepseek|free' | head -n 20 || true
+          ACTIVE="$REQUESTED"
+          BASE_ID="${REQUESTED%%#*}"
+          if [ -n "$MODELS_OUT" ] && ! echo "$MODELS_OUT" | grep -qF "$BASE_ID"; then
+            if echo "$MODELS_OUT" | grep -qF "opencode/deepseek-v4.1-flash-free"; then
+              ACTIVE="opencode/deepseek-v4.1-flash-free#max"
+            elif echo "$MODELS_OUT" | grep -qF "opencode/hy4-flash-free"; then
+              ACTIVE="opencode/hy4-flash-free"
+            fi
+          fi
+          echo "selected=$ACTIVE" >> "$GITHUB_OUTPUT"
+          echo "Using OpenCode model: $ACTIVE"
+
+      - name: Run OpenCode Wave Builder (55m hard budget)
+        id: opencode
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPENCODE_MODEL: ${{ steps.model.outputs.selected }}
+          EXTRA_INSTRUCTION: ${{ github.event.inputs.extra_instruction }}
+        run: |
+          PROMPT_FILE="/tmp/run-prompt.md"
+          cp .github/prompts/wave_builder.md "$PROMPT_FILE"
+          if [ -n "$EXTRA_INSTRUCTION" ]; then
+            printf '\n\n---\n### Run-Specific Override\n%s\n' "$EXTRA_INSTRUCTION" >> "$PROMPT_FILE"
+          fi
+          set +e
+          timeout --signal=TERM --kill-after=60s 55m \
+            opencode run --standalone --auto --archived --format json \
+            --model "$OPENCODE_MODEL" \
+            "$(cat "$PROMPT_FILE")" > /tmp/opencode-events.jsonl 2> /tmp/opencode-stderr.log
+          RC=$?
+          # If `#max` variant is unsupported by the rotated catalog entry, retry once without `#variant`
+          if [ "$RC" -ne 0 ] && [ "$RC" -ne 124 ] && [ "$RC" -ne 143 ] && echo "$OPENCODE_MODEL" | grep -q '#'; then
+            FALLBACK_MODEL="${OPENCODE_MODEL%%#*}"
+            echo "Variant run exited $RC; retrying with $FALLBACK_MODEL" >&2
+            timeout --signal=TERM --kill-after=60s 50m \
+              opencode run --standalone --auto --archived --format json \
+              --model "$FALLBACK_MODEL" \
+              "$(cat "$PROMPT_FILE")" >> /tmp/opencode-events.jsonl 2>> /tmp/opencode-stderr.log
+            RC=$?
+          fi
+          echo "exit_code=$RC" >> "$GITHUB_OUTPUT"
+          echo "OpenCode finished with exit code: $RC"
+          tail -n 30 /tmp/opencode-stderr.log || true
+          exit 0
+
+      - name: Verify Gradle build & unit tests (if native/gradlew exists)
+        id: gradle_gate
+        if: always()
+        run: |
+          if [ -f "native/gradlew" ]; then
+            chmod +x native/gradlew
+            set +e
+            (cd native && ./gradlew testDebugUnitTest assembleDebug --no-daemon --stacktrace) > /tmp/gradle-gate.log 2>&1
+            GRC=$?
+            set -e
+            echo "ran=true" >> "$GITHUB_OUTPUT"
+            echo "exit_code=$GRC" >> "$GITHUB_OUTPUT"
+            tail -n 60 /tmp/gradle-gate.log || true
+          else
+            echo "ran=false" >> "$GITHUB_OUTPUT"
+            echo "exit_code=0" >> "$GITHUB_OUTPUT"
+            echo "native/gradlew not yet present — skipping Gradle gate."
+          fi
+
+      - name: Checkpoint & safe push (never lose work, never break main port branch)
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GRC: ${{ steps.gradle_gate.outputs.exit_code }}
+          GRAN: ${{ steps.gradle_gate.outputs.ran }}
+          OC_RC: ${{ steps.opencode.outputs.exit_code }}
+        run: |
+          # Stage any uncommitted progress left by timeout/exit
+          if [ -n "$(git status --porcelain)" ]; then
+            git add -A
+            git commit -m "chore(opencode): auto-checkpoint run ${{ github.run_id }} (oc=${OC_RC}, gradle=${GRC}) [skip ci]" || true
+          fi
+
+          # Check whether we are ahead of origin/native-kotlin-compose
+          git fetch origin native-kotlin-compose
+          AHEAD="$(git rev-list --count origin/native-kotlin-compose..HEAD)"
+          echo "Commits ahead of origin/native-kotlin-compose: $AHEAD"
+
+          if [ "$AHEAD" -eq 0 ]; then
+            echo "No new commits produced in this run."
+            exit 0
+          fi
+
+          if [ "$GRC" = "0" ]; then
+            git push origin HEAD:native-kotlin-compose
+            echo "Pushed green checkpoint directly to native-kotlin-compose."
+          else
+            WIP_BRANCH="wip/opencode-run-${{ github.run_id }}"
+            git push origin "HEAD:refs/heads/${WIP_BRANCH}"
+            echo "Gradle gate failed (exit ${GRC}); saved WIP to ${WIP_BRANCH} without breaking native-kotlin-compose."
+            TAIL_ERR="$(tail -n 40 /tmp/gradle-gate.log | sed 's/`/\\`/g')"
+            gh issue create \
+              --title "Builder WIP failed Gradle gate (run ${{ github.run_id }})" \
+              --label "P0-blocker,opencode-builder" \
+              --body "$(printf 'Automated OpenCode builder run `%s` saved uncommitted/red work to branch `%s` so `native-kotlin-compose` stays green.\n\n- OpenCode exit code: `%s`\n- Gradle exit code: `%s`\n- Workflow run: %s/actions/runs/%s\n\n### Gradle Log Tail\n```text\n%s\n```\n\nNext builder run should inspect `%s`, fix the root cause, and merge back to `native-kotlin-compose`.' "${{ github.run_id }}" "$WIP_BRANCH" "$OC_RC" "$GRC" "${{ github.server_url }}/${{ github.repository }}" "${{ github.run_id }}" "$TAIL_ERR" "$WIP_BRANCH")" || true
+          fi
+
+      - name: Upload run logs & build artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: opencode-run-${{ github.run_id }}
+          retention-days: 14
+          path: |
+            /tmp/opencode-events.jsonl
+            /tmp/opencode-stderr.log
+            /tmp/gradle-gate.log
+            HANDOFF.md
+            WHATS_NOT_BUILT.md
+            native/**/build/outputs/apk/debug/*.apk
+            native/**/build/test-results/**/*.xml
+          if-no-files-found: ignore
