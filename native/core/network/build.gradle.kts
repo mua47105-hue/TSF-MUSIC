@@ -1,11 +1,38 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
 plugins {
-    alias(libs.plugins.kotlin.jvm)
+    alias(libs.plugins.android.library)
+}
+
+android {
+    namespace = "com.tsf.music.core.network"
+    compileSdk = 37
+    compileSdkMinor = 2
+
+    defaultConfig {
+        minSdk = 24
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    testOptions {
+        unitTests.all {
+            it.useJUnitPlatform()
+        }
+    }
 }
 
 kotlin {
-    jvmToolchain(17)
+    compilerOptions {
+        jvmTarget.set(JvmTarget.JVM_17)
+    }
 }
 
+// P0 #3: this is an Android library, so its providers ship inside the APK.
+// Lock tests remain plain JVM tests (no Android APIs are called at runtime).
 dependencies {
     api(project(":core:model"))
     implementation(libs.okhttp)
@@ -15,13 +42,4 @@ dependencies {
     testImplementation(libs.junit.jupiter)
     testRuntimeOnly(libs.junit.platform.launcher)
     testImplementation(libs.kotlin.test.junit5)
-    testImplementation(libs.mockwebserver)
-}
-
-tasks.test {
-    useJUnitPlatform()
-}
-
-tasks.register("testDebugUnitTest") {
-    dependsOn(tasks.test)
 }

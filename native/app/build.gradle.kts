@@ -47,6 +47,9 @@ kotlin {
 dependencies {
     implementation(project(":core:model"))
     implementation(project(":core:designsystem"))
+    // P0 #3: the shipped APK now contains real network + persistence code.
+    implementation(project(":core:network"))
+    implementation(project(":core:database"))
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui)
     implementation(libs.compose.foundation)
@@ -55,6 +58,7 @@ dependencies {
     implementation(libs.activity.compose)
     implementation(libs.navigation.compose)
     implementation(libs.lifecycle.runtime.compose)
+    implementation(libs.lifecycle.runtime.ktx)
     implementation(libs.core.ktx)
     implementation(libs.compose.ui.tooling.preview)
     debugImplementation(libs.compose.ui.tooling)

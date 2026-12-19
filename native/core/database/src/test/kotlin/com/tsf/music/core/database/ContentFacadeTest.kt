@@ -11,6 +11,7 @@ import java.nio.file.Path
 
 /** E12 — app-facing facade is the only content surface; raw tables stay internal. */
 class ContentFacadeTest {
+    init { TestSqlite.install() }
     @TempDir lateinit var dir: Path
 
     @Test
@@ -28,7 +29,7 @@ class ContentFacadeTest {
         // use of those. Only unmangled public members are a real app leak.
         val leaked = AppContentDb::class.java.declaredMethods.filter { m ->
             Modifier.isPublic(m.modifiers) && !m.name.contains('$') &&
-                (m.name in rawNames || java.sql.Connection::class.java.isAssignableFrom(m.returnType))
+                (m.name in rawNames || SqliteConnection::class.java.isAssignableFrom(m.returnType))
         }
         assertTrue(leaked.isEmpty(), "raw table access leaked to app: ${leaked.map { it.name }}")
 

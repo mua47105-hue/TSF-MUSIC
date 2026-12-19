@@ -39,9 +39,11 @@ END_MARKER = "<!-- TELEMETRY:END -->"
 # NOT evidence: these IDs remain uncounted until the owning module ships real
 # Kotlin code AND a lock test exercising the full clause. Remove an ID from
 # this set only in the same commit that restores its [x] in WHATS_NOT_BUILT.md.
-REVERTED_IDS = {
-    "A33", "A47", "C3", "E1", "E3", "E4", "E5", "E8", "E9", "E12", "G8",
-}
+# Restored 2026-12-19 with the Android-library migration (P0 #3): E1/E3/E4/
+# E5/E8/E9/E12 now have full Kotlin implementations + lock tests on the real
+# Android SQLite backend, and A47 has real boot wiring. A33 (WebView/minter),
+# C3 (blame splits) and G8 (defensive-parse clauses) remain genuinely absent.
+REVERTED_IDS = {"A33", "C3", "G8"}
 
 
 def load_canonical_invariants(doc_path: Path) -> set[str]:
@@ -130,6 +132,9 @@ def parse_junit_results(native_dir: Path, canonical_ids: set[str]) -> dict:
     skipped = 0
     verified_ids: set[str] = set()
     xml_files = sorted(glob.glob(str(native_dir / "**" / "build" / "test-results" / "**" / "*.xml"), recursive=True))
+    # Android library modules emit the SAME tests under both `test` and
+    # `testDebugUnitTest`; count each (class, method) once (issue #11).
+    seen_cases: set[tuple[str, str]] = set()
 
     for xml_file in xml_files:
         try:
@@ -139,6 +144,10 @@ def parse_junit_results(native_dir: Path, canonical_ids: set[str]) -> dict:
             continue
 
         for tc in root.iter("testcase"):
+            key = (tc.attrib.get("classname", ""), tc.attrib.get("name", ""))
+            if key in seen_cases:
+                continue
+            seen_cases.add(key)
             total += 1
             has_failure = tc.find("failure") is not None or tc.find("error") is not None
             has_skip = tc.find("skipped") is not None

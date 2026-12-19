@@ -1,7 +1,5 @@
 package com.tsf.music.core.database
 
-import java.sql.Connection
-
 /**
  * E1 — the MINDBEAT event ledger lives in its own `mindbeat.db` file and
  * never shares a write path with `appcontent.db`. WAL + synchronous NORMAL,
@@ -90,7 +88,7 @@ fun planIndexMigration(flagPresent: Boolean, existingIndexNames: List<String>): 
 }
 
 class MindbeatDb(path: String) : AutoCloseable {
-    val connection: Connection = openSqlite(path)
+    val connection: SqliteConnection = openSqlite(path)
     @Volatile var migrationPlan: IndexMigrationPlan = IndexMigrationPlan(emptyList(), false)
         private set
 

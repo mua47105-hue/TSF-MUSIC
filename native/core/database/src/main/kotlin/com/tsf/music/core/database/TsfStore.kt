@@ -283,9 +283,15 @@ class TsfStore(
     @Synchronized
     fun setWeeklyCrateCache(cache: WeeklyCrateCache) = write(StoreKeys.WEEKLY_CRATE, cache)
 
-    /** Date key in UTC, the JVM twin of JS `Date().toDateString()`. */
-    private fun todayKey(): String =
-        java.time.LocalDate.ofEpochDay(now() / 86_400_000L).toString()
+    /** Date key in UTC — `java.time` would need desugaring on API 24/25. */
+    private fun todayKey(): String {
+        val cal = java.util.GregorianCalendar(java.util.TimeZone.getTimeZone("UTC"))
+        cal.timeInMillis = now()
+        fun two(n: Int) = n.toString().padStart(2, '0')
+        return "${cal.get(java.util.Calendar.YEAR)}-${two(cal.get(java.util.Calendar.MONTH) + 1)}-${
+            two(cal.get(java.util.Calendar.DAY_OF_MONTH))
+        }"
+    }
 
     // ── Settings (raw nullable accessors; defaults owned by feature modules) ──
 

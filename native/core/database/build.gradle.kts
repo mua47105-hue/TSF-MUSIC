@@ -1,29 +1,53 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
 plugins {
-    alias(libs.plugins.kotlin.jvm)
+    alias(libs.plugins.android.library)
     // E4 cache shapes (@Serializable) live in this module, not just :core:model.
     alias(libs.plugins.kotlin.serialization)
 }
 
-kotlin {
-    jvmToolchain(17)
+android {
+    namespace = "com.tsf.music.core.database"
+    compileSdk = 37
+    compileSdkMinor = 2
+
+    defaultConfig {
+        minSdk = 24
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    testOptions {
+        // Robolectric needs real Android resources on the JVM test classpath.
+        unitTests.isIncludeAndroidResources = true
+        unitTests.all { it.useJUnitPlatform() }
+    }
 }
 
+kotlin {
+    compilerOptions {
+        jvmTarget.set(JvmTarget.JVM_17)
+    }
+}
+
+// P0 #3: real Android SQLite (SQLiteDatabase) in src/main; the desktop
+// sqlite-jdbc backend is TEST-ONLY behind SqliteDrivers. No Room/DataStore
+// declarations are kept unused (issue #3 acceptance criterion 3).
 dependencies {
     api(project(":core:model"))
-    implementation(project(":core:network"))
-    implementation(libs.sqlite.jdbc)
-    implementation(libs.datastore.preferences.core)
-    implementation(libs.kotlinx.serialization.json)
+    api(project(":core:network"))
     implementation(libs.okhttp)
+    implementation(libs.kotlinx.serialization.json)
+    implementation(libs.kotlinx.coroutines.core)
+    testImplementation(libs.sqlite.jdbc)
     testImplementation(libs.junit.jupiter)
     testRuntimeOnly(libs.junit.platform.launcher)
     testImplementation(libs.kotlin.test.junit5)
-}
-
-tasks.test {
-    useJUnitPlatform()
-}
-
-tasks.register("testDebugUnitTest") {
-    dependsOn(tasks.test)
+    // Real Android SQLite lock test (P0 #3) — Robolectric runs JUnit4 via vintage.
+    testImplementation(libs.junit4)
+    testRuntimeOnly(libs.junit.vintage.engine)
+    testImplementation(libs.robolectric)
 }

@@ -10,6 +10,7 @@ import java.nio.file.Path
 
 /** E2/E3 — exact appcontent schema and FTS5 interface. */
 class AppContentSchemaTest {
+    init { TestSqlite.install() }
     @TempDir lateinit var dir: Path
 
     @Test

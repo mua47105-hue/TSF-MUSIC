@@ -11,6 +11,7 @@ import java.nio.file.Path
 
 /** E1 — two independent WAL databases + exactly-gated hot-path indexes. */
 class MindbeatSchemaTest {
+    init { TestSqlite.install() }
     @TempDir lateinit var dir: Path
 
     @Test

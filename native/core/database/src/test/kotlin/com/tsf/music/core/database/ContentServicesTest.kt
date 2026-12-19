@@ -15,6 +15,7 @@ import java.util.concurrent.TimeUnit
 
 /** E5–E8/E12 — real SQLite CRUD with counted LRU eviction and serialized writes. */
 class ContentServicesTest {
+    init { TestSqlite.install() }
     @TempDir lateinit var dir: Path
 
     private fun db(name: String) = AppContentDb(dir.resolve(name).toString())

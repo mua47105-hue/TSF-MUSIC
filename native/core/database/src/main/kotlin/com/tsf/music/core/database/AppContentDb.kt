@@ -7,7 +7,6 @@ import com.tsf.music.core.network.MemoryTagLimits
 import com.tsf.music.core.network.META_OVERRIDES_CAP
 import com.tsf.music.core.network.StoryLimits
 import kotlinx.serialization.json.Json
-import java.sql.Connection
 
 /** E2/E6–E8/E12 — exact appcontent row shapes (no transient stream handle representable). */
 data class SongStory(val recordingKey: String, val text: String, val createdAt: Long, val updatedAt: Long)
@@ -173,7 +172,7 @@ class AppContentDb(
 ) : AutoCloseable {
     // E12: raw table/connection access is module-internal. The app can only
     // reach content through ContentStore, never by writing tables directly.
-    internal val connection: Connection = openSqlite(path)
+    internal val connection: SqliteConnection = openSqlite(path)
     internal val ftsAvailable: Boolean
 
     init {
@@ -186,7 +185,7 @@ class AppContentDb(
             )
         } else {
             try {
-                connection.createStatement().use { it.execute(FTS_SCHEMA) }
+                connection.execRaw(FTS_SCHEMA)
                 fts = true
             } catch (t: Throwable) {
                 DatabaseRuntime.degraded("appcontent.fts5", t)
