@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
 set -uo pipefail
 # Industrial-grade 24/7 Self-Chaining OpenCode v2 Kotlin Builder & Critic
-# NOTE: Intentionally NO `set -e` so any non-zero exit from OpenCode NEVER
-# skips the independent Gradle gate, auto-commit, push, log compression, or cleanup.
+# Features:
+#   - Cross-model self-healing on Strike 1 (DeepSeek V4.1 Flash -> HY4 Flash 1M)
+#   - Deterministic anti-cheat & JUnit XML invariant verifier (verify_invariants.py)
+#   - Auto-Critic QA mode every Nth chained run
+#   - Gzip + auto-prune artifacts (latest 3 runs) + 6 hard safety brakes
+# NOTE: Intentionally NO `set -e` so non-zero OpenCode exits NEVER skip gates or pushes.
 
 BRANCH="native-kotlin-compose"
 REQUESTED_MODEL="${OPENCODE_MODEL_INPUT:-opencode/deepseek-v4.1-flash-free#max}"
+HEALING_MODEL="opencode/hy4-flash-free"
 EXTRA_INSTRUCTION="${EXTRA_INSTRUCTION_INPUT:-}"
 FORCE_RUN="${FORCE_RUN_INPUT:-false}"
 BUDGET_MINUTES="${OPENCODE_BUDGET_MINUTES:-110}"
@@ -19,14 +24,12 @@ RUN_ID="${GITHUB_RUN_ID:-local-$(date +%s)}"
 REPO="${GITHUB_REPOSITORY:-mua47105-hue/TSF-MUSIC}"
 REPO_URL="${GITHUB_SERVER_URL:-https://github.com}/${REPO}"
 
-# Sanitize numeric env vars
 [[ "$CHAIN_DEPTH" =~ ^[0-9]+$ ]] || CHAIN_DEPTH=0
 [[ "$MAX_CHAIN" =~ ^[0-9]+$ ]] || MAX_CHAIN=10
 [[ "$CRITIC_EVERY_N" =~ ^[0-9]+$ ]] || CRITIC_EVERY_N=4
 [[ "$BUDGET_MINUTES" =~ ^[0-9]+$ ]] || BUDGET_MINUTES=110
 [[ "$COOLDOWN_SECONDS" =~ ^[0-9]+$ ]] || COOLDOWN_SECONDS=180
 
-# Determine execution mode: build vs critic
 RUN_MODE="build"
 if [ "$MODE_INPUT" = "critic" ]; then
   RUN_MODE="critic"
@@ -37,9 +40,9 @@ fi
 echo "=== TSF-MUSIC 24/7 Autonomous Factory (run=${RUN_ID}) ==="
 echo "Mode: ${RUN_MODE} | Chain: ${CHAIN_DEPTH}/${MAX_CHAIN} | Budget: ${BUDGET_MINUTES}m | Model: ${REQUESTED_MODEL} | Paused: ${BUILDER_PAUSED}"
 
-# 0. Instant kill-switch check
+# 0. Instant kill-switch
 if [ "$BUILDER_PAUSED" = "true" ] && [ "$FORCE_RUN" != "true" ]; then
-  echo "::notice::BUILDER_PAUSED=true — halting cleanly. Set repo variable BUILDER_PAUSED=false (or force_run=true) to resume."
+  echo "::notice::BUILDER_PAUSED=true — halting cleanly."
   exit 0
 fi
 
@@ -56,7 +59,7 @@ gh label create "P1-bug" --color "D93F0B" --description "Behavioral bug or invar
 gh label create "P2-gap" --color "FBCA04" --description "Missing parity feature or edge case" --force >/dev/null 2>&1 || true
 gh label create "opencode-builder" --color "0E8A16" --description "Managed by OpenCode autonomous factory" --force >/dev/null 2>&1 || true
 
-# 3. 2-strike circuit breaker
+# 3. 2-strike circuit breaker + Strike-1 Cross-Model Self-Healing
 OPEN_BREAKERS="$(gh issue list --state open --label "P0-blocker" --label "opencode-builder" --json number,title --limit 20 2>/dev/null || echo '[]')"
 BREAKER_COUNT="$(python3 -c 'import sys,json; print(len(json.loads(sys.stdin.read())))' <<< "$OPEN_BREAKERS" 2>/dev/null || echo 0)"
 echo "Open P0-blocker builder issues: ${BREAKER_COUNT}"
@@ -67,21 +70,28 @@ if [ "$BREAKER_COUNT" -ge 2 ] && [ "$FORCE_RUN" != "true" ]; then
   exit 0
 fi
 
-# 4. Resolve active free model with fallback
+# 4. Resolve active free model (with Strike-1 cross-model rotation + catalog fallback)
 MODELS_OUT="$(opencode models 2>/dev/null || true)"
 echo "=== Free models snapshot ==="
-echo "$MODELS_OUT" | grep -iE 'deepseek|free' | head -n 20 || true
+echo "$MODELS_OUT" | grep -iE 'deepseek|hy4|free' | head -n 20 || true
 
 ACTIVE_MODEL="$REQUESTED_MODEL"
-BASE_ID="${REQUESTED_MODEL%%#*}"
-if [ -n "$MODELS_OUT" ] && ! echo "$MODELS_OUT" | grep -qF "$BASE_ID"; then
-  if echo "$MODELS_OUT" | grep -qF "opencode/deepseek-v4.1-flash-free"; then
-    ACTIVE_MODEL="opencode/deepseek-v4.1-flash-free#max"
-  elif echo "$MODELS_OUT" | grep -qF "opencode/hy4-flash-free"; then
-    ACTIVE_MODEL="opencode/hy4-flash-free"
+HEALING_ACTIVE="false"
+if [ "$BREAKER_COUNT" -eq 1 ] && [ -n "$MODELS_OUT" ] && echo "$MODELS_OUT" | grep -qF "$HEALING_MODEL"; then
+  ACTIVE_MODEL="$HEALING_MODEL"
+  HEALING_ACTIVE="true"
+  echo "::notice::Cross-model self-healing active (Strike 1 -> ${HEALING_MODEL} to break blind spots)"
+else
+  BASE_ID="${REQUESTED_MODEL%%#*}"
+  if [ -n "$MODELS_OUT" ] && ! echo "$MODELS_OUT" | grep -qF "$BASE_ID"; then
+    if echo "$MODELS_OUT" | grep -qF "opencode/deepseek-v4.1-flash-free"; then
+      ACTIVE_MODEL="opencode/deepseek-v4.1-flash-free#max"
+    elif echo "$MODELS_OUT" | grep -qF "$HEALING_MODEL"; then
+      ACTIVE_MODEL="$HEALING_MODEL"
+    fi
   fi
 fi
-echo "Selected OpenCode model: ${ACTIVE_MODEL}"
+echo "Selected OpenCode model: ${ACTIVE_MODEL} (cross-model-healing=${HEALING_ACTIVE})"
 
 # 5. Assemble prompt (builder vs critic)
 PROMPT_FILE="/tmp/run-prompt.md"
@@ -161,10 +171,19 @@ else
   echo "native/gradlew not yet present — skipping Gradle gate."
 fi
 
-# 7. Auto-checkpoint uncommitted files
+# 6b. Deterministic Anti-Cheat & JUnit XML Invariant Telemetry Gate
+VRC=0
+if [ -f ".github/scripts/verify_invariants.py" ]; then
+  echo "=== Running deterministic anti-cheat & invariant verifier ==="
+  python3 .github/scripts/verify_invariants.py --update-dashboard 2>&1 | tee /tmp/verify-gate.log
+  VRC="${PIPESTATUS[0]}"
+  echo "=== Anti-cheat verifier exit=${VRC} ==="
+fi
+
+# 7. Auto-checkpoint uncommitted files (including updated telemetry dashboard)
 if [ -n "$(git status --porcelain)" ]; then
   git add -A
-  git commit -m "chore(opencode-${RUN_MODE}): auto-checkpoint run ${RUN_ID} (oc=${OC_RC}, gradle=${GRC}) [skip ci]" || true
+  git commit -m "chore(opencode-${RUN_MODE}): auto-checkpoint run ${RUN_ID} (oc=${OC_RC}, gradle=${GRC}, cheat=${VRC}) [skip ci]" || true
 fi
 
 # 7b. Strip any accidental .github/workflows/* edits (GITHUB_TOKEN cannot push workflow files)
@@ -179,7 +198,6 @@ if [ -n "$WF_TOUCHED" ]; then
 fi
 
 # 8. Rebase-safe push
-git fetch origin "$BRANCH" || true
 AHEAD="$(git rev-list --count "origin/${BRANCH}..HEAD" 2>/dev/null || echo 0)"
 echo "Commits ahead of origin/${BRANCH}: ${AHEAD}"
 
@@ -191,6 +209,9 @@ if [ "$AHEAD" -gt 0 ]; then
   if [ "$GRC" -ne 0 ]; then
     PUSH_WIP=1
     WIP_REASON="Gradle gate failed (exit ${GRC})"
+  elif [ "$VRC" -ne 0 ]; then
+    PUSH_WIP=1
+    WIP_REASON="Anti-cheat gate failed (stubs / forbidden RNG detected)"
   else
     if ! git rebase "origin/${BRANCH}"; then
       git rebase --abort || true
@@ -213,20 +234,24 @@ if [ "$PUSH_WIP" -eq 1 ]; then
   git push origin "HEAD:refs/heads/${WIP_BRANCH}" || true
   PUSH_STATUS="pushed-wip (${WIP_BRANCH})"
   echo "=== Saved WIP to ${WIP_BRANCH} (${WIP_REASON}) ==="
-  TAIL_ERR="$(tail -n 45 /tmp/gradle-gate.log | sed 's/`/\\`/g')"
+  if [ "$VRC" -ne 0 ] && [ -s /tmp/verify-gate.log ]; then
+    TAIL_ERR="$(tail -n 45 /tmp/verify-gate.log | sed 's/`/\\`/g')"
+  else
+    TAIL_ERR="$(tail -n 45 /tmp/gradle-gate.log | sed 's/`/\\`/g')"
+  fi
   if [ -z "$TAIL_ERR" ]; then
     TAIL_ERR="$(tail -n 30 /tmp/opencode-stderr.log | sed 's/`/\\`/g')"
   fi
   gh issue create \
     --title "Builder WIP (${WIP_REASON}) — run ${RUN_ID}" \
     --label "P0-blocker,opencode-builder" \
-    --body "$(printf 'Automated OpenCode `%s` run `%s` saved WIP to branch `%s` so `%s` stays green.\n\n- Reason: %s\n- OpenCode exit code: `%s`\n- Gradle exit code: `%s`\n- Workflow run: %s/actions/runs/%s\n\n### Log Tail\n```text\n%s\n```\n\nNext builder run must inspect `origin/%s`, fix the root cause, pass `./gradlew testDebugUnitTest assembleDebug`, close this issue, and delete the remote `%s` branch.' "$RUN_MODE" "$RUN_ID" "$WIP_BRANCH" "$BRANCH" "$WIP_REASON" "$OC_RC" "$GRC" "$REPO_URL" "$RUN_ID" "$TAIL_ERR" "$WIP_BRANCH" "$WIP_BRANCH")" || true
+    --body "$(printf 'Automated OpenCode `%s` run `%s` saved WIP to branch `%s` so `%s` stays green.\n\n- Reason: %s\n- Model: `%s` (cross-model-healing=%s)\n- OpenCode exit: `%s` | Gradle exit: `%s` | Anti-cheat exit: `%s`\n- Workflow run: %s/actions/runs/%s\n\n### Log Tail\n```text\n%s\n```\n\nNext builder run must inspect `origin/%s`, fix the root cause, pass Gradle + `verify_invariants.py`, close this issue, and delete `origin/%s`.' "$RUN_MODE" "$RUN_ID" "$WIP_BRANCH" "$BRANCH" "$WIP_REASON" "$ACTIVE_MODEL" "$HEALING_ACTIVE" "$OC_RC" "$GRC" "$VRC" "$REPO_URL" "$RUN_ID" "$TAIL_ERR" "$WIP_BRANCH" "$WIP_BRANCH")" || true
 fi
 
-# 9. Compress logs (~1-2 MB instead of ~14 MB) + auto-prune old artifacts (keep latest 3)
+# 9. Compress logs (~1-2 MB) + auto-prune old artifacts (keep latest 3)
 mkdir -p /tmp/artifact-bundle
 tar -czf "/tmp/artifact-bundle/logs-${RUN_ID}.tar.gz" \
-  /tmp/opencode-events.jsonl /tmp/opencode-stderr.log /tmp/gradle-gate.log 2>/dev/null || true
+  /tmp/opencode-events.jsonl /tmp/opencode-stderr.log /tmp/gradle-gate.log /tmp/verify-gate.log /tmp/invariant-report.json 2>/dev/null || true
 cp HANDOFF.md WHATS_NOT_BUILT.md /tmp/artifact-bundle/ 2>/dev/null || true
 
 echo "=== Auto-pruning old opencode-run-* artifacts (keeping latest 3) ==="
@@ -242,7 +267,7 @@ REMAINING_WAVES_AFTER="$(grep -c '^- \[ \] \*\*Wave ' WHATS_NOT_BUILT.md 2>/dev/
 NEXT_DEPTH=$((CHAIN_DEPTH + 1))
 
 if [ -z "${CHAIN_DISPATCH_TOKEN:-}" ]; then
-  NEXT_ACTION="no-chain-token (add CHAIN_DISPATCH_TOKEN secret for 24/7 immediate chaining; 3h cron active)"
+  NEXT_ACTION="no-chain-token (add CHAIN_DISPATCH_TOKEN secret; 3h cron active)"
 elif [ "$BUILDER_PAUSED" = "true" ]; then
   NEXT_ACTION="halted (BUILDER_PAUSED=true)"
 elif [ "$REMAINING_WAVES_AFTER" -eq 0 ]; then
@@ -254,7 +279,6 @@ elif [ "$AHEAD" -eq 0 ] && [ "$RUN_MODE" = "build" ]; then
 elif [ "$ELAPSED" -lt 180 ]; then
   NEXT_ACTION="fast-exit-brake (${ELAPSED}s < 180s; waiting for 3h cron)"
 else
-  # Re-check 2-strike breaker after any issue opened in this run
   OPEN_BREAKERS_AFTER="$(gh issue list --state open --label "P0-blocker" --label "opencode-builder" --json number --limit 20 2>/dev/null || echo '[]')"
   BREAKER_AFTER="$(python3 -c 'import sys,json; print(len(json.loads(sys.stdin.read())))' <<< "$OPEN_BREAKERS_AFTER" 2>/dev/null || echo 0)"
   if [ "$BREAKER_AFTER" -ge 2 ]; then
@@ -278,21 +302,25 @@ else
   fi
 fi
 
-# 11. Write crisp GitHub Actions Step Summary dashboard
+# 11. Write Mission Control Step Summary dashboard
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
   {
     echo "## TSF-MUSIC Autonomous Kotlin Factory — Run \`${RUN_ID}\`"
     echo "| Field | Value |"
     echo "|---|---|"
     echo "| Mode | \`${RUN_MODE}\` |"
-    echo "| Model | \`${ACTIVE_MODEL}\` |"
+    echo "| Model | \`${ACTIVE_MODEL}\` (cross-model-healing: \`${HEALING_ACTIVE}\`) |"
     echo "| Chain Depth | \`${CHAIN_DEPTH} / ${MAX_CHAIN}\` (Critic every ${CRITIC_EVERY_N}) |"
     echo "| Elapsed | \`${ELAPSED}s\` (OpenCode exit \`${OC_RC}\`) |"
-    echo "| Gradle Gate | \`exit ${GRC}\` |"
+    echo "| Gates | Gradle \`exit ${GRC}\` · Anti-Cheat \`exit ${VRC}\` |"
     echo "| Commits / Push | \`${AHEAD}\` commits → \`${PUSH_STATUS}\` |"
     echo "| Next Action | \`${NEXT_ACTION}\` |"
+    echo ""
+    if [ -f /tmp/invariant-summary.md ]; then
+      cat /tmp/invariant-summary.md
+    fi
   } >> "$GITHUB_STEP_SUMMARY"
 fi
 
-echo "=== Summary: mode=${RUN_MODE} commits=${AHEAD} push=${PUSH_STATUS} next=${NEXT_ACTION} ==="
+echo "=== Summary: mode=${RUN_MODE} model=${ACTIVE_MODEL} commits=${AHEAD} push=${PUSH_STATUS} next=${NEXT_ACTION} ==="
 exit 0
