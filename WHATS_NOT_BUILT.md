@@ -1,5 +1,31 @@
 # What's Not Built — TSF Music Native Android Port (`v6.0.0`)
 
+<!-- TELEMETRY:START -->
+### Live CI Telemetry (`2026-12-19 18:13 UTC`)
+- **Verified Invariants (from real JUnit XML):** `0 / 220` [░░░░░░░░░░░░] 0%
+- **Slice Coverage:** `A:0/47` · `B:0/27` · `C:0/50` · `D:0/44` · `E:0/12` · `F:0/32` · `G:0/8`
+- **JUnit Suite:** `0 passed` / `0 total` (`0 failed`, `0 skipped` across 0 XML reports)
+- **Anti-Cheat Gate:** `FAIL (14 violation(s))`
+- **Latest Debug APK:** [nightly-kotlin-debug Release](https://github.com/mua47105-hue/TSF-MUSIC/releases/tag/nightly-kotlin-debug)
+
+#### Anti-Cheat Violations (Blocking Push)
+- `native/core/network/src/main/kotlin/com/tsf/music/core/network/Artists.kt:142` **[NO_EMPTY_CATCH]** `catch (_: Throwable) {     }`
+- `native/core/network/src/main/kotlin/com/tsf/music/core/network/Artists.kt:159` **[NO_EMPTY_CATCH]** `catch (_: Throwable) {     }`
+- `native/core/network/src/main/kotlin/com/tsf/music/core/network/Artists.kt:192` **[NO_EMPTY_CATCH]** `catch (_: Throwable) {     }`
+- `native/core/network/src/main/kotlin/com/tsf/music/core/network/FetchWithTimeout.kt:173` **[NO_EMPTY_CATCH]** `catch (_: Throwable) {         }`
+- `native/core/network/src/main/kotlin/com/tsf/music/core/network/FetchWithTimeout.kt:177` **[NO_EMPTY_CATCH]** `catch (_: Throwable) {         }`
+- `native/core/network/src/main/kotlin/com/tsf/music/core/network/ImagePrewarm.kt:100` **[NO_EMPTY_CATCH]** `catch (_: Throwable) {         }`
+- `native/core/network/src/main/kotlin/com/tsf/music/core/network/Saavn.kt:501` **[NO_EMPTY_CATCH]** `catch (_: Throwable) {     }`
+- `native/core/network/src/main/kotlin/com/tsf/music/core/network/Saavn.kt:529` **[NO_EMPTY_CATCH]** `catch (_: Throwable) {     }`
+- `native/core/network/src/main/kotlin/com/tsf/music/core/network/Saavn.kt:609` **[NO_EMPTY_CATCH]** `catch (_: Throwable) {         }`
+- `native/core/network/src/main/kotlin/com/tsf/music/core/network/Youtube.kt:620` **[NO_EMPTY_CATCH]** `catch (_: Throwable) {             }`
+- `native/core/network/src/main/kotlin/com/tsf/music/core/network/Youtube.kt:818` **[NO_EMPTY_CATCH]** `catch (_: Throwable) {         }`
+- `native/core/network/src/main/kotlin/com/tsf/music/core/network/Youtube.kt:869` **[NO_EMPTY_CATCH]** `catch (_: Throwable) {         }`
+- `native/core/network/src/main/kotlin/com/tsf/music/core/network/YtPoToken.kt:90` **[NO_EMPTY_CATCH]** `catch (_: Throwable) {                 }`
+- `native/core/network/src/main/kotlin/com/tsf/music/core/network/YtPoToken.kt:113` **[NO_EMPTY_CATCH]** `catch (_: Throwable) {             }`
+<!-- TELEMETRY:END -->
+
+
 Branch: `native-kotlin-compose` · Spec source of truth: `TSF-MUSIC` v5.3.0 (`main` @ `f3e8f09`)
 Canonical docs: `docs/native-port/WAVE0-REPORT.md` · `docs/native-port/PORT_PLAN.md` · `docs/native-port/INVARIANTS.md`
 

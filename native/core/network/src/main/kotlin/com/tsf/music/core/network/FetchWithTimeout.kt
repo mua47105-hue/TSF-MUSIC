@@ -1,0 +1,224 @@
+package com.tsf.music.core.network
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+/**
+ * Minimal AbortController/AbortSignal pair matching the provider-layer
+ * contract (`init.signal` + click-time cancellation).
+ */
+class AbortSignal {
+    private val lock = Any()
+    private var abortedFlag = false
+    private val listeners = mutableListOf<() -> Unit>()
+
+    val aborted: Boolean
+        get() = synchronized(lock) { abortedFlag }
+
+    val isAborted: Boolean
+        get() = aborted
+
+    /** Register a one-shot abort callback; returns a remover. */
+    fun onAbort(listener: () -> Unit): () -> Unit {
+        val fireNow = synchronized(lock) {
+            if (abortedFlag) true
+            else {
+                listeners.add(listener)
+                false
+            }
+        }
+        if (fireNow) listener()
+        return {
+            synchronized(lock) { listeners.remove(listener) }
+        }
+    }
+
+    fun addEventListener(listener: () -> Unit): () -> Unit = onAbort(listener)
+
+    internal fun abort() {
+        val toFire = synchronized(lock) {
+            if (abortedFlag) return
+            abortedFlag = true
+            val copy = listeners.toList()
+            listeners.clear()
+            copy
+        }
+        for (fn in toFire) {
+            try {
+                fn()
+            } catch (_: Throwable) {
+                /* abort listeners are best-effort */
+            }
+        }
+    }
+}
+
+class AbortController {
+    val signal: AbortSignal = AbortSignal()
+    fun abort() = signal.abort()
+}
+
+class FetchException(message: String) : Exception(message)
+
+/** Request shape for the bounded fetch seam. */
+data class FetchInit(
+    val method: String = "GET",
+    val headers: Map<String, String> = emptyMap(),
+    val body: String? = null,
+    /** Caller-supplied cancellation signal (honored end-to-end). */
+    val signal: AbortSignal? = null,
+)
+
+/** Minimal response wrapper over the OkHttp response. */
+data class FetchResponse(
+    val status: Int,
+    val body: String,
+) {
+    val ok: Boolean get() = status in 200..299
+    fun json(): JsonElement = Json.parseToJsonElement(body)
+}
+
+/** Injectable fetch seam — youtube/others thread their stub through this. */
+fun interface FetchFn {
+    suspend fun fetch(url: String, init: FetchInit, signal: AbortSignal?): FetchResponse
+}
+
+data class FetchWithTimeoutOptions(
+    val timeoutMs: Int = PROVIDER_FETCH_TIMEOUT_MS,
+    val fetchImpl: FetchFn? = null,
+)
+
+private val sharedHttpClient: OkHttpClient by lazy {
+    OkHttpClient.Builder().build()
+}
+
+private val timerExecutor = Executors.newSingleThreadScheduledExecutor { r ->
+    Thread(r, "tsf-fetch-timeout").apply { isDaemon = true }
+}
+
+/** Real OkHttp-backed fetch honoring the combined abort signal. */
+val defaultFetch: FetchFn = FetchFn { url, init, signal ->
+    val requestBuilder = Request.Builder().url(url)
+    for ((k, v) in init.headers) requestBuilder.header(k, v)
+    val method = init.method.uppercase()
+    if (method == "GET" || method == "HEAD") {
+        if (method == "HEAD") requestBuilder.head() else requestBuilder.get()
+    } else {
+        val mediaType = init.headers.entries
+            .firstOrNull { it.key.equals("Content-Type", ignoreCase = true) }
+            ?.value
+            ?.toMediaTypeOrNull()
+        requestBuilder.method(method, (init.body ?: "").toRequestBody(mediaType))
+    }
+    val call = sharedHttpClient.newCall(requestBuilder.build())
+    val remover = signal?.onAbort { call.cancel() }
+    try {
+        if (signal?.aborted == true) throw FetchException("aborted")
+        val response = kotlinx.coroutines.withContext(Dispatchers.IO) {
+            call.execute()
+        }
+        val text = kotlinx.coroutines.withContext(Dispatchers.IO) {
+            response.use { it.body?.string() ?: "" }
+        }
+        FetchResponse(response.code, text)
+    } finally {
+        remover?.invoke()
+    }
+}
+
+/**
+ * A1/A2 — fetchWithTimeout.
+ *
+ * - pre-aborted outer signal rejects `aborted before start` without opening
+ *   a request;
+ * - timeout rejects exactly `provider fetch timeout after ${timeoutMs}ms`;
+ * - outer abort aborts the request and rejects `aborted` instantly;
+ * - settle-once latch guarantees the caller settles within budget even when
+ *   an injected fetch ignores the abort signal.
+ */
+suspend fun fetchWithTimeout(
+    url: String,
+    init: FetchInit = FetchInit(),
+    options: FetchWithTimeoutOptions = FetchWithTimeoutOptions(),
+): FetchResponse = suspendCancellableCoroutine { cont ->
+    val outer = init.signal
+    if (outer?.aborted == true) {
+        cont.resumeWithException(FetchException("aborted before start"))
+        return@suspendCancellableCoroutine
+    }
+    val timeoutMs = options.timeoutMs
+    val doFetch = options.fetchImpl ?: defaultFetch
+    val ctrl = AbortController()
+    val settled = AtomicBoolean(false)
+    var timer: ScheduledFuture<*>? = null
+    var removeOuter: (() -> Unit)? = null
+
+    fun cleanup() {
+        try {
+            timer?.cancel(false)
+        } catch (_: Throwable) {
+        }
+        try {
+            removeOuter?.invoke()
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun fail(error: Throwable) {
+        if (settled.compareAndSet(false, true)) {
+            cleanup()
+            if (cont.isActive) cont.resumeWithException(error)
+        }
+    }
+
+    fun succeed(response: FetchResponse) {
+        if (settled.compareAndSet(false, true)) {
+            cleanup()
+            if (cont.isActive) cont.resume(response)
+        }
+    }
+
+    removeOuter = outer?.onAbort {
+        ctrl.abort()
+        fail(FetchException("aborted"))
+    }
+    if (settled.get()) return@suspendCancellableCoroutine
+
+    timer = timerExecutor.schedule(
+        {
+            ctrl.abort()
+            fail(FetchException("provider fetch timeout after ${timeoutMs}ms"))
+        },
+        timeoutMs.toLong(),
+        TimeUnit.MILLISECONDS,
+    )
+
+    cont.invokeOnCancellation {
+        settled.set(true)
+        cleanup()
+        ctrl.abort()
+    }
+
+    CoroutineScope(Dispatchers.IO).launch {
+        try {
+            val response = doFetch.fetch(url, init.copy(signal = null), ctrl.signal)
+            succeed(response)
+        } catch (t: Throwable) {
+            fail(t)
+        }
+    }
+}

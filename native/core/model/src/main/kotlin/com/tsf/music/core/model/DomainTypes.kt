@@ -1,5 +1,7 @@
 package com.tsf.music.core.model
 
+import kotlinx.serialization.Serializable
+
 /**
  * Domain types ported from `src/types.ts` (TSF Music v5.3.0).
  *
@@ -7,12 +9,14 @@ package com.tsf.music.core.model
  * native module (network, database, search, mindbeat, audio, features).
  */
 
+@Serializable
 enum class TrackSource(val wire: String) {
     SAAVN("saavn"),
     ITUNES("itunes"),
     YOUTUBE("youtube"),
 }
 
+@Serializable
 enum class CollectionKind(val wire: String) {
     CHART("chart"),
     SEARCH("search"),
@@ -20,12 +24,14 @@ enum class CollectionKind(val wire: String) {
     ARTIST("artist"),
 }
 
+@Serializable
 enum class YtKind(val wire: String) {
     SONG("song"),
     VIDEO("video"),
     ALBUM("album"),
 }
 
+@Serializable
 enum class RescueRung(val wire: String) {
     YOUTUBE("youtube"),
     ITUNES("itunes"),
@@ -33,6 +39,7 @@ enum class RescueRung(val wire: String) {
     ALBUM("album"),
 }
 
+@Serializable
 enum class SigState(val wire: String) {
     HIT("hit"),
     RESCUED("rescued"),
@@ -40,6 +47,7 @@ enum class SigState(val wire: String) {
     ZERO("zero"),
 }
 
+@Serializable
 data class Track(
     /** Stable provider id. */
     val id: String,
@@ -95,6 +103,7 @@ data class Track(
 )
 
 /** Port of `Collection` in `src/types.ts` (collections/albums/charts/playlists). */
+@Serializable
 data class Collection(
     val id: String,
     val title: String,
@@ -105,11 +114,13 @@ data class Collection(
     val query: String? = null,
 )
 
+@Serializable
 data class SearchResult(
     val tracks: List<Track>,
     val degraded: Boolean,
 )
 
+@Serializable
 data class Playlist(
     val id: String,
     val name: String,
@@ -121,6 +132,7 @@ data class Playlist(
     val pinnedAt: Long? = null,
 )
 
+@Serializable
 data class DailyMix(
     val id: String,
     val title: String,
@@ -130,6 +142,7 @@ data class DailyMix(
 )
 
 /** THE WEEKLY CRATE — one edition per ISO week, discovery-weighted. */
+@Serializable
 data class WeeklyCrate(
     val id: String,
     val title: String,
@@ -140,18 +153,21 @@ data class WeeklyCrate(
     val weekKey: String,
 )
 
+@Serializable
 data class PlayCountEntry(
     val track: Track,
     val count: Int,
     val lastAt: Long,
 )
 
+@Serializable
 data class TopArtist(
     val artist: String,
     val plays: Int,
     val artwork: String? = null,
 )
 
+@Serializable
 data class ListeningStats(
     val totalPlays: Int,
     val distinctTracks: Int,
