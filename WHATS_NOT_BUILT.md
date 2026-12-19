@@ -1,10 +1,10 @@
 # What's Not Built — TSF Music Native Android Port (`v6.0.0`)
 
 <!-- TELEMETRY:START -->
-### Live CI Telemetry (`2026-12-19 21:46 UTC`)
+### Live CI Telemetry (`2026-12-19 21:57 UTC`)
 - **Verified Invariants (from real JUnit XML):** `60 / 220` [███░░░░░░░░░] 27%
 - **Slice Coverage:** `A:45/47` · `B:1/27` · `C:1/50` · `D:0/44` · `E:5/12` · `F:7/32` · `G:1/8`
-- **JUnit Suite:** `156 passed` / `156 total` (`0 failed`, `0 skipped` across 28 XML reports)
+- **JUnit Suite:** `175 passed` / `175 total` (`0 failed`, `0 skipped` across 31 XML reports)
 - **Anti-Cheat Gate:** `PASS (0 stubs, 0 forbidden RNG)`
 - **Latest Debug APK:** [nightly-kotlin-debug Release](https://github.com/mua47105-hue/TSF-MUSIC/releases/tag/nightly-kotlin-debug)
 <!-- TELEMETRY:END -->
@@ -51,6 +51,15 @@ Verified locally with `cd native && ./gradlew testDebugUnitTest assembleDebug --
 - **#10 (E1/E3/E5/E8 lock tests hardened, no `[x]` restored yet):** E1 `EXPLAIN QUERY PLAN` proves each hot-path index is used (never `SCAN events`) and a `SqliteTrace` seam proves the kv flag is probed before `sqlite_master` and raised only after index creates; E3 drives the LIKE fallback through real `AppContentDb.noteSearch` (test seam) plus a 1000-note/`<10 ms` FTS budget; E5 adds an 8-thread/250-task concurrency lock test; E8 adds 500-cross-recording FIFO eviction + note cap 120 + no-`streamUrl` field lock.
 - **#9 (partial):** `nativePrefetch` is now a real OkHttp GET (no `= false` stub), `primeImagePrewarm` dispatches its state refresh off the caller thread, and transient/missing-provider failures are reported. Boot wiring in the player and the A33 WebView host remain pending.
 - **#12 (partial):** `FetchWithTimeout` abort-listener catch now reports via `bestEffortFailure`; the `Unnecessary safe call` compiler warning is gone. The `:core:database -> :core:network` layering inversion remains open.
+
+### E-invariant implementation milestone (`2026-12-19` @ `21:57 UTC`, 175 green tests)
+
+Verified with `cd native && ./gradlew testDebugUnitTest assembleDebug --no-daemon` → BUILD SUCCESSFUL (97 tasks), **175 passed / 175 total**, `verify_invariants.py` exit 0 / PASS. All new code is in `:core:database`, deliberately free of `java.sql` and Android APIs in the new files so it survives the pending Android-library migration (#3).
+
+- **#7 / E4 — full `src/storage/store.ts` operations** now exist in `TsfStore.kt` over a portable `KeyValueStore` seam: favorites (500 cap, `streamUrl` strip, genre backfill), recents (50), recent searches (12, trim, case-insensitive dedupe), playlists (`pinnedAt`, add/remove/rename/delete), play counts (300 by oldest `lastAt`) + honest stats, download index, 6h charts/homeFeed caches + dailyMix/weeklyCrate caches, all settings defaults, and What's New keys. Every mutation is `@Synchronized`; 11 named `E4:`/`E12:` lock tests cover each clause, corrupt-payload fallback and 600-task concurrency. The module now applies the Kotlin serialization plugin (its `@Serializable` cache shapes previously had no generated serializer).
+- **#6 / E9 — real download lifecycle** in `Downloads.kt`: `OkHttpDownloadHttp` streams with HTTP Range resume (206 append / 200 restart) and progress; `DownloadManager.downloadTrack` verifies 2xx, deletes partial files on any non-200/exception, and upserts the index **only on success**; `deleteDownload` is idempotent; `verifyDownloads` persists pruning. 6 `E9:` tests cover success, non-200, exception, delete/prune, no-URL, and a real JDK-`HttpServer` range/resume round-trip.
+- **#8 / E12 — `SEEN_KEY = "tsf.whatsNew.v5_3_0"`** + `WHATS_NEW_DISMISSED` now exist in `StoreKeys.kt` with `'1'` write-on-dismiss semantics; a real `ContentStore` facade (`ContentFacade.kt`) is the only public content API — `AppContentDb`'s connection, raw SQL helpers and every table method are `internal` (reflection lock test proves no unmangled public leak). 2 `E12:` tests cover facade round-trip and isolation.
+- **No `[x]` restored yet:** the shipped APK still excludes `:core:database`/`:core:network` (P0 #3), so all E IDs remain in `REVERTED_IDS` and the dashboard stays at the truthful `60 / 220`. They will be restored in the same commit that wires the Android backend + app facades.
 
 ## Exact Invariant Progress (60 / 220 verified in Kotlin — audit-corrected)
 

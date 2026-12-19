@@ -171,8 +171,10 @@ class AppContentDb(
      *  sets this; the shipped default always attempts FTS5. */
     private val ftsDisabledForTests: Boolean = false,
 ) : AutoCloseable {
-    val connection: Connection = openSqlite(path)
-    val ftsAvailable: Boolean
+    // E12: raw table/connection access is module-internal. The app can only
+    // reach content through ContentStore, never by writing tables directly.
+    internal val connection: Connection = openSqlite(path)
+    internal val ftsAvailable: Boolean
 
     init {
         connection.execAll(TABLE_STATEMENTS)
@@ -211,7 +213,7 @@ class AppContentDb(
     }
 
     // ── E3 notes index ────────────────────────────────────────────────
-    fun noteUpsert(entry: NoteEntry) {
+    internal fun noteUpsert(entry: NoteEntry) {
         if (!ftsAvailable) return
         connection.exec("DELETE FROM personal_notes_fts WHERE entry_key = ?", entry.entryKey)
         connection.exec(
@@ -220,19 +222,19 @@ class AppContentDb(
         )
     }
 
-    fun noteRemove(entryKey: String) {
+    internal fun noteRemove(entryKey: String) {
         if (!ftsAvailable) return
         connection.exec("DELETE FROM personal_notes_fts WHERE entry_key = ?", entryKey)
     }
 
-    fun noteCount(): Long = if (ftsAvailable) {
+    internal fun noteCount(): Long = if (ftsAvailable) {
         connection.queryOne("SELECT COUNT(*) AS c FROM personal_notes_fts") { it.getLong(1) } ?: 0L
     } else {
         (connection.queryOne("SELECT COUNT(*) AS c FROM song_stories") { it.getLong(1) } ?: 0L) +
             (connection.queryOne("SELECT COUNT(*) AS c FROM memory_tags WHERE note != ''") { it.getLong(1) } ?: 0L)
     }
 
-    fun noteSearch(query: String, limit: Int = 8): List<NoteHit> {
+    internal fun noteSearch(query: String, limit: Int = 8): List<NoteHit> {
         if (query.trim().length < MIN_NOTE_QUERY_CHARS) return emptyList()
         if (!ftsAvailable) return likeSearch(query, limit)
         val match = ftsQueryFor(query) ?: return emptyList()
@@ -272,59 +274,59 @@ class AppContentDb(
     }
 
     // ── E2 raw stores (also used by the indexed services) ────────────
-    fun getStory(key: String): SongStory? = connection.queryOne(
+    internal fun getStory(key: String): SongStory? = connection.queryOne(
         "SELECT * FROM song_stories WHERE recordingKey = ?", key,
     ) { SongStory(it.getString("recordingKey"), it.getString("text"), it.getLong("createdAt"), it.getLong("updatedAt")) }
 
-    fun putStory(story: SongStory) = connection.exec(
+    internal fun putStory(story: SongStory) = connection.exec(
         "INSERT OR REPLACE INTO song_stories (recordingKey, text, createdAt, updatedAt) VALUES (?,?,?,?)",
         story.recordingKey, story.text, story.createdAt, story.updatedAt,
     )
 
-    fun deleteStory(key: String) = connection.exec("DELETE FROM song_stories WHERE recordingKey = ?", key)
+    internal fun deleteStory(key: String) = connection.exec("DELETE FROM song_stories WHERE recordingKey = ?", key)
 
-    fun allStories(): List<SongStory> = connection.queryAll("SELECT * FROM song_stories") {
+    internal fun allStories(): List<SongStory> = connection.queryAll("SELECT * FROM song_stories") {
         SongStory(it.getString("recordingKey"), it.getString("text"), it.getLong("createdAt"), it.getLong("updatedAt"))
     }
 
-    fun getTag(id: String): MemoryTagRow? = connection.queryOne("SELECT * FROM memory_tags WHERE id = ?", id) { rs ->
+    internal fun getTag(id: String): MemoryTagRow? = connection.queryOne("SELECT * FROM memory_tags WHERE id = ?", id) { rs ->
         MemoryTagRow(rs.getString("id"), rs.getString("recordingKey"), rs.getObject("lat") as? Double,
             rs.getObject("lng") as? Double, rs.getLong("at"), rs.getString("photoUri"), rs.getString("note"))
     }
 
-    fun putTag(tag: MemoryTagRow) = connection.exec(
+    internal fun putTag(tag: MemoryTagRow) = connection.exec(
         "INSERT OR REPLACE INTO memory_tags (id, recordingKey, lat, lng, at, photoUri, note) VALUES (?,?,?,?,?,?,?)",
         tag.id, tag.recordingKey, tag.lat, tag.lng, tag.at, tag.photoUri, tag.note,
     )
 
-    fun deleteTag(id: String) = connection.exec("DELETE FROM memory_tags WHERE id = ?", id)
+    internal fun deleteTag(id: String) = connection.exec("DELETE FROM memory_tags WHERE id = ?", id)
 
-    fun allTags(): List<MemoryTagRow> = connection.queryAll("SELECT * FROM memory_tags") { rs ->
+    internal fun allTags(): List<MemoryTagRow> = connection.queryAll("SELECT * FROM memory_tags") { rs ->
         MemoryTagRow(rs.getString("id"), rs.getString("recordingKey"), rs.getObject("lat") as? Double,
             rs.getObject("lng") as? Double, rs.getLong("at"), rs.getString("photoUri"), rs.getString("note"))
     }
 
-    fun putBookmark(b: BookmarkRow) = connection.exec(
+    internal fun putBookmark(b: BookmarkRow) = connection.exec(
         "INSERT OR REPLACE INTO bookmarks (id, recordingKey, positionMs, note, createdAt) VALUES (?,?,?,?,?)",
         b.id, b.recordingKey, b.positionMs, b.note, b.createdAt,
     )
 
-    fun deleteBookmark(id: String) = connection.exec("DELETE FROM bookmarks WHERE id = ?", id)
+    internal fun deleteBookmark(id: String) = connection.exec("DELETE FROM bookmarks WHERE id = ?", id)
 
-    fun bookmarksFor(key: String): List<BookmarkRow> = connection.queryAll("SELECT * FROM bookmarks WHERE recordingKey = ?", key) {
+    internal fun bookmarksFor(key: String): List<BookmarkRow> = connection.queryAll("SELECT * FROM bookmarks WHERE recordingKey = ?", key) {
         BookmarkRow(it.getString("id"), it.getString("recordingKey"), it.getLong("positionMs"), it.getString("note"), it.getLong("createdAt"))
     }
 
-    fun allBookmarks(): List<BookmarkRow> = connection.queryAll("SELECT * FROM bookmarks") {
+    internal fun allBookmarks(): List<BookmarkRow> = connection.queryAll("SELECT * FROM bookmarks") {
         BookmarkRow(it.getString("id"), it.getString("recordingKey"), it.getLong("positionMs"), it.getString("note"), it.getLong("createdAt"))
     }
 
-    fun putSnapshot(s: SessionSnapshotRow) = connection.exec(
+    internal fun putSnapshot(s: SessionSnapshotRow) = connection.exec(
         "INSERT OR REPLACE INTO session_snapshots (id, vibeLabel, seedTrackIds, startedAt, endedAt) VALUES (?,?,?,?,?)",
         s.id, s.vibeLabel, Json.encodeToString(s.seedTrackIds), s.startedAt, s.endedAt,
     )
 
-    fun allSnapshots(): List<SessionSnapshotRow> = connection.queryAll("SELECT * FROM session_snapshots") { rs ->
+    internal fun allSnapshots(): List<SessionSnapshotRow> = connection.queryAll("SELECT * FROM session_snapshots") { rs ->
         val raw = rs.getString("seedTrackIds")
         val ids = try {
             Json.decodeFromString<List<String>>(raw)
@@ -335,9 +337,9 @@ class AppContentDb(
         SessionSnapshotRow(rs.getString("id"), rs.getString("vibeLabel"), ids, rs.getLong("startedAt"), rs.getLong("endedAt"))
     }
 
-    fun deleteSnapshot(id: String) = connection.exec("DELETE FROM session_snapshots WHERE id = ?", id)
+    internal fun deleteSnapshot(id: String) = connection.exec("DELETE FROM session_snapshots WHERE id = ?", id)
 
-    companion object {
+    internal companion object {
         val TABLE_STATEMENTS: List<String> = listOf(
             """CREATE TABLE IF NOT EXISTS song_stories (
                 recordingKey TEXT PRIMARY KEY,
@@ -376,7 +378,7 @@ class AppContentDb(
         // `entry_key UNINDEXED` — identical semantics (entry_key is stored
         // but not tokenized), and the only form that actually creates the
         // index. Verified against sqlite-jdbc 3.50.3 (SQLite 3.50.3).
-        const val FTS_SCHEMA: String =
+        internal const val FTS_SCHEMA: String =
             "CREATE VIRTUAL TABLE IF NOT EXISTS personal_notes_fts USING fts5(recording_key, note_text, source, entry_key UNINDEXED)"
     }
 }

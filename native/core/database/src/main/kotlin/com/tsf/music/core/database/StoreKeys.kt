@@ -26,6 +26,10 @@ object StoreKeys {
     const val PLAYBACK_RATE = "tsf.playbackRate.v1"
     const val META_OVERRIDES = "tsf.metaOverrides.v1"
 
+    /** E12/F10 — What's New dialog (src/components/WhatsNewDialog.tsx:19-20). */
+    const val WHATS_NEW_SEEN = "tsf.whatsNew.v5_3_0"
+    const val WHATS_NEW_DISMISSED = "tsf.whatsNewDismissed"
+
     const val FAVORITES_CAP = 500
     const val RECENTS_CAP = 50
     const val RECENT_SEARCHES_CAP = 12

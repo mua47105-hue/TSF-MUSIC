@@ -1,5 +1,7 @@
 plugins {
     alias(libs.plugins.kotlin.jvm)
+    // E4 cache shapes (@Serializable) live in this module, not just :core:model.
+    alias(libs.plugins.kotlin.serialization)
 }
 
 kotlin {
