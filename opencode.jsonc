@@ -4,6 +4,8 @@
   // Variant `#max` is passed at runtime via `--model opencode/deepseek-v4.1-flash-free#max`.
   "model": "opencode/deepseek-v4.1-flash-free",
   "permissions": [
-    { "action": "*", "resource": "*", "effect": "allow" }
+    { "action": "*", "resource": "*", "effect": "allow" },
+    { "action": "question", "resource": "*", "effect": "deny" },
+    { "action": "websearch", "resource": "*", "effect": "deny" }
   ]
 }

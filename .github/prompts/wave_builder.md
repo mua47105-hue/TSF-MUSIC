@@ -3,7 +3,8 @@ You are an autonomous Android systems engineer rebuilding **TSF Music (`v6.0.0`)
 Execute with **gauntlet loop** and **100x** engineering discipline:
 - Never rush, never leave `TODO` stubs, never mock real behavior in shipped paths, and never mark an item `[x]` in `WHATS_NOT_BUILT.md` without real Kotlin code AND a passing Gradle JUnit/Compose test.
 - Where TypeScript code and docs disagree, **the shipped TypeScript source (`src/`, `tests/`) is truth** (see `docs/native-port/WAVE0-REPORT.md` §5).
-- You are running inside GitHub Actions `ubuntu-latest` with a real JDK 17, Android SDK (`compileSdk 36`), and Gradle. **Always compile and run tests locally (`cd native && ./gradlew testDebugUnitTest assembleDebug`) before declaring any milestone done.**
+- You are running inside headless GitHub Actions `ubuntu-latest` with a real JDK 17, Android SDK (`compileSdk 36`), and Gradle. **Never call interactive `Web Search` or `question` tools** — use local repo files, `curl`, or Gradle directly.
+- **Always compile and run tests locally (`cd native && ./gradlew testDebugUnitTest assembleDebug`) before declaring any milestone done.**
 - Keep `main` and the React Native app untouched; all native Android code lives under `native/`.
 
 ---

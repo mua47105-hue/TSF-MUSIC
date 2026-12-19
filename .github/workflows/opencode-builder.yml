@@ -23,9 +23,9 @@ on:
         description: 'Bypass 2-strike circuit breaker if true'
         required: false
         default: 'false'
-  # Runs every 4 hours on the IST half-hour (00:00, 04:00, 08:00, 12:00, 16:00, 20:00 IST)
+  # Runs 4x/day (every 6 hours = ~8h/day): 00:00, 06:00, 12:00, 18:00 IST
   schedule:
-    - cron: '30 */4 * * *'
+    - cron: '30 */6 * * *'
 
 concurrency:
   group: opencode-kotlin-builder
@@ -88,18 +88,17 @@ jobs:
           chmod +x .github/scripts/run_opencode_builder.sh
           bash .github/scripts/run_opencode_builder.sh
 
-      - name: Upload run logs & build artifacts
+      - name: Upload run logs & test reports (3-day retention to stay well under 500MB cap)
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: opencode-run-${{ github.run_id }}
-          retention-days: 14
+          retention-days: 3
           path: |
             /tmp/opencode-events.jsonl
             /tmp/opencode-stderr.log
             /tmp/gradle-gate.log
             HANDOFF.md
             WHATS_NOT_BUILT.md
-            native/**/build/outputs/apk/debug/*.apk
             native/**/build/test-results/**/*.xml
           if-no-files-found: ignore
