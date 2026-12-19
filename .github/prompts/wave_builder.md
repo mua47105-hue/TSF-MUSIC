@@ -8,13 +8,15 @@ Execute with **gauntlet loop** and **100x** engineering discipline:
 
 ---
 
-### Step 1 — Resume Cleanly From State
+### Step 1 — Resume Cleanly From State (and Recover Any WIP Branch First)
 Before writing any code, inspect:
 1. `HANDOFF.md`
 2. `WHATS_NOT_BUILT.md`
 3. `git log -n 10 --stat`
-4. Open GitHub Issues: `gh issue list --state open --limit 50` (if any `P0-blocker` or `P1-bug` exists for the current wave, fix those first before starting new features).
-5. The relevant sections of `docs/native-port/WAVE0-REPORT.md`, `docs/native-port/PORT_PLAN.md`, and `docs/native-port/INVARIANTS.md`, plus the exact TypeScript source files in `src/` and lock tests in `tests/` for the slice you are porting.
+4. Open GitHub Issues: `gh issue list --state open --limit 50`
+   - **WIP Recovery Rule:** If an open `P0-blocker` + `opencode-builder` issue references a `wip/opencode-run-*` branch, fetch it (`git fetch origin <wip-branch>`), inspect its diff (`git diff HEAD..origin/<wip-branch>`), bring its useful commits/files onto `native-kotlin-compose` (via `git cherry-pick` or `git merge --no-ff`), fix the exact root cause reported in the issue, verify `./gradlew testDebugUnitTest assembleDebug` is green, close the issue with the fixing commit SHA, and delete the stale remote WIP branch (`git push origin --delete <wip-branch>`).
+   - Fix any other open `P0-blocker` or `P1-bug` issues before starting new wave features.
+5. Read the relevant sections of `docs/native-port/WAVE0-REPORT.md`, `docs/native-port/PORT_PLAN.md`, and `docs/native-port/INVARIANTS.md`, plus the exact TypeScript source files in `src/` and lock tests in `tests/` for the slice you are porting.
 
 ---
 
@@ -26,14 +28,14 @@ Work through the highest-priority unchecked wave in `WHATS_NOT_BUILT.md` in clea
   1. Run `cd native && ./gradlew testDebugUnitTest assembleDebug`.
   2. If red, fix the root cause (never weaken tests or suppress errors).
   3. Run a quick adversarial self-audit on your diff (hunt for stubs, silent catches, missing edge cases, wrong constants, or untested claims).
-  4. Update `WHATS_NOT_BUILT.md` (exact verified counts) and `HANDOFF.md` (exact `Last Completed`, `Build / Test Status`, `Open Blockers`, `Exact Next Task`, UTC timestamp).
-  5. Make a clean local git commit (`git add -A && git commit -m "..."`) so work is checkpointed even if the 55-minute session budget expires mid-run.
+  4. Update `WHATS_NOT_BUILT.md` (exact verified counts out of 220) and `HANDOFF.md` (exact `Last Completed`, `Build / Test Status`, `Open Blockers`, `Exact Next Task`, UTC timestamp).
+  5. Make a clean local git commit (`git add -A && git commit -m "..."`) so work is checkpointed even if the 110-minute session budget expires mid-run.
 
 ---
 
 ### Step 3 — Clean Exit Before Timeout
-When your current wave slice is green (or if you have completed 2–3 solid milestones and want a clean handoff):
+When your current wave slice is green (or after completing 2–4 solid milestones):
 1. Verify `cd native && ./gradlew testDebugUnitTest assembleDebug` passes with zero errors.
 2. Update `WHATS_NOT_BUILT.md` and `HANDOFF.md` with exact numbers and the precise next task for the next run.
-3. If you fixed an open GitHub Issue and verified it with passing tests, close it via `gh issue close <number> --comment "Verified fixed in <sha> with passing Gradle tests."`.
-4. Commit all changes cleanly on `native-kotlin-compose` (do NOT force-push; the workflow's post-run checkpoint step handles pushing safely and uploading artifacts).
+3. Close any resolved GitHub Issues via `gh issue close <number> --comment "Verified fixed in <sha> with passing Gradle tests."` and delete any merged remote `wip/opencode-run-*` branch.
+4. Commit all changes cleanly on `native-kotlin-compose` (do NOT force-push; the runner script's post-run gate handles rebase-safe pushing and artifact uploads).
