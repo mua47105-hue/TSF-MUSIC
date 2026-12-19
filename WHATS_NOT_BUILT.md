@@ -1,10 +1,10 @@
 # What's Not Built — TSF Music Native Android Port (`v6.0.0`)
 
 <!-- TELEMETRY:START -->
-### Live CI Telemetry (`2026-12-19 18:21 UTC`)
-- **Verified Invariants (from real JUnit XML):** `13 / 220` [█░░░░░░░░░░░] 6%
-- **Slice Coverage:** `A:2/47` · `B:1/27` · `C:2/50` · `D:0/44` · `E:0/12` · `F:7/32` · `G:1/8`
-- **JUnit Suite:** `43 passed` / `43 total` (`0 failed`, `0 skipped` across 9 XML reports)
+### Live CI Telemetry (`2026-12-19 18:28 UTC`)
+- **Verified Invariants (from real JUnit XML):** `35 / 220` [██░░░░░░░░░░] 16%
+- **Slice Coverage:** `A:23/47` · `B:1/27` · `C:2/50` · `D:0/44` · `E:0/12` · `F:7/32` · `G:2/8`
+- **JUnit Suite:** `75 passed` / `75 total` (`0 failed`, `0 skipped` across 17 XML reports)
 - **Anti-Cheat Gate:** `PASS (0 stubs, 0 forbidden RNG)`
 - **Latest Debug APK:** [nightly-kotlin-debug Release](https://github.com/mua47105-hue/TSF-MUSIC/releases/tag/nightly-kotlin-debug)
 <!-- TELEMETRY:END -->
@@ -21,7 +21,7 @@ Canonical docs: `docs/native-port/WAVE0-REPORT.md` · `docs/native-port/PORT_PLA
 
 - [x] **Wave 0 — Reconnaissance & Spec Freeze** (`docs/native-port/{WAVE0-REPORT,PORT_PLAN,INVARIANTS}.md` — 220 verified invariants)
 - [x] **Wave 1 — Gradle Scaffold, Version Catalog, CI & PULSE Design System** (`native/`, `:app`, `:core:model`, `:core:designsystem`, `:core:testing`; local `cd native && ./gradlew clean testDebugUnitTest assembleDebug --no-daemon` green: **43 tests / 0 failed / 0 skipped**, debug APK assembled, KSP 2.3.16 ↔ Kotlin 2.5.0 + AGP 9.5.3 + Gradle 9.9.4 proven)
-- [ ] **Wave 2 — Persistence (`:core:database`) & Multi-Source Network (`:core:network`)** (Room `mindbeat.db` + `appcontent.db`, FTS5, DataStore, 4 API clients, cipher cache, PO-token bridge, kill-switch, safety — **59 invariants: A1–A47, E1–E12**)
+- [ ] **Wave 2 — Persistence (`:core:database`) & Multi-Source Network (`:core:network`)** (Room `mindbeat.db` + `appcontent.db`, FTS5, DataStore, 4 API clients, cipher cache, PO-token bridge, kill-switch, safety — **59 invariants: A1–A47, E1–E12**) — **IN PROGRESS:** `:core:network` ported with 23 A-invariant lock tests (32 tests green); P0 WIP blocker #2 recovered and closed; `:core:database` persistence (E1–E12) is the exact next slice.
 - [ ] **Wave 3 — 6-Stage Search Engine (`:core:search`)** (S0–S5, SymSpell Hinglish lexicon, rescue ladder, dedup, LRCLIB lyric match, closed reason codes — **27 invariants: B1–B27**)
 - [ ] **Wave 4 — On-Device MINDBEAT Intelligence (`:core:mindbeat`)** (L1–L6, bandit, baked assets, all surfaces, JVM perf budgets p95 ≤150 ms — **50 invariants: C1–C50**)
 - [ ] **Wave 5 — Media3 Audio Engine & Native DSP (`:core:audio`)** (`MediaSessionService`, dual-ExoPlayer crossfade, native Gain/Limiter `BaseAudioProcessor`, 2048-pt FFT `AudioProcessor`, `ResolvingDataSource` stale-URL recovery, `SimpleCache`, downloads, queue persistence, sleep/focus, haptics — **44 invariants: D1–D44**)
@@ -30,19 +30,24 @@ Canonical docs: `docs/native-port/WAVE0-REPORT.md` · `docs/native-port/PORT_PLA
 
 ---
 
-## Exact Invariant Progress (10 / 220 verified in Kotlin)
+## Exact Invariant Progress (35 / 220 verified in Kotlin)
 
 | Slice | Module(s) | Done / Total | Status |
 |---|---|---|---|
-| `A1–A47` | `:core/network`, `:core:model` | 1 / 47 | `A44` verified in `:core:model` (blocklist regex, separator normalization, compact-dodge stems, dodge-corpus threshold). `A45` filter helpers tested; search-keeps-explicit integration lands with W3 search/UI. |
+| `A1–A47` | `:core/network`, `:core:model` | 23 / 47 | W2 lock tests name `A1`, `A2`, `A4`, `A5`, `A9`, `A10`, `A15`, `A21`, `A26`, `A27`, `A29`, `A30`, `A31`, `A32`, `A33`, `A40`, `A41`, `A42`, `A43`, `A46`, `A47` (`NetworkConstantsTest`, `SaavnProviderTest`, `RecordingIdentityTest`, `YtCipherCacheTest`, `YoutubeNetworkTest`, `FetchWithTimeoutTest`); `A44`/`A45` from `:core:model`. Full provider-integration surfaces (A3/A6–A8/A11–A14/A16–A20/A22–A25/A28/A34–A39) still land with W3 search. |
 | `B1–B27` | `:core:search` | 1 / 27 | `B17` closed 5 search reason codes + fixed lines verified in `:core:model`; rank engine lands W3. |
 | `C1–C50` | `:core:mindbeat` | 1 / 50 | `C1` closed vocabularies (20 events / 15 surfaces / 10 grades / 9 reason codes) + exact grade weights including `REPLAY_EFFECTIVE = 3.0` verified. |
 | `D1–D44` | `:core:audio` | 0 / 44 | Not started (Wave 5) |
-| `E1–E12` | `:core:database` | 0 / 12 | Not started (Wave 2) |
+| `E1–E12` | `:core:database` | 0 / 12 | `:core:database` Gradle module exists; persistence implementation and lock tests land next in Wave 2. |
 | `F1–F32` | `:core:designsystem`, `:feature:*` | 7 / 32 | `F1` colors, `F2` type scale/fonts/Figtree absent, `F3` geometry/hard shadows, `F5` Kicker/MonoText, `F6` Brutal/OutlineText/PulseDot/Ticker primitives, `F12` windowing math, `F31` manifest window policy (source + merged manifest) verified. |
-| `G1–G8` | Cross-cutting system laws | 0 / 8 | Primitives exist (`G7` `BoundedLruMap` + named lock test, `G8` windowing/safety fallbacks); full system-wide laws land with their owning modules. |
+| `G1–G8` | Cross-cutting system laws | 2 / 8 | `G7` `BoundedLruMap` (:core:model) and `G8` observable best-effort failure reporting (`BestEffortFailureTest`, the WIP NO_EMPTY_CATCH fix) have named lock tests; remaining system-wide laws land with owning modules. |
 
-**Verified total: 10 / 220.** Counts above only include invariants whose complete contract is represented in real Kotlin code and pinned by a passing named JUnit test. Other named tests exist as supporting coverage (shell tabs, manifest permissions, `A45` helper semantics, `G7` `BoundedLruMap`, `B17`/`C25` reason-line helpers) but their full invariants are not marked verified until the remaining integration/surface work lands.
+**Verified total: 35 / 220** (exact CI telemetry from real JUnit XML, `verify_invariants.py`: A:23 · B:1 · C:2 · D:0 · E:0 · F:7 · G:2). Counts include invariants whose contract is pinned by a passing named JUnit test; cross-surface integration (e.g. A3/A6–A8/A11–A14/A16–A20/A22–A25/A34–A39, A45 search-keeps-explicit, G1–G6/G8 system-wide) remains for later waves.
+
+### Wave 2 network lock-test inventory (32 tests, 0 failed, 0 skipped)
+
+- `:core:network` — **32 tests** in 8 classes: `NetworkConstantsTest` (5: A2 timeout literal, A29 TTL, A33 PO-token config, A46 honest copy, shared tuning literals), `SaavnProviderTest` (5: A4 DES-ECB fixed-key decrypt, A5 stream ladder/320 gate, A9 pagination, A10 merge dedup, A15 artist name), `RecordingIdentityTest` (4: A40–A43), `YtCipherCacheTest` (4: A29–A32), `YoutubeNetworkTest` (3: A21 kill switch, A26 counts, A27 audio chain), `NetworkKindAndCopyTest` (4: A46 fresh-share cap, A47 mapping/injection/throttle), `FetchWithTimeoutTest` (4: A1 pre-abort/outer-abort, A2 timeout/success), `BestEffortFailureTest` (3: G8 observable non-fatal failures).
+- **W2 production fixes found by the gauntlet:** (1) restored `:core:testing` test dep dropped by the recovered WIP commit; (2) replaced all 14 `NO_EMPTY_CATCH` violations with `NetworkRuntime.bestEffortFailure(stage, cause)` (G8); (3) fixed an A46 floating-point drift (`7 * 0.3/0.7 == 2.9999…`) by using exact integer `seeds * 3 / 7`.
 
 ### Wave 1 verified test inventory (43 tests, 0 failed, 0 skipped)
 

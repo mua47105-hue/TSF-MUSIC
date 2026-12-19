@@ -24,6 +24,9 @@ fun maxFreshRowsForResume(target: Int, uniqueSeeds: Int): Int {
     val share = SessionMemoryLimits.freshShare
     val boundByTarget = kotlin.math.floor(kotlin.math.max(0, target) * share).toInt()
     val boundBySpine = kotlin.math.max(0, target - uniqueSeeds)
-    val boundBySeeds = kotlin.math.floor(uniqueSeeds * (share / (1 - share))).toInt()
+    // `share / (1 - share)` is exactly 3/7, but evaluating it as a Double
+    // drifts below the integer boundary (7 * 0.3/0.7 == 2.9999...). Use exact
+    // integer arithmetic so floor(seeds * 3 / 7) is correct at every size.
+    val boundBySeeds = (kotlin.math.max(0, uniqueSeeds) * 3) / 7
     return minOf(boundByTarget, boundBySpine, boundBySeeds)
 }
