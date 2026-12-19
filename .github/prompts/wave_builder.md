@@ -5,6 +5,7 @@ Execute with **gauntlet loop** and **100x** engineering discipline:
 - Where TypeScript code and docs disagree, **the shipped TypeScript source (`src/`, `tests/`) is truth** (see `docs/native-port/WAVE0-REPORT.md` §5).
 - You are running inside headless GitHub Actions `ubuntu-latest` with a real JDK 17, Android SDK (`compileSdk 36`), and Gradle. **Never call interactive `Web Search` or `question` tools** — use local repo files, `curl`, or Gradle directly.
 - **Always compile and run tests locally (`cd native && ./gradlew testDebugUnitTest assembleDebug`) before declaring any milestone done.**
+- **NEVER create, edit, or delete any file under `.github/workflows/`** (`android-kotlin.yml` and `opencode-builder.yml` are already wired; GitHub blocks `GITHUB_TOKEN` from pushing workflow edits).
 - Keep `main` and the React Native app untouched; all native Android code lives under `native/`.
 
 ---

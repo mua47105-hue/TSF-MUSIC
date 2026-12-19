@@ -167,6 +167,17 @@ if [ -n "$(git status --porcelain)" ]; then
   git commit -m "chore(opencode-${RUN_MODE}): auto-checkpoint run ${RUN_ID} (oc=${OC_RC}, gradle=${GRC}) [skip ci]" || true
 fi
 
+# 7b. Strip any accidental .github/workflows/* edits (GITHUB_TOKEN cannot push workflow files)
+git fetch origin "$BRANCH" || true
+WF_TOUCHED="$(git diff --name-only "origin/${BRANCH}..HEAD" -- .github/workflows/ 2>/dev/null || true)"
+if [ -n "$WF_TOUCHED" ]; then
+  echo "::warning::Stripping .github/workflows/* edits so GITHUB_TOKEN push succeeds: ${WF_TOUCHED}"
+  git reset --soft "origin/${BRANCH}"
+  git checkout "origin/${BRANCH}" -- .github/workflows/
+  git add -A
+  git commit -m "feat(native-port): opencode ${RUN_MODE} run ${RUN_ID} (workflow files preserved)" || true
+fi
+
 # 8. Rebase-safe push
 git fetch origin "$BRANCH" || true
 AHEAD="$(git rev-list --count "origin/${BRANCH}..HEAD" 2>/dev/null || echo 0)"

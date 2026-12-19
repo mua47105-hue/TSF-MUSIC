@@ -6,6 +6,8 @@
   "permissions": [
     { "action": "*", "resource": "*", "effect": "allow" },
     { "action": "question", "resource": "*", "effect": "deny" },
-    { "action": "websearch", "resource": "*", "effect": "deny" }
+    { "action": "websearch", "resource": "*", "effect": "deny" },
+    { "action": "edit", "resource": ".github/workflows/*", "effect": "deny" },
+    { "action": "write", "resource": ".github/workflows/*", "effect": "deny" }
   ]
 }
