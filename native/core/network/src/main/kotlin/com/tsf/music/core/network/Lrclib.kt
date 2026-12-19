@@ -22,7 +22,9 @@ import java.net.URLEncoder
 private const val LRU_MAX = 100
 private const val NULL_TTL_MS = 60 * 1000L
 private const val HIT_TTL_MS = 30 * 60 * 1000L
-private const val TIMEOUT_MS = 5000
+
+/** A18 — literal 5 s catalog budget (src/api/lrclib.ts TIMEOUT_MS). */
+const val LRCLIB_TIMEOUT_MS = 5000
 private const val UA = "TSF-Music/3.3 (https://github.com/mua47105-hue/TSF-MUSIC)"
 const val ORIGIN_CACHE_CAP = 30
 
@@ -87,7 +89,7 @@ private suspend fun fetchBoth(title: String, artist: String, external: AbortSign
                         headers = mapOf("User-Agent" to UA, "Accept" to "application/json"),
                         signal = external,
                     ),
-                    FetchWithTimeoutOptions(timeoutMs = TIMEOUT_MS),
+                    FetchWithTimeoutOptions(timeoutMs = LRCLIB_TIMEOUT_MS),
                 )
             } catch (_: Throwable) {
                 return LyricsEntry(now(), null, null)
@@ -163,7 +165,7 @@ private data class OriginCacheEntry(val at: Long, val origin: LyricOrigin?)
 
 private val originCache = BoundedLruMap<String, OriginCacheEntry>(ORIGIN_CACHE_CAP)
 
-private fun clearLrclibCachesForTests() {
+fun clearLrclibCachesForTests() {
     cache.clear()
     inFlight.clear()
     originCache.clear()
@@ -190,7 +192,7 @@ suspend fun searchLyricByFragment(
                 headers = mapOf("User-Agent" to UA, "Accept" to "application/json"),
                 signal = signal,
             ),
-            FetchWithTimeoutOptions(timeoutMs = TIMEOUT_MS),
+            FetchWithTimeoutOptions(timeoutMs = LRCLIB_TIMEOUT_MS),
         )
         if (!res.ok) return null
         val rows = parseRows(res.body) ?: return null

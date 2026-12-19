@@ -214,11 +214,17 @@ private suspend fun retrieve(
     }
 
     val probeStrings = probesFor(plan)
-    val allProbes = probeStrings.take(4)
+    val corrected = correctedQuery(plan)
+    val allProbes = if (corrected != null && corrected != plan.normalized) {
+        probeStrings + corrected
+    } else {
+        probeStrings
+    }
+    val jobProbes = allProbes.take(4)
 
     var jobRef: Deferred<List<List<Track>>>? = null
     val job = searchScope.async {
-        allProbes.map { q ->
+        jobProbes.map { q ->
             try {
                 searchSaavn(q, limit, signal)
             } catch (e: CancellationException) {
@@ -231,8 +237,7 @@ private suspend fun retrieve(
     jobRef = job
     inFlight[plan.cacheKey] = job
     job.invokeOnCompletion {
-        val ref = jobRef
-        if (ref != null) inFlight.remove(plan.cacheKey, ref)
+        inFlight.remove(plan.cacheKey, job)
     }
 
     val topQueryJob = searchScope.async {
@@ -273,7 +278,7 @@ private suspend fun retrieve(
     }
 
     val pools = ArrayList<Pool>()
-    allProbes.forEachIndexed { i, _ ->
+    allProbes.take(4).forEachIndexed { i, _ ->
         pools.add(Pool("p${i + 1}", poolsRaw.getOrNull(i) ?: emptyList()))
     }
     if (topQueryTrack != null) pools.add(Pool("topquery", listOf(topQueryTrack)))
@@ -657,7 +662,7 @@ private suspend fun rungYoutube(plan: SearchPlan, deadline: Long, signal: AbortS
             ResolveOutcome(false, reason = "network")
         }
         if (out.ok && !out.audio?.url.isNullOrEmpty()) {
-            return listOf(markRescue(t.copy(streamUrl = out.audio!!.url), RescueRung.YOUTUBE))
+            return listOf(markRescue(t.copy(streamUrl = out.audio.url), RescueRung.YOUTUBE))
         }
         if (out.reason == "bot-walled" || out.reason == "disabled") systemic = true
     }
@@ -792,7 +797,7 @@ suspend fun searchMusicV2(query: String, opts: SearchV2Options = SearchV2Options
             degraded = degraded,
             latencyMs = latency,
             plan = plan,
-            corrected = null,
+            corrected = correctedQuery(plan),
             correlationId = corrId,
         )
     }
@@ -987,9 +992,12 @@ suspend fun searchMusicV2(query: String, opts: SearchV2Options = SearchV2Options
             val idx = ranked.indexOfFirst { it.id == remembered.trackId }
             if (idx > 0) {
                 val hit = ranked[idx]
-                hit.score += 1.5
-                hit.reasonCode = "YOUR_PAST_CLICK"
-                ranked = listOf(hit) + ranked.filterIndexed { i, _ -> i != idx }
+                val moved = hit.copy(
+                    poolRank = 0,
+                    score = hit.score + 1.5,
+                    reasonCode = "YOUR_PAST_CLICK",
+                )
+                ranked = listOf(moved) + ranked.filterIndexed { i, _ -> i != idx }
             } else if (idx == -1 && ranked.isEmpty()) {
                 val rememberedTrack = Track(
                     id = remembered.trackId,

@@ -518,9 +518,11 @@ suspend fun getArtistCatalog(rawName: String, limit: Int = 60): ArtistCatalog {
             val pools = listOf(am["primary_artists"], am["featured_artists"])
             for (pool in pools) {
                 val arr = pool as? JsonArray ?: continue
+                // TS `.find` semantics: only the FIRST name match in the pool is
+                // considered; a hit without an id falls through to the next pool.
                 val hit = arr.mapNotNull { it as? JsonObject }
-                    .firstOrNull { a -> norm(a.str("name") ?: "") == norm(primary) && !a["id"]?.strOrNull().isNullOrEmpty() }
-                if (hit != null) {
+                    .firstOrNull { a -> norm(a.str("name") ?: "") == norm(primary) }
+                if (hit != null && !hit["id"]?.strOrNull().isNullOrEmpty()) {
                     artistId = hit["id"]?.strOrNull()
                     break
                 }

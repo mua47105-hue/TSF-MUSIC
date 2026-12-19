@@ -250,6 +250,13 @@ fun planSearch(raw: String): SearchPlan {
     )
 }
 
+/** Apply corrections to produce the "Did you mean" string. */
+fun correctedQuery(plan: SearchPlan): String? {
+    if (plan.corrections.isEmpty()) return null
+    val map = plan.corrections.toMap()
+    return plan.tokens.map { map[it] ?: it }.joinToString(" ")
+}
+
 /** Probe table (hard cap 4 unique probes). */
 fun probesFor(plan: SearchPlan): List<String> {
     val title = plan.titleTokens.joinToString(" ")
