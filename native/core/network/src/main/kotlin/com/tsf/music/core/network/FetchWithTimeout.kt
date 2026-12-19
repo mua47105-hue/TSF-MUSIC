@@ -199,15 +199,22 @@ suspend fun fetchWithTimeout(
     }
 
     removeOuter = outer?.onAbort {
-        ctrl.abort()
+        // Settle the caller FIRST, then propagate cancellation to the in-flight
+        // fetch. Reversing this order let the fetch's own abort error win the
+        // settle-once latch (a real race: callers saw 'injected-abort' instead
+        // of the contract's 'aborted'). The latch still guards late completions.
         fail(FetchException("aborted"))
+        ctrl.abort()
     }
     if (settled.get()) return@suspendCancellableCoroutine
 
     timer = timerExecutor.schedule(
         {
-            ctrl.abort()
+            // Same settle-first ordering as outer abort: the timeout message is
+            // the contract, so the caller must be settled before the in-flight
+            // fetch is cancelled and can report its own error.
             fail(FetchException("provider fetch timeout after ${timeoutMs}ms"))
+            ctrl.abort()
         },
         timeoutMs.toLong(),
         TimeUnit.MILLISECONDS,

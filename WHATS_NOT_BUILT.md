@@ -1,7 +1,7 @@
 # What's Not Built — TSF Music Native Android Port (`v6.0.0`)
 
 <!-- TELEMETRY:START -->
-### Live CI Telemetry (`2026-12-19 18:40 UTC`)
+### Live CI Telemetry (`2026-12-19 18:44 UTC`)
 - **Verified Invariants (from real JUnit XML):** `56 / 220` [███░░░░░░░░░] 25%
 - **Slice Coverage:** `A:32/47` · `B:1/27` · `C:2/50` · `D:0/44` · `E:12/12` · `F:7/32` · `G:2/8`
 - **JUnit Suite:** `103 passed` / `103 total` (`0 failed`, `0 skipped` across 23 XML reports)
@@ -48,7 +48,7 @@ Canonical docs: `docs/native-port/WAVE0-REPORT.md` · `docs/native-port/PORT_PLA
 
 - `:core:network` — **32 tests** in 8 classes: `NetworkConstantsTest` (5: A2 timeout literal, A29 TTL, A33 PO-token config, A46 honest copy, shared tuning literals), `SaavnProviderTest` (5: A4 DES-ECB fixed-key decrypt, A5 stream ladder/320 gate, A9 pagination, A10 merge dedup, A15 artist name), `RecordingIdentityTest` (4: A40–A43), `YtCipherCacheTest` (4: A29–A32), `YoutubeNetworkTest` (3: A21 kill switch, A26 counts, A27 audio chain), `NetworkKindAndCopyTest` (4: A46 fresh-share cap, A47 mapping/injection/throttle), `FetchWithTimeoutTest` (4: A1 pre-abort/outer-abort, A2 timeout/success), `BestEffortFailureTest` (3: G8 observable non-fatal failures).
 - `:core:network` — **+9 tests** in `ProviderContractsTest`: A3 (junk-prefix JSON recovery, no-json error), A7 (row mapping/explicit/art upgrade), A8 (dedupe keeps explicit), A11 (charts non-array + slice 6), A12 (homepage memo), A16 (`query=` + 6/4/4/4 slices), A17 (honest 30s iTunes preview), A20 (fragment ≥4 chars/≥0.7 membership/negative cache), A34 (artist-image sanitizer). All use the injected `FetchFn` seam — no live-network dependence in tests.
-- **W2 production fixes found by the gauntlet:** (1) restored `:core:testing` test dep dropped by the recovered WIP commit; (2) replaced all 14 `NO_EMPTY_CATCH` violations with `NetworkRuntime.bestEffortFailure(stage, cause)` (G8); (3) fixed an A46 floating-point drift (`7 * 0.3/0.7 == 2.9999…`) by using exact integer `seeds * 3 / 7`; (4) the TS FTS5 sketch `UNINDEXED(entry_key)` is invalid SQLite — the Kotlin port uses the semantically identical, actually-valid `entry_key UNINDEXED` (verified against sqlite-jdbc 3.50.3); (5) `fetchWithTimeout` bypassed the documented `NetworkRuntime.fetchImpl` seam and hit live endpoints — now routes through `effectiveFetch()`, making provider tests deterministic and the seam real.
+- **W2 production fixes found by the gauntlet:** (1) restored `:core:testing` test dep dropped by the recovered WIP commit; (2) replaced all 14 `NO_EMPTY_CATCH` violations with `NetworkRuntime.bestEffortFailure(stage, cause)` (G8); (3) fixed an A46 floating-point drift (`7 * 0.3/0.7 == 2.9999…`) by using exact integer `seeds * 3 / 7`; (4) the TS FTS5 sketch `UNINDEXED(entry_key)` is invalid SQLite — the Kotlin port uses the semantically identical, actually-valid `entry_key UNINDEXED` (verified against sqlite-jdbc 3.50.3); (5) `fetchWithTimeout` bypassed the documented `NetworkRuntime.fetchImpl` seam and hit live endpoints — now routes through `effectiveFetch()`, making provider tests deterministic and the seam real; (6) a settle-once ordering race let an in-flight fetch's abort error win over the caller's contract message — the caller is now settled before cancellation propagates (3 consecutive clean builds green).
 
 ### Wave 2 persistence lock-test inventory (19 tests, 0 failed, 0 skipped)
 
