@@ -155,6 +155,12 @@ fun localHourOf(ts: Long): Int {
     return cal.get(Calendar.HOUR_OF_DAY)
 }
 
+/** Local clock hours as a decimal (hour + minute/60) for calibration math. */
+fun localClockHours(ts: Long): Double {
+    val cal = Calendar.getInstance().apply { timeInMillis = ts }
+    return cal.get(Calendar.HOUR_OF_DAY) + cal.get(Calendar.MINUTE) / 60.0
+}
+
 fun localDayOfMonthOf(ts: Long): Int {
     val cal = Calendar.getInstance().apply { timeInMillis = ts }
     return cal.get(Calendar.DAY_OF_MONTH)
