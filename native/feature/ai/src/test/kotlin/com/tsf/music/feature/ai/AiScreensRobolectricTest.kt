@@ -469,6 +469,59 @@ class AiScreensRobolectricTest {
         assertEquals("disabled boost must not fire", listOf("arijit singh"), boosted)
     }
 
+    /**
+     * F22: the Taste DNA topBar back control is the shipped PressableScale
+     * surface (TS wraps the bare chevron in `PressableScale`, not Brutal):
+     * it compresses to 0.965 over 110ms, restores on release and calls onBack.
+     */
+    @Test
+    fun F22TasteBackControlIsPressableScaleSurface() {
+        var backs = 0
+        val profile = TasteProfileUi(
+            sessionCount = 1,
+            artistCount = 0,
+            epsilon = 0.25,
+            artists = emptyList(),
+            genres = emptyList(),
+            languages = emptyList(),
+            daypart = emptyMap(),
+        )
+        compose.setContent {
+            TasteScreen(
+                state = TasteUiState(profile = profile),
+                onBack = { backs++ },
+            )
+        }
+        val back = compose.onNodeWithTag("taste-back")
+        assertEquals(
+            "unpressed Taste back starts at 1.0",
+            1f,
+            back.fetchSemanticsNode().config[PressScaleSemanticsKey],
+            0.001f,
+        )
+
+        compose.mainClock.autoAdvance = false
+        back.performTouchInput { down(center) }
+        compose.mainClock.advanceTimeBy(1_000)
+        assertEquals(
+            "Taste back must settle at 0.965",
+            0.965f,
+            back.fetchSemanticsNode().config[PressScaleSemanticsKey],
+            0.001f,
+        )
+        back.performTouchInput { up() }
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.mainClock.autoAdvance = true
+        compose.waitForIdle()
+        assertEquals(
+            "release must spring back to 1.0",
+            1f,
+            back.fetchSemanticsNode().config[PressScaleSemanticsKey],
+            0.01f,
+        )
+        assertEquals("the PressableScale surface must invoke onBack", 1, backs)
+    }
+
     @Test
     fun F12TasteDaypartMatrixUsesWindowWidthAdaptiveColumns() {
         val profile = TasteProfileUi(
