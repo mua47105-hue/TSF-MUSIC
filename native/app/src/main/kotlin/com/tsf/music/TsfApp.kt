@@ -160,52 +160,60 @@ fun TsfApp(controllerOverride: PlayerController? = null) {
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize().background(PulseColors.paper)) {
-        when (screen) {
-            TsfScreen.CORE -> PulseApp(controller = controller, dataSaver = dataSaver)
-
-            TsfScreen.WIRE -> MindbeatWireScreen(
-                state = wireState,
-                onRun = { prompt -> runWirePrompt(prompt) },
-                onSave = {
-                    val result = wireState.result
-                    if (result == null || result.tracks.isEmpty()) {
-                        toast = "NOTHING TO SAVE YET — RUN A PROMPT FIRST"
-                    } else {
-                        store.createPlaylist(result.name, result.tracks)
-                        toast = "SAVED TO CRATES — ${result.tracks.size} TRACKS"
-                    }
-                },
-                onPlayAll = { shuffle ->
-                    val tracks = wireState.result?.tracks.orEmpty()
+    val wireScreen: @Composable () -> Unit = {
+        MindbeatWireScreen(
+            state = wireState,
+            onRun = { prompt -> runWirePrompt(prompt) },
+            onSave = {
+                val result = wireState.result
+                if (result == null || result.tracks.isEmpty()) {
+                    toast = "NOTHING TO SAVE YET — RUN A PROMPT FIRST"
+                } else {
+                    store.createPlaylist(result.name, result.tracks)
+                    toast = "SAVED TO CRATES — ${result.tracks.size} TRACKS"
+                }
+            },
+            onPlayAll = { shuffle ->
+                val tracks = wireState.result?.tracks.orEmpty()
+                if (tracks.isEmpty()) {
+                    toast = "NOTHING TO PLAY YET"
+                } else {
+                    controller.setSmartShuffle(shuffle)
+                    controller.playQueue(tracks, 0)
+                }
+            },
+            onPlayTrack = { index ->
+                val tracks = wireState.result?.tracks.orEmpty()
+                if (tracks.isNotEmpty()) controller.playQueue(tracks, index.coerceIn(0, tracks.lastIndex))
+            },
+            onJoinConcert = { code ->
+                val payload = decodeConcert(code)
+                if (payload == null) {
+                    toast = "CONCERT CODE NOT FOUND"
+                } else {
+                    val tracks = concertRowToTracks(payload)
                     if (tracks.isEmpty()) {
-                        toast = "NOTHING TO PLAY YET"
+                        toast = "CONCERT CODE HAS NO TRACKS"
                     } else {
-                        controller.setSmartShuffle(shuffle)
                         controller.playQueue(tracks, 0)
                     }
-                },
-                onPlayTrack = { index ->
-                    val tracks = wireState.result?.tracks.orEmpty()
-                    if (tracks.isNotEmpty()) controller.playQueue(tracks, index.coerceIn(0, tracks.lastIndex))
-                },
-                onJoinConcert = { code ->
-                    val payload = decodeConcert(code)
-                    if (payload == null) {
-                        toast = "CONCERT CODE NOT FOUND"
-                    } else {
-                        val tracks = concertRowToTracks(payload)
-                        if (tracks.isEmpty()) {
-                            toast = "CONCERT CODE HAS NO TRACKS"
-                        } else {
-                            controller.playQueue(tracks, 0)
-                        }
-                    }
-                },
-                onMoodJourney = { journey -> runWirePrompt("${journey.label} songs", journey.label) },
-                onOpenStats = { openStats() },
-                onToast = { toast = it },
+                }
+            },
+            onMoodJourney = { journey -> runWirePrompt("${journey.label} songs", journey.label) },
+            onOpenStats = { openStats() },
+            onToast = { toast = it },
+        )
+    }
+
+    Box(modifier = Modifier.fillMaxSize().background(PulseColors.paper)) {
+        when (screen) {
+            TsfScreen.CORE -> PulseApp(
+                controller = controller,
+                dataSaver = dataSaver,
+                wireContent = wireScreen,
             )
+
+            TsfScreen.WIRE -> wireScreen()
 
             TsfScreen.STATS -> StatsScreen(
                 state = statsState,

@@ -40,7 +40,13 @@ class TsfAppIntegrationTest {
         compose.onNodeWithTag("pulse-tab-bar").assertExists()
         compose.onNodeWithTag("home-feed").assertExists()
 
-        // Real :feature:ai Wire surface.
+        // F8 Wire tab inside PulseApp mounts the real :feature:ai MindbeatWireScreen.
+        compose.onNodeWithTag("tab-wire").performClick()
+        compose.onNodeWithTag("wire-send").assertExists()
+        compose.onNodeWithTag("tab-home").performClick()
+        compose.onNodeWithTag("home-feed").assertExists()
+
+        // Real :feature:ai Wire surface through the app dock too.
         compose.onNodeWithTag("app-nav-wire").performClick()
         compose.onNodeWithTag("wire-send").assertExists()
 

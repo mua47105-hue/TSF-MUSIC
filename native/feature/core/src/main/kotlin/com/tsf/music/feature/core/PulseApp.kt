@@ -9,11 +9,12 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -28,8 +29,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -394,10 +400,26 @@ object DemoCatalog {
     )
 }
 
-enum class PulseTab(val label: String, val glyph: String) {
-    HOME("Home", "⌂"),
-    SEARCH("Search", "⌕"),
-    LIBRARY("Library", "▤"),
+enum class PulseTab(val route: String, val label: String, val glyph: String) {
+    HOME("home", "Front", "⌂"),
+    SEARCH("search", "Index", "⌕"),
+    LIBRARY("library", "Crates", "▤"),
+    WIRE("wire", "Wire", "✦"),
+}
+
+/** F8 broadsheet tab bar tokens (port of `App.tsx` `TabsScreen`). */
+object PulseTabBarSpec {
+    const val HEIGHT_DP = 66
+    const val BORDER_TOP_DP = 2
+    const val PADDING_TOP_DP = 6
+    const val PADDING_BOTTOM_DP = 8
+    const val LABEL_SIZE_SP = 9.5f
+    const val LABEL_LETTER_SPACING_SP = 1.2f
+    const val NAVDOT_SIZE_DP = 5
+    const val NAVDOT_MARGIN_TOP_DP = 2
+    const val ICON_SIZE_DP = 20
+    const val ICON_GLYPH_SIZE_SP = 16f
+    const val MINI_PLAYER_GAP_DP = 6
 }
 
 sealed interface PulseOverlay {
@@ -408,9 +430,11 @@ sealed interface PulseOverlay {
 }
 
 /**
- * PULSE shell — tabbed Home/Search/Library with the floating MiniPlayer,
+ * PULSE shell — F8 Front/Index/Crates/Wire tabs with the floating MiniPlayer,
  * full-screen Player/Collection/Playlist/Premium overlays and a global toast
- * host. All state is in-memory; no network or persistence layer is claimed.
+ * host. `wireContent` injects the real AI Wire surface from `:app` without a
+ * module cycle; without it the Wire tab renders an honest unavailable panel.
+ * All state is in-memory; no network or persistence layer is claimed.
  */
 @Composable
 fun PulseApp(
@@ -418,6 +442,7 @@ fun PulseApp(
     reduceMotion: Boolean = false,
     dataSaver: Boolean = false,
     controller: PlayerController? = null,
+    wireContent: (@Composable () -> Unit)? = null,
 ) {
     val fallbackController = remember { InMemoryPlayerController() }
     val playerController = controller ?: fallbackController
@@ -587,7 +612,7 @@ fun PulseApp(
                                 searchResults = emptyList()
                                 searchMeta = SearchMeta()
                             },
-                            onOpenWire = { toast = "LIVE WIRE — CATALOG AT 320 KBPS" },
+                            onOpenWire = { tab = PulseTab.WIRE },
                             onFileVibe = { vibe -> submitSearch(vibe, SearchSource.CATALOG, 0) },
                         )
 
@@ -633,6 +658,12 @@ fun PulseApp(
                             reduceMotion = reduceMotion,
                             dataSaver = dataSaver,
                         )
+
+                        PulseTab.WIRE -> if (wireContent != null) {
+                            wireContent()
+                        } else {
+                            PulseWireUnavailable()
+                        }
                     }
                 }
 
@@ -656,7 +687,9 @@ fun PulseApp(
                             bottom = if (wideLayout) {
                                 PulseAdaptiveSpec.WIDE_BOTTOM_OFFSET_DP.dp
                             } else {
-                                MiniSpec.FLOAT_BOTTOM_OFFSET_DP.dp
+                                MiniSpec.FLOAT_BOTTOM_OFFSET_DP.dp +
+                                    WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() +
+                                    PulseTabBarSpec.MINI_PLAYER_GAP_DP.dp
                             },
                         ),
                 )
@@ -847,7 +880,7 @@ private fun PulseNavRail(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(64.dp)
-                    .testTag("tab-${tab.name.lowercase()}")
+                    .testTag("tab-${tab.route}")
                     .clickable { onSelect(tab) },
                 contentAlignment = Alignment.Center,
             ) {
@@ -861,10 +894,10 @@ private fun PulseNavRail(
                     )
                     MonoText(
                         text = tab.label,
-                        size = 8.5.sp,
+                        size = PulseTabBarSpec.LABEL_SIZE_SP.sp,
                         bold = true,
                         color = if (active) PulseColors.ink else PulseColors.ink40,
-                        letterSpacing = 1.4.sp,
+                        letterSpacing = PulseTabBarSpec.LABEL_LETTER_SPACING_SP.sp,
                         modifier = Modifier.padding(top = 3.dp),
                     )
                 }
@@ -872,9 +905,10 @@ private fun PulseNavRail(
                     Box(
                         modifier = Modifier
                             .align(Alignment.CenterStart)
-                            .width(5.dp)
-                            .height(5.dp)
-                            .background(PulseColors.orange),
+                            .width(PulseTabBarSpec.NAVDOT_SIZE_DP.dp)
+                            .height(PulseTabBarSpec.NAVDOT_SIZE_DP.dp)
+                            .background(PulseColors.orange)
+                            .testTag("tab-navdot-${tab.route}"),
                     )
                 }
             }
@@ -887,53 +921,99 @@ private fun PulseTabBar(
     current: PulseTab,
     onSelect: (PulseTab) -> Unit,
 ) {
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(PulseColors.ink)
-            .border(2.dp, PulseColors.ink)
-            .navigationBarsPadding()
-            .height(62.dp)
-            .testTag("pulse-tab-bar"),
+            .height(PulseTabBarSpec.HEIGHT_DP.dp + navBottom)
+            .background(PulseColors.paper)
+            .drawBehind {
+                drawRect(
+                    color = PulseColors.ink,
+                    topLeft = Offset.Zero,
+                    size = Size(size.width, PulseTabBarSpec.BORDER_TOP_DP.dp.toPx()),
+                )
+            }
+            .testTag("pulse-tab-bar")
+            .padding(
+                top = PulseTabBarSpec.PADDING_TOP_DP.dp,
+                bottom = PulseTabBarSpec.PADDING_BOTTOM_DP.dp + navBottom,
+            ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         PulseTab.entries.forEach { tab ->
             val active = tab == current
-            Box(
+            val tint = if (active) PulseColors.ink else PulseColors.ink40
+            Column(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .testTag("tab-${tab.name.lowercase()}")
+                    .testTag("tab-${tab.route}")
+                    .semantics { selected = active }
                     .clickable { onSelect(tab) },
-                contentAlignment = Alignment.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Box(
+                    modifier = Modifier.size(PulseTabBarSpec.ICON_SIZE_DP.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
                     Text(
                         text = tab.glyph,
-                        color = if (active) PulseColors.acid else PulseColors.onInk60,
-                        fontSize = 18.sp,
+                        color = tint,
+                        fontSize = PulseTabBarSpec.ICON_GLYPH_SIZE_SP.sp,
+                        lineHeight = PulseTabBarSpec.ICON_GLYPH_SIZE_SP.sp,
                         fontWeight = FontWeight.Bold,
                         textAlign = TextAlign.Center,
-                    )
-                    MonoText(
-                        text = tab.label,
-                        size = 8.5.sp,
-                        bold = true,
-                        color = if (active) PulseColors.acid else PulseColors.onInk60,
-                        letterSpacing = 1.4.sp,
-                        modifier = Modifier.padding(top = 3.dp),
+                        maxLines = 1,
                     )
                 }
-                if (active) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Box(
                         modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .fillMaxWidth()
-                            .height(3.dp)
-                            .background(PulseColors.acid),
-                    )
+                            .padding(top = 1.dp)
+                            .height(16.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        MonoText(
+                            text = tab.label,
+                            size = PulseTabBarSpec.LABEL_SIZE_SP.sp,
+                            bold = true,
+                            color = tint,
+                            letterSpacing = PulseTabBarSpec.LABEL_LETTER_SPACING_SP.sp,
+                            maxLines = 1,
+                        )
+                    }
+                    if (active) {
+                        Box(
+                            modifier = Modifier
+                                .padding(top = PulseTabBarSpec.NAVDOT_MARGIN_TOP_DP.dp)
+                                .size(PulseTabBarSpec.NAVDOT_SIZE_DP.dp)
+                                .background(PulseColors.orange)
+                                .testTag("tab-navdot-${tab.route}"),
+                        )
+                    }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun PulseWireUnavailable() {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(PulseColors.paper)
+            .testTag("wire-unavailable"),
+        contentAlignment = Alignment.Center,
+    ) {
+        MonoText(
+            text = "WIRE SCREEN NOT MOUNTED",
+            size = 10.sp,
+            bold = true,
+            color = PulseColors.ink40,
+            letterSpacing = 1.2.sp,
+        )
     }
 }
