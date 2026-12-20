@@ -109,7 +109,8 @@ class PlayableBuilder(
             val local = if (!t.localUri.isNullOrBlank()) t.localUri else {
                 try {
                     downloadIndex.localUriFor(t.id)
-                } catch (_: Throwable) {
+                } catch (t: Throwable) {
+                    rethrowCancellation(t)
                     null
                 }
             }
@@ -122,7 +123,8 @@ class PlayableBuilder(
             if (prewarm != null) {
                 val pre = try {
                     prewarm.consumePrewarm(t, now())
-                } catch (_: Throwable) {
+                } catch (t: Throwable) {
+                    rethrowCancellation(t)
                     null
                 }
                 if (pre != null && pre.url.isNotBlank()) {
@@ -164,7 +166,8 @@ class PlayableBuilder(
                             if (nowActive > maxActive.get()) maxActive.set(nowActive)
                             val url = try {
                                 resolver.resolveYoutube(t)
-                            } catch (_: Throwable) {
+                            } catch (t: Throwable) {
+                                rethrowCancellation(t)
                                 null
                             } finally {
                                 active.decrementAndGet()
@@ -190,7 +193,8 @@ class PlayableBuilder(
         for ((i, t) in otherPending) {
             val sync = try {
                 resolver.resolveSync(t)
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                rethrowCancellation(t)
                 null
             }
             if (!sync.isNullOrBlank()) {
@@ -200,7 +204,8 @@ class PlayableBuilder(
             }
             val fresh = try {
                 resolver.resolveFresh(t)
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                rethrowCancellation(t)
                 null
             }
             if (!fresh.isNullOrBlank()) {
@@ -215,7 +220,8 @@ class PlayableBuilder(
         for ((i, t) in saavnPending) {
             val sync = try {
                 resolver.resolveSync(t)
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                rethrowCancellation(t)
                 null
             }
             if (!sync.isNullOrBlank()) {
@@ -226,7 +232,8 @@ class PlayableBuilder(
             rescueCalls += 1
             val freshRow = try {
                 resolver.rescueSaavn(t)
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                rethrowCancellation(t)
                 null
             }
             if (freshRow == null) {
@@ -238,7 +245,8 @@ class PlayableBuilder(
             if (freshUrl == null) {
                 freshUrl = try {
                     resolver.resolveSync(freshRow)
-                } catch (_: Throwable) {
+                } catch (t: Throwable) {
+                    rethrowCancellation(t)
                     null
                 }?.takeIf { it.isNotBlank() }
             }

@@ -99,14 +99,16 @@ class FocusMode(
             fading = false
             try {
                 hapticPulse()
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                rethrowCancellation(t)
                 // haptics are best-effort
                 Unit
             }
             if (phase == FocusPhase.FOCUS) {
                 try {
                     pause()
-                } catch (_: Throwable) {
+                } catch (t: Throwable) {
+                    rethrowCancellation(t)
                     // the timer must never crash the app
                     Unit
                 }
@@ -168,7 +170,8 @@ class FocusMode(
         if (resumePlayback) {
             try {
                 play()
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                rethrowCancellation(t)
                 // best-effort
                 Unit
             }

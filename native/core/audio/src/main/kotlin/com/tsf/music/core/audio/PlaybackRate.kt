@@ -45,7 +45,8 @@ class PlaybackRateController(
     private suspend fun applyToPlayer() {
         try {
             applyRate(currentRate)
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
             // player not ready / web mock — next apply wins
             Unit
         }
@@ -56,7 +57,8 @@ class PlaybackRateController(
         currentRate = nearestAllowedRate(v)
         try {
             store.setRaw(PlaybackRateTuning.KEY, currentRate.toString())
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
             // storage failure never blocks the live apply
             Unit
         }
@@ -70,7 +72,8 @@ class PlaybackRateController(
         booted = true
         val raw = try {
             store.getRaw(PlaybackRateTuning.KEY)
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
             null
         } ?: return
         val parsed = raw.trim().toDoubleOrNull()

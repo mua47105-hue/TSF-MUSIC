@@ -169,7 +169,8 @@ class PrewarmManager(
             scope.launch {
                 val res = try {
                     chosenResolver.resolve(t)
-                } catch (_: Throwable) {
+                } catch (t: Throwable) {
+                    rethrowCancellation(t)
                     null
                 }
                 deferred.complete(res)
@@ -230,7 +231,8 @@ class PrewarmManager(
         scope.launch {
             try {
                 fetcher.fetch(url, PrewarmTuning.RANGE_BYTES)
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                rethrowCancellation(t)
                 // a warm miss is worth zero, never negative
                 Unit
             }

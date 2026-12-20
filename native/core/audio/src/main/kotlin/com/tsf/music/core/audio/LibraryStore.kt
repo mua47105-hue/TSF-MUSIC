@@ -73,14 +73,16 @@ class KvPlaybackLibraryStore(
         if (raw.isNullOrEmpty()) return emptyList()
         val el = try {
             json.parseToJsonElement(raw)
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
             return emptyList()
         }
         val arr = el as? JsonArray ?: return emptyList()
         return arr.mapNotNull { item ->
             try {
                 sanitize(json.decodeFromJsonElement(Track.serializer(), item))
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                rethrowCancellation(t)
                 null
             }
         }
@@ -139,7 +141,8 @@ class KvPlaybackLibraryStore(
         val raw = kv.getRaw(LibraryKeys.PLAY_COUNTS) ?: return emptyMap()
         val root = try {
             json.parseToJsonElement(raw) as? JsonObject
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
             null
         } ?: return emptyMap()
         val out = LinkedHashMap<String, PlayCountEntry>()
@@ -148,7 +151,8 @@ class KvPlaybackLibraryStore(
             val trackEl = obj["track"] ?: continue
             val track = try {
                 sanitize(json.decodeFromJsonElement(Track.serializer(), trackEl))
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                rethrowCancellation(t)
                 null
             } ?: continue
             val count = obj["count"]?.jsonPrimitive?.intOrNull ?: 1

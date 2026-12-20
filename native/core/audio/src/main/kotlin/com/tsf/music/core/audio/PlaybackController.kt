@@ -128,7 +128,8 @@ class PlaybackController(
             notificationPermissionRequests += 1
             try {
                 platform.requestNotificationPermission()
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                rethrowCancellation(t)
                 Unit
             }
         }
@@ -142,6 +143,7 @@ class PlaybackController(
             val result = try {
                 engine.setup()
             } catch (t: Throwable) {
+                rethrowCancellation(t)
                 Result.failure(t)
             }
             if (result.isSuccess) {
@@ -183,31 +185,36 @@ class PlaybackController(
             }
             val favs = try {
                 library.favorites()
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                rethrowCancellation(t)
                 emptyList()
             }
             _state.value = _state.value.copy(
                 favorites = favs.map { it.id }.toSet(),
-                smartShuffle = try { library.getSmartShuffle() } catch (_: Throwable) { false },
-                autoplay = try { library.getAutoplay() } catch (_: Throwable) { true },
+                smartShuffle = try { library.getSmartShuffle() } catch (t: Throwable) { rethrowCancellation(t); false },
+                autoplay = try { library.getAutoplay() } catch (t: Throwable) { rethrowCancellation(t); true },
             )
             try {
                 smartVolume.init()
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                rethrowCancellation(t)
                 Unit
             }
             try {
                 rate.initPlaybackRate()
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                rethrowCancellation(t)
                 Unit
             }
             try {
                 mindbeat.init()
                 mindbeat.warmHeavyTables()
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                rethrowCancellation(t)
                 Unit
             }
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
             Unit
         }
     }
@@ -233,7 +240,8 @@ class PlaybackController(
             _state.value = next
             if (instrument && active != null) handleActiveTrack(active, q)
             maybeSaveQueue()
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
             Unit
         }
     }
@@ -254,7 +262,8 @@ class PlaybackController(
         if (s.queue.isEmpty()) return
         try {
             queueSaver.save(s.queue, s.active?.id)
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
             Unit
         }
     }
@@ -307,7 +316,8 @@ class PlaybackController(
                 return 0
             }
             startRows(first.rows, startAt, tracks)
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
             _state.value = _state.value.copy(optimistic = null)
             0
         }
@@ -315,8 +325,28 @@ class PlaybackController(
 
     private suspend fun startRows(rows: List<PlayableRow>, startAt: Int, sourceTracks: List<Track>): Int {
         val mapped = rows.map { it.track }
+        val wantedId = rows.getOrNull(startAt)?.track?.id
         val inserted = engine.setQueue(mapped, startAt)
         if (inserted <= 0) {
+            _state.value = _state.value.copy(optimistic = null)
+            return 0
+        }
+        // Wanted-row guard: if the engine itself dropped the tapped row,
+        // never fall through and start a different song.
+        val activeId = try { engine.getActiveTrack()?.id } catch (t: Throwable) { rethrowCancellation(t); null }
+        val wantedPresent = wantedId == null || try {
+            engine.getQueue().any { it.id == wantedId }
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
+            false
+        }
+        if (wantedId != null && (!wantedPresent || activeId != wantedId)) {
+            try {
+                engine.setQueue(emptyList(), 0)
+            } catch (t: Throwable) {
+                rethrowCancellation(t)
+                Unit
+            }
             _state.value = _state.value.copy(optimistic = null)
             return 0
         }
@@ -324,7 +354,8 @@ class PlaybackController(
         engine.play()
         try {
             rate.reapplyPlaybackRate()
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
             Unit
         }
         crossfade.resetRamp()
@@ -339,7 +370,8 @@ class PlaybackController(
         if (_state.value.smartShuffle) {
             try {
                 injectRecommendations(startAt)
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                rethrowCancellation(t)
                 Unit
             }
         }
@@ -349,7 +381,8 @@ class PlaybackController(
     private fun resetPrewarmStores() {
         try {
             prewarm.resetPrewarm()
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
             Unit
         }
     }
@@ -359,11 +392,12 @@ class PlaybackController(
         if (!ensureSetup()) return
         val idx = try {
             engine.getActiveIndex()
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
             null
         }
         if (idx == null) {
-            val q = _state.value.queue.ifEmpty { try { engine.getQueue() } catch (_: Throwable) { emptyList() } }
+            val q = _state.value.queue.ifEmpty { try { engine.getQueue() } catch (t: Throwable) { rethrowCancellation(t); emptyList() } }
             if (q.isNotEmpty()) {
                 val handoff = restoredActiveId
                 restoredActiveId = null
@@ -386,24 +420,28 @@ class PlaybackController(
                 if (current?.isRecommended == true && _state.value.smartShuffle) {
                     try {
                         mindbeat.trackFinished(true, "skip")
-                    } catch (_: Throwable) {
+                    } catch (t: Throwable) {
+                        rethrowCancellation(t)
                         Unit
                     }
                     injectRecommendations(idx, current)
                     try {
                         engine.skipToNext()
-                    } catch (_: Throwable) {
+                    } catch (t: Throwable) {
+                        rethrowCancellation(t)
                         Unit
                     }
                     return
                 }
             }
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
             Unit
         }
         try {
             engine.skipToNext()
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
             Unit
         }
         refreshQueue(instrument = true)
@@ -417,10 +455,12 @@ class PlaybackController(
                 return
             }
             engine.skipToPrevious()
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
             try {
                 engine.seekTo(0L)
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                rethrowCancellation(t)
                 Unit
             }
         }
@@ -431,12 +471,14 @@ class PlaybackController(
         try {
             val from = engine.getPositionMs()
             mindbeat.seek(from, max(0L, positionMs))
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
             Unit
         }
         try {
             engine.seekTo(max(0L, positionMs))
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
             Unit
         }
         _progressMs.value = max(0L, positionMs)
@@ -472,7 +514,8 @@ class PlaybackController(
             }
             refreshQueue()
             _state.value = _state.value.copy(shuffle = on)
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
             _state.value = _state.value.copy(shuffle = on)
         }
     }
@@ -481,7 +524,8 @@ class PlaybackController(
         _state.value = _state.value.copy(smartShuffle = on)
         try {
             library.setSmartShuffle(on)
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
             Unit
         }
         platform.toast(if (on) "Smart Shuffle on — TSF AI is mixing in picks" else "Smart Shuffle off")
@@ -496,7 +540,8 @@ class PlaybackController(
             }
             val currentIdx = engine.getActiveIndex() ?: 0
             injectRecommendations(currentIdx)
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
             Unit
         }
     }
@@ -509,13 +554,15 @@ class PlaybackController(
         val upcoming = q.drop(currentIdx + 1)
         var recs = try {
             mindbeat.shuffleRecs(upcoming, healFrom)
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
             emptyList()
         }
         if (recs.isEmpty()) {
             recs = try {
                 mindbeat.recommendations(base.drop(currentIdx).take(10), 6)
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                rethrowCancellation(t)
                 emptyList()
             }
         }
@@ -529,7 +576,8 @@ class PlaybackController(
         for (rec in recs.take(6)) {
             val playable = try {
                 builder.build(listOf(rec.copy(isRecommended = true)))
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                rethrowCancellation(t)
                 BuildPlayableResult(emptyList(), BuildStats())
             }
             if (playable.rows.isNotEmpty()) {
@@ -548,7 +596,8 @@ class PlaybackController(
         _state.value = _state.value.copy(repeat = nextMode)
         try {
             engine.setRepeatMode(nextMode)
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
             Unit
         }
     }
@@ -557,7 +606,8 @@ class PlaybackController(
         val meta = track.copy(streamUrl = null, localUri = null, encryptedUrl = null)
         val nowFav = try {
             library.toggleFavorite(meta)
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
             return false
         }
         val favs = _state.value.favorites.toMutableSet()
@@ -565,7 +615,8 @@ class PlaybackController(
         _state.value = _state.value.copy(favorites = favs)
         try {
             if (nowFav) mindbeat.liked(track, surfaceRef) else mindbeat.unliked(track)
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
             Unit
         }
         platform.toast(if (nowFav) "Added to Liked Songs" else "Removed from Liked Songs")
@@ -584,7 +635,8 @@ class PlaybackController(
             val meta = t.copy(streamUrl = null, localUri = null, encryptedUrl = null)
             val nowFav = try {
                 library.toggleFavorite(meta)
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                rethrowCancellation(t)
                 false
             }
             if (nowFav) {
@@ -594,7 +646,8 @@ class PlaybackController(
                 _state.value = _state.value.copy(favorites = favs)
                 try {
                     mindbeat.liked(t, surfaceRef)
-                } catch (_: Throwable) {
+                } catch (t: Throwable) {
+                    rethrowCancellation(t)
                     Unit
                 }
             }
@@ -607,7 +660,8 @@ class PlaybackController(
         if (!ensureSetup()) return false
         val playable = try {
             builder.build(listOf(track))
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
             BuildPlayableResult(emptyList(), BuildStats())
         }
         if (playable.rows.isEmpty()) {
@@ -626,7 +680,8 @@ class PlaybackController(
         refreshQueue()
         try {
             mindbeat.queueAdded(track, surfaceRef)
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
             Unit
         }
         platform.toast("Playing next: ${track.title}")
@@ -637,7 +692,8 @@ class PlaybackController(
         if (!ensureSetup()) return false
         val playable = try {
             builder.build(listOf(track))
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
             BuildPlayableResult(emptyList(), BuildStats())
         }
         if (playable.rows.isEmpty()) {
@@ -664,12 +720,14 @@ class PlaybackController(
                 refreshQueue()
                 try {
                     mindbeat.queueRemoved(trackId, wasRec)
-                } catch (_: Throwable) {
+                } catch (t: Throwable) {
+                    rethrowCancellation(t)
                     Unit
                 }
                 platform.toast("Removed from queue")
             }
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
             Unit
         }
     }
@@ -678,7 +736,8 @@ class PlaybackController(
         if (tracks.isEmpty() || !ensureSetup()) return 0
         val playable = try {
             builder.build(tracks)
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
             BuildPlayableResult(emptyList(), BuildStats())
         }
         if (playable.rows.isEmpty()) return 0
@@ -691,7 +750,8 @@ class PlaybackController(
                 added += 1
                 try {
                     mindbeat.queueAdded(row.track, surfaceRef)
-                } catch (_: Throwable) {
+                } catch (t: Throwable) {
+                    rethrowCancellation(t)
                     Unit
                 }
             }
@@ -731,7 +791,8 @@ class PlaybackController(
                 largestStep = result.largestStep,
                 honest = stepWithinBound(result.largestStep),
             )
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
             return VibeSortOutcome(0, 0.0, true)
         }
     }
@@ -739,14 +800,15 @@ class PlaybackController(
     // ── Track transition instrumentation (D14/D40) ──────────────────────
     suspend fun handleActiveTrack(active: Track?, queue: List<Track>? = null) {
         if (active == null || active.id.isEmpty() || active.id == prevTrackId) return
-        val q = queue ?: try { engine.getQueue() } catch (_: Throwable) { emptyList() }
+        val q = queue ?: try { engine.getQueue() } catch (t: Throwable) { rethrowCancellation(t); emptyList() }
 
         // Smart Volume + ReplayGain run before the ownership gate so
         // background transitions still get the DSP treatment.
         try {
             val energy = mindbeat.bakedEnergy(active)
             smartVolume.applyForTrack(energy)
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
             Unit
         }
         try {
@@ -758,7 +820,8 @@ class PlaybackController(
                 val factor = replayGainFactor(mindbeat.bakedLoudness(active))
                 applyReplayGainFactor(factor)
             }
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
             Unit
         }
 
@@ -771,7 +834,8 @@ class PlaybackController(
         if (prevId.isNotEmpty()) {
             try {
                 mindbeat.trackFinished(pendingSkip, if (pendingSkip) "skip" else "jump")
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                rethrowCancellation(t)
                 Unit
             }
             pendingSkip = false
@@ -782,13 +846,15 @@ class PlaybackController(
             try {
                 library.pushRecent(meta)
                 library.incrementPlayCount(meta)
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                rethrowCancellation(t)
                 Unit
             }
         }
         try {
             mindbeat.trackStarted(active, surfaceRef)
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
             Unit
         }
         if (prevId.isNotEmpty()) primeWave1(active.id)
@@ -808,7 +874,8 @@ class PlaybackController(
                 prewarm.primePrewarm(q, idx)
                 imagePrewarm.primeImagePrewarm(q, idx)
             }
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
             Unit
         }
     }
@@ -820,18 +887,21 @@ class PlaybackController(
             refreshQueue()
             try {
                 mindbeat.appActive()
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                rethrowCancellation(t)
                 Unit
             }
         } else if (newState == "background") {
             try {
                 mindbeat.appBackground()
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                rethrowCancellation(t)
                 Unit
             }
             try {
                 queueSaver.flush()
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                rethrowCancellation(t)
                 Unit
             }
             try {
@@ -847,7 +917,8 @@ class PlaybackController(
                     )
                 }
                 sessionStartAt = null
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                rethrowCancellation(t)
                 sessionStartAt = null
             }
         }

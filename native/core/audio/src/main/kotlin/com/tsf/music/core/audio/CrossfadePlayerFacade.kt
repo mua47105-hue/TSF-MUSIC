@@ -25,6 +25,46 @@ internal class HandlerDispatcher(private val handler: Handler) : CoroutineDispat
 
 private data class TrackUid(val id: String, val index: Int)
 
+/** How the dual-player engine state projects onto the stable MediaSession facade (D21). */
+data class FacadeProjection(
+    val playWhenReady: Boolean,
+    val idle: Boolean,
+    val playbackState: Int,
+    val repeatMode: Int,
+    val currentIndex: Int,
+    val contentPositionMs: Long,
+    val rate: Double,
+    val volume: Double,
+)
+
+/**
+ * Pure projection of the engine's logical queue state onto the stable
+ * MediaSession facade. Kept separate from [CrossfadePlayerFacade.getState]
+ * so the D21 projection contract is lock-tested without Android/Media3
+ * runtime setup; the facade builds its Player.State directly from it.
+ */
+fun projectFacadeState(es: EngineState): FacadeProjection {
+    val empty = es.queue.isEmpty() || es.activeIndex !in es.queue.indices
+    val idx = if (empty) 0 else es.activeIndex.coerceIn(0, es.queue.lastIndex)
+    val pos = if (empty) 0L else es.positionMs.coerceAtLeast(0L)
+    val playbackState = if (empty) Player.STATE_IDLE else Player.STATE_READY
+    val repeatMode = when (es.repeatMode) {
+        RepeatMode.TRACK -> Player.REPEAT_MODE_ONE
+        RepeatMode.QUEUE -> Player.REPEAT_MODE_ALL
+        RepeatMode.OFF -> Player.REPEAT_MODE_OFF
+    }
+    return FacadeProjection(
+        playWhenReady = es.isPlaying,
+        idle = empty,
+        playbackState = playbackState,
+        repeatMode = repeatMode,
+        currentIndex = idx,
+        contentPositionMs = pos,
+        rate = es.rate,
+        volume = es.volume.coerceIn(0.0, 1.0),
+    )
+}
+
 /**
  * Stable MediaSession-facing player (D21): projects the dual-ExoPlayer
  * engine's logical queue/position/state into a single [Player] identity
@@ -59,7 +99,8 @@ class CrossfadePlayerFacade(
         scope.launch {
             try {
                 block()
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                rethrowCancellation(t)
                 Unit
             } finally {
                 invalidateState()
@@ -70,25 +111,20 @@ class CrossfadePlayerFacade(
 
     override fun getState(): State {
         val es = engine.state.value
+        val p = projectFacadeState(es)
         val builder = State.Builder()
             .setAvailableCommands(commands)
-            .setPlayWhenReady(es.isPlaying, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
-            .setPlaybackState(if (es.queue.isEmpty() || es.activeIndex !in es.queue.indices) Player.STATE_IDLE else Player.STATE_READY)
-            .setRepeatMode(
-                when (es.repeatMode) {
-                    RepeatMode.TRACK -> Player.REPEAT_MODE_ONE
-                    RepeatMode.QUEUE -> Player.REPEAT_MODE_ALL
-                    RepeatMode.OFF -> Player.REPEAT_MODE_OFF
-                },
-            )
+            .setPlayWhenReady(p.playWhenReady, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+            .setPlaybackState(p.playbackState)
+            .setRepeatMode(p.repeatMode)
             .setShuffleModeEnabled(false)
             .setIsLoading(false)
             .setSeekBackIncrementMs(5_000L)
             .setSeekForwardIncrementMs(5_000L)
             .setMaxSeekToPreviousPositionMs(3_000L)
-            .setPlaybackParameters(PlaybackParameters(es.rate.toFloat()))
+            .setPlaybackParameters(PlaybackParameters(p.rate.toFloat()))
             .setAudioAttributes(audioAttributes)
-            .setVolume(es.volume.coerceIn(0.0, 1.0).toFloat())
+            .setVolume(p.volume.toFloat())
         val items = es.queue.mapIndexed { index, track ->
             val mediaItem = engine.mediaItemFor(track)
             val durationMs = if (track.duration > 0.0 && track.duration.isFinite()) {
@@ -105,14 +141,8 @@ class CrossfadePlayerFacade(
             itemBuilder.build()
         }
         builder.setPlaylist(items)
-        if (es.queue.isEmpty()) {
-            builder.setCurrentMediaItemIndex(0)
-            builder.setContentPositionMs(0L)
-        } else {
-            val idx = es.activeIndex.coerceIn(0, es.queue.lastIndex)
-            builder.setCurrentMediaItemIndex(idx)
-            builder.setContentPositionMs(es.positionMs.coerceAtLeast(0L))
-        }
+        builder.setCurrentMediaItemIndex(p.currentIndex)
+        builder.setContentPositionMs(p.contentPositionMs)
         return builder.build()
     }
 

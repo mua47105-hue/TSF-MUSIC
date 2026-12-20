@@ -131,7 +131,8 @@ class DefaultBookmarksService(private val store: BookmarksStore) : BookmarksServ
     override suspend fun list(recordingKey: String): List<Bookmark> {
         return try {
             store.forTrack(recordingKey).sortedBy { it.positionMs }
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
             emptyList()
         }
     }
@@ -148,7 +149,8 @@ class DefaultBookmarksService(private val store: BookmarksStore) : BookmarksServ
     override suspend fun count(): Int {
         return try {
             store.all().size
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
             0
         }
     }

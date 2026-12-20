@@ -52,7 +52,8 @@ class PlaybackServiceLogic(
         headlessInitCalls += 1
         try {
             smartVolume.init()
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
             Unit
         }
         try {
@@ -62,12 +63,14 @@ class PlaybackServiceLogic(
                 val value: Any? = trimmed.toIntOrNull() ?: trimmed.toDoubleOrNull()
                 crossfade.loadPersisted(value)
             }
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
             Unit
         }
         try {
             rate.initPlaybackRate()
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
             Unit
         }
     }
@@ -77,7 +80,8 @@ class PlaybackServiceLogic(
         initHeadless()
         try {
             engine.play()
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
             Unit
         }
     }
@@ -85,7 +89,8 @@ class PlaybackServiceLogic(
     suspend fun onRemotePause() {
         try {
             engine.pause()
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
             Unit
         }
     }
@@ -100,12 +105,14 @@ class PlaybackServiceLogic(
                     lastTrackId = current.id
                 }
             }
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
             Unit
         }
         try {
             engine.skipToNext()
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
             Unit
         }
     }
@@ -113,7 +120,8 @@ class PlaybackServiceLogic(
     suspend fun onRemotePrevious() {
         try {
             engine.skipToPrevious()
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
             Unit
         }
     }
@@ -121,7 +129,8 @@ class PlaybackServiceLogic(
     suspend fun onRemoteSeek(positionMs: Long) {
         try {
             engine.seekTo(positionMs)
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
             Unit
         }
     }
@@ -130,7 +139,8 @@ class PlaybackServiceLogic(
         if (!paused) return
         try {
             engine.pause()
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
             Unit
         }
     }
@@ -139,7 +149,8 @@ class PlaybackServiceLogic(
         try {
             crossfade.resetRamp()
             crossfadeSurface?.resetCrossfade()
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
             Unit
         }
     }
@@ -156,29 +167,34 @@ class PlaybackServiceLogic(
                 if (serviceOwnsTransition(appState())) {
                     try {
                         mindbeat.trackFinished(false, "jump")
-                    } catch (_: Throwable) {
+                    } catch (t: Throwable) {
+                        rethrowCancellation(t)
                         Unit
                     }
                     try {
                         mindbeat.trackStarted(track, if (track.isRecommended) "radio" else "user_queue")
-                    } catch (_: Throwable) {
+                    } catch (t: Throwable) {
+                        rethrowCancellation(t)
                         Unit
                     }
                     try {
                         smartVolume.applyForTrack(mindbeat.bakedEnergy(track))
-                    } catch (_: Throwable) {
+                    } catch (t: Throwable) {
+                        rethrowCancellation(t)
                         Unit
                     }
                     try {
                         val f = replayGainFactor(mindbeat.bakedLoudness(track))
                         val dsp = replayGainDsp
                         if (dsp != null) dsp.setReplayGainFactor(f) else bus.setReplayGainFactor(f)
-                    } catch (_: Throwable) {
+                    } catch (t: Throwable) {
+                        rethrowCancellation(t)
                         Unit
                     }
                     try {
                         rate.initPlaybackRate()
-                    } catch (_: Throwable) {
+                    } catch (t: Throwable) {
+                        rethrowCancellation(t)
                         Unit
                     }
                     try {
@@ -188,7 +204,8 @@ class PlaybackServiceLogic(
                             prewarm.primePrewarm(q, qi)
                             imagePrewarm.primeImagePrewarm(q, qi)
                         }
-                    } catch (_: Throwable) {
+                    } catch (t: Throwable) {
+                        rethrowCancellation(t)
                         Unit
                     }
                 }
@@ -206,15 +223,18 @@ class PlaybackServiceLogic(
             try {
                 crossfade.tick(positionMs / 1000.0, durationMs / 1000.0)
                 crossfadeSurface?.advanceCrossfade(positionMs, durationMs, crossfade.seconds)
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                rethrowCancellation(t)
                 Unit
             }
             try {
                 mindbeat.heartbeat(positionMs)
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                rethrowCancellation(t)
                 Unit
             }
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
             Unit
         }
     }
@@ -230,13 +250,15 @@ class PlaybackServiceLogic(
             val fresh: String? = if (current.source == TrackSource.YOUTUBE) {
                 try {
                     resolver.recoverYoutube(current)
-                } catch (_: Throwable) {
+                } catch (t: Throwable) {
+                    rethrowCancellation(t)
                     null
                 }
             } else {
                 try {
                     resolver.recoverSaavn(current)
-                } catch (_: Throwable) {
+                } catch (t: Throwable) {
+                    rethrowCancellation(t)
                     null
                 }
             }
@@ -244,27 +266,32 @@ class PlaybackServiceLogic(
                 val freshTrack = current.copy(streamUrl = fresh, localUri = null)
                 val loaded = try {
                     engine.replaceCurrentAndPlay(freshTrack, fresh)
-                } catch (_: Throwable) {
+                } catch (t: Throwable) {
+                    rethrowCancellation(t)
                     false
                 }
                 if (!loaded) {
                     try {
                         engine.skipToNext()
-                    } catch (_: Throwable) {
+                    } catch (t: Throwable) {
+                        rethrowCancellation(t)
                         Unit
                     }
                 }
             } else {
                 try {
                     engine.skipToNext()
-                } catch (_: Throwable) {
+                } catch (t: Throwable) {
+                    rethrowCancellation(t)
                     Unit
                 }
             }
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
             try {
                 engine.skipToNext()
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                rethrowCancellation(t)
                 Unit
             }
         } finally {
@@ -277,7 +304,8 @@ class PlaybackServiceLogic(
         try {
             crossfade.resetRamp()
             crossfadeSurface?.resetCrossfade()
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
             Unit
         }
         if (extending) return
@@ -285,13 +313,15 @@ class PlaybackServiceLogic(
         try {
             val autoplay = try {
                 library.getAutoplay()
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                rethrowCancellation(t)
                 true
             }
             if (!autoplay) return
             val q = try {
                 engine.getQueue()
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                rethrowCancellation(t)
                 emptyList()
             }
             val seed = q.asReversed().firstOrNull { !it.isRecommended && it.source == TrackSource.SAAVN }
@@ -301,7 +331,8 @@ class PlaybackServiceLogic(
                 val avg = radioListenRatios.sum() / radioListenRatios.size
                 try {
                     mindbeat.stationEnded(radioServedCount, avg)
-                } catch (_: Throwable) {
+                } catch (t: Throwable) {
+                    rethrowCancellation(t)
                     Unit
                 }
                 radioServedCount = 0
@@ -309,13 +340,15 @@ class PlaybackServiceLogic(
             }
             var radioTracks: List<Track> = try {
                 mindbeat.radio(seed, 10)
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                rethrowCancellation(t)
                 emptyList()
             }
             if (radioTracks.isEmpty()) {
                 radioTracks = try {
                     mindbeat.legacyRadio(seed, 10)
-                } catch (_: Throwable) {
+                } catch (t: Throwable) {
+                    rethrowCancellation(t)
                     emptyList()
                 }
             }
@@ -326,7 +359,8 @@ class PlaybackServiceLogic(
             if (fresh.isEmpty()) return
             val playable = try {
                 builder.build(fresh)
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                rethrowCancellation(t)
                 BuildPlayableResult(emptyList(), BuildStats())
             }
             val rows = playable.rows
@@ -338,11 +372,13 @@ class PlaybackServiceLogic(
             if (added) {
                 try {
                     engine.play()
-                } catch (_: Throwable) {
+                } catch (t: Throwable) {
+                    rethrowCancellation(t)
                     Unit
                 }
             }
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
             Unit
         } finally {
             extending = false

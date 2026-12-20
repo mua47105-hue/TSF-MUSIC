@@ -124,7 +124,8 @@ class SaavnRescue(
         if (failedIds.contains(rawId)) return null
         val fresh = try {
             fetchById(rawId)
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
             null
         }
         if (fresh == null) {
