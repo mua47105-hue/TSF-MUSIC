@@ -12,6 +12,9 @@ import java.util.Locale
 @Volatile private var VIBE_WORDS: Set<String> = emptySet()
 @Volatile private var LYRIC_MARKERS: Set<String> = emptySet()
 
+internal fun knownArtistLexicon(): Set<String> = KNOWN_ARTISTS
+internal fun knownVibeVocab(): Set<String> = VIBE_WORDS
+
 fun registerArtistLexicon(names: List<String>) {
     KNOWN_ARTISTS = names.map(::normalizeQuery).filter { it.isNotEmpty() }.toCollection(LinkedHashSet())
 }
