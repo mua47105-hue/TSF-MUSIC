@@ -1,5 +1,14 @@
 name: OpenCode Autonomous Kotlin Builder
 
+# RETIRED single-lane factory: the hourly :17 watchdog cron was removed in
+# favor of the 5-runner 3-lane parallel factory (opencode-worker.yml x3 lanes
+# + opencode-orchestrator.yml + opencode-tester.yml), which now owns all
+# scheduled cadences. This workflow remains as an EMERGENCY manual entry only
+# (workflow_dispatch); its engine (run_opencode_builder.sh @ ef7a591) is
+# unchanged. Note: an emergency dispatch still self-chains up to MAX_CHAIN
+# (default 10) via CHAIN_DISPATCH_TOKEN — set the BUILDER_PAUSED repo variable
+# to "true" for an instant 1-click stop.
+#
 # Thin wrapper kept identical on `main` and `native-kotlin-compose`.
 # All runner logic lives in `.github/scripts/run_opencode_builder.sh` on
 # `native-kotlin-compose` so updates take effect without touching `main`.
@@ -7,7 +16,7 @@ name: OpenCode Autonomous Kotlin Builder
 # Optional Repo Secrets (Settings -> Secrets and variables -> Actions -> Secrets):
 #   - CHAIN_DISPATCH_TOKEN : Fine-grained PAT (Actions: Read & Write on this repo)
 #                            enables immediate 24/7 run-to-run chaining.
-#                            If omitted, gracefully falls back to the hourly :17 watchdog cron.
+#                            If omitted, gracefully falls back to the lane crons.
 #
 # Optional Repo Variables (Settings -> Secrets and variables -> Actions -> Variables):
 #   - MAX_CHAIN            : Max consecutive chained runs (default: 10)
@@ -50,9 +59,9 @@ on:
         description: 'Bypass 2-strike breaker / pause flag if true'
         required: false
         default: 'false'
-  # Hourly off-peak watchdog: wakes the 24/7 chain if paused/throttled
-  schedule:
-    - cron: '17 * * * *'
+  # RETIRED: the hourly :17 watchdog cron was removed on 2026-12-21 when the
+  # 3-lane parallel factory (workers + orchestrator + tester) took over. This
+  # workflow is now manual-dispatch emergency tooling only.
 
 concurrency:
   group: opencode-kotlin-builder
