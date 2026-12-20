@@ -41,8 +41,8 @@ const val YT_PO_ALPHA: Float = 0.01f
 /**
  * Host seam implemented by the app's hidden WebView. [request] posts the
  * page message and resolves the response JSON object (or null if the page
- * is dead / errored). Implementations are expected to honor [timeoutMs]
- * by rejecting; the bridge additionally wraps the call in its own timeout.
+ * is dead / errored / timed out). Implementations honor [timeoutMs] by
+ * resolving null; the bridge additionally wraps the call in its own timeout.
  */
 interface PoWebViewHost {
     fun isPageLive(): Boolean
@@ -50,14 +50,30 @@ interface PoWebViewHost {
     fun onPoisoned()
 }
 
-class YtPoTokenBridge(private val host: PoWebViewHost) {
+class YtPoTokenBridge(
+    private val host: PoWebViewHost,
+    private val sessionTimeoutMs: Long = YT_PO_SESSION_TIMEOUT_MS,
+    private val playerTimeoutMs: Long = YT_PO_PLAYER_TIMEOUT_MS,
+    private val pairTtlMs: Long = YT_PO_PAIR_TTL_MS,
+    private val minTokenChars: Int = YT_PO_MIN_TOKEN_CHARS,
+) {
     private data class CachedPair(val visitorData: String, val webPot: String, val expiresAt: Long)
 
     private val mintLock = Mutex()
     @Volatile private var cached: CachedPair? = null
+    @Volatile private var generation: Long = 0L
 
     private fun validToken(token: String?): Boolean =
-        token != null && token.length >= YT_PO_MIN_TOKEN_CHARS
+        token != null && token.length >= minTokenChars
+
+    private suspend fun poison(stage: String) {
+        try {
+            host.onPoisoned()
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            NetworkRuntime.bestEffortFailure(stage, t)
+        }
+    }
 
     private fun toPair(p: CachedPair): YtPoTokenPair = YtPoTokenPair(
         visitorData = p.visitorData,
@@ -72,27 +88,24 @@ class YtPoTokenBridge(private val host: PoWebViewHost) {
             val fresh = cached
             if (fresh != null && NetworkRuntime.nowMs() < fresh.expiresAt) return@withLock fresh
             if (!host.isPageLive()) return@withLock null
+            val gen = generation
             try {
                 val req = buildJsonObject { put("type", "yt-mint-session") }
-                val resp = withTimeoutOrNull(YT_PO_SESSION_TIMEOUT_MS) {
-                    host.request(req, YT_PO_SESSION_TIMEOUT_MS)
-                } ?: throw IllegalStateException("ytPoToken session timeout")
+                val resp = withTimeoutOrNull(sessionTimeoutMs) {
+                    host.request(req, sessionTimeoutMs)
+                } ?: throw IllegalStateException("ytPoToken session timeout or dead page")
                 val visitor = resp.str("visitorData") ?: ""
                 val webPot = resp.str("webPot")
-                if (!validToken(webPot)) throw IllegalStateException("invalid webPot")
-                val pair = CachedPair(visitor, webPot!!, NetworkRuntime.nowMs() + YT_PO_PAIR_TTL_MS)
-                cached = pair
+                if (!validToken(webPot)) throw IllegalStateException("ytPoToken invalid webPot")
+                val pair = CachedPair(visitor, webPot!!, NetworkRuntime.nowMs() + pairTtlMs)
+                if (generation == gen) cached = pair
                 pair
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
                 // failed setup poisons the VM — force full reload next time
                 cached = null
-                try {
-                    host.onPoisoned()
-                } catch (poison: Throwable) {
-                    if (poison is CancellationException) throw poison
-                    NetworkRuntime.bestEffortFailure("ytPoToken.onPoisoned.session", poison)
-                }
+                NetworkRuntime.bestEffortFailure("ytPoToken.session", t)
+                poison("ytPoToken.onPoisoned.session")
                 null
             }
         }
@@ -105,20 +118,17 @@ class YtPoTokenBridge(private val host: PoWebViewHost) {
                 put("type", "yt-mint-player")
                 put("videoId", videoId)
             }
-            val resp = withTimeoutOrNull(YT_PO_PLAYER_TIMEOUT_MS) {
-                host.request(req, YT_PO_PLAYER_TIMEOUT_MS)
-            }
-            val pot = resp?.str("pot")
-            if (!validToken(pot)) null else pot
+            val resp = withTimeoutOrNull(playerTimeoutMs) {
+                host.request(req, playerTimeoutMs)
+            } ?: throw IllegalStateException("ytPoToken player timeout or dead page")
+            val pot = resp.str("pot")
+            if (!validToken(pot)) throw IllegalStateException("ytPoToken invalid pot")
+            pot!!
         } catch (t: Throwable) {
             if (t is CancellationException) throw t
             cached = null
-            try {
-                host.onPoisoned()
-            } catch (poison: Throwable) {
-                if (poison is CancellationException) throw poison
-                NetworkRuntime.bestEffortFailure("ytPoToken.onPoisoned.player", poison)
-            }
+            NetworkRuntime.bestEffortFailure("ytPoToken.player", t)
+            poison("ytPoToken.onPoisoned.player")
             null
         }
     }
@@ -138,6 +148,7 @@ class YtPoTokenBridge(private val host: PoWebViewHost) {
     }
 
     fun reset() {
+        generation += 1L
         cached = null
     }
 }

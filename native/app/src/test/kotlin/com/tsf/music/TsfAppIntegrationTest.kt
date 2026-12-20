@@ -36,9 +36,10 @@ class TsfAppIntegrationTest {
 
         compose.setContent { TsfApp(controllerOverride = controller) }
 
-        // Real :feature:core PULSE shell + Home feed.
+        // Real :feature:core PULSE shell + Home feed + hidden A33 PO-token host.
         compose.onNodeWithTag("pulse-tab-bar").assertExists()
         compose.onNodeWithTag("home-feed").assertExists()
+        compose.onNodeWithTag("yt-po-token-webview").assertExists()
 
         // F8 Wire tab inside PulseApp mounts the real :feature:ai MindbeatWireScreen.
         compose.onNodeWithTag("tab-wire").performClick()

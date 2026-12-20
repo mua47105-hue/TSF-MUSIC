@@ -7,6 +7,7 @@ import com.tsf.music.core.model.SessionMemoryLimits
 import com.tsf.music.core.model.StoryLimits
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
 
@@ -55,6 +56,9 @@ class NetworkConstantsTest {
         assertEquals(1, cfg.heightDp)
         assertEquals(0.01f, cfg.alpha)
         assertFalse(cfg.supportMultipleWindows)
+        assertTrue(cfg.javaScriptEnabled)
+        assertTrue(cfg.domStorageEnabled)
+        assertTrue(cfg.pointerEventsNone)
     }
 
     @Test

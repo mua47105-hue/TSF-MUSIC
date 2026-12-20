@@ -206,6 +206,7 @@ fun TsfApp(controllerOverride: PlayerController? = null) {
     }
 
     Box(modifier = Modifier.fillMaxSize().background(PulseColors.paper)) {
+        YtPoTokenHost(modifier = Modifier.align(Alignment.TopStart))
         when (screen) {
             TsfScreen.CORE -> PulseApp(
                 controller = controller,
