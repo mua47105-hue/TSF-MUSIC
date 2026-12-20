@@ -1,0 +1,835 @@
+package com.tsf.music.feature.core
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.tsf.music.core.designsystem.MonoText
+import com.tsf.music.core.designsystem.PulseColors
+import com.tsf.music.core.model.Collection
+import com.tsf.music.core.model.CollectionKind
+import com.tsf.music.core.model.DailyMix
+import com.tsf.music.core.model.Playlist
+import com.tsf.music.core.model.TopArtist
+import com.tsf.music.core.model.Track
+import com.tsf.music.core.model.TrackSource
+import com.tsf.music.core.model.WeeklyCrate
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+/** Honest in-memory player controller used by the root shell and previews. */
+class InMemoryPlayerController(
+    initial: PlayerUiState = PlayerUiState(),
+) : PlayerController {
+    private val mutable = MutableStateFlow(initial)
+    override val state: StateFlow<PlayerUiState> = mutable
+
+    override fun playQueue(tracks: List<Track>, startIndex: Int) {
+        if (tracks.isEmpty()) return
+        val index = startIndex.coerceIn(0, tracks.lastIndex)
+        val track = tracks[index]
+        mutable.update {
+            it.copy(
+                queue = tracks,
+                active = track,
+                optimistic = null,
+                isPlaying = true,
+                loading = false,
+                positionMs = 0L,
+                durationMs = (track.duration * 1000.0).toLong().coerceAtLeast(1L),
+            )
+        }
+    }
+
+    override fun togglePlay() {
+        mutable.update { s ->
+            if (s.active == null && s.optimistic == null) s else s.copy(isPlaying = !s.isPlaying)
+        }
+    }
+
+    override fun next() = jump(1)
+
+    override fun prev() = jump(-1)
+
+    private fun jump(delta: Int) {
+        mutable.update { s ->
+            val queue = s.queue
+            val current = s.active
+            if (queue.isEmpty()) return@update s
+            val currentIndex = queue.indexOfFirst { it.id == current?.id }
+            val nextIndex = when {
+                currentIndex < 0 -> 0
+                delta > 0 -> (currentIndex + 1) % queue.size
+                else -> if (currentIndex - 1 < 0) queue.lastIndex else currentIndex - 1
+            }
+            val track = queue[nextIndex]
+            s.copy(
+                active = track,
+                optimistic = null,
+                isPlaying = true,
+                positionMs = 0L,
+                durationMs = (track.duration * 1000.0).toLong().coerceAtLeast(1L),
+            )
+        }
+    }
+
+    override fun seekTo(positionMs: Long) {
+        mutable.update { s ->
+            val max = if (s.durationMs > 0L) s.durationMs else Long.MAX_VALUE
+            s.copy(positionMs = positionMs.coerceIn(0L, max))
+        }
+    }
+
+    override fun toggleLike(track: Track) {
+        mutable.update { s ->
+            val next = if (s.favorites.contains(track.id)) s.favorites - track.id else s.favorites + track.id
+            s.copy(favorites = next)
+        }
+    }
+
+    override fun toggleShuffle() = mutable.update { it.copy(shuffle = !it.shuffle) }
+
+    override fun toggleRepeatOne() = mutable.update { it.copy(repeatOne = !it.repeatOne) }
+
+    override fun removeFromQueue(trackId: String) {
+        mutable.update { s ->
+            val remaining = s.queue.filterNot { it.id == trackId }
+            if (s.active?.id == trackId) {
+                val nextActive = remaining.firstOrNull()
+                s.copy(
+                    queue = remaining,
+                    active = nextActive,
+                    optimistic = if (nextActive == null) s.optimistic else null,
+                    isPlaying = nextActive != null && s.isPlaying,
+                    positionMs = 0L,
+                    durationMs = nextActive?.let { (it.duration * 1000.0).toLong().coerceAtLeast(1L) } ?: 0L,
+                )
+            } else {
+                s.copy(queue = remaining)
+            }
+        }
+    }
+
+    override fun setSmartShuffle(enabled: Boolean) = mutable.update { it.copy(smartShuffle = enabled) }
+
+    override fun setAutoplay(enabled: Boolean) = mutable.update { it.copy(autoplay = enabled) }
+
+    override fun setSmartVolume(enabled: Boolean) = mutable.update { it.copy(smartVolume = enabled) }
+
+    override fun armSleepTimer(minutes: Int?) {
+        mutable.update { s ->
+            if (minutes == null || minutes <= 0) {
+                s.copy(sleepMinutes = null, sleepEndAtMs = null)
+            } else {
+                s.copy(
+                    sleepMinutes = minutes,
+                    sleepEndAtMs = System.currentTimeMillis() + minutes * 60_000L,
+                )
+            }
+        }
+    }
+
+    override fun setPlaybackRate(rate: Double) {
+        if (rate in PlayerSpec.PLAYBACK_RATES) {
+            mutable.update { it.copy(playbackRate = rate) }
+        }
+    }
+
+    override fun setCrossfadeSeconds(seconds: Int) {
+        if (seconds in PlayerSpec.CROSSFADE_CHOICES) {
+            mutable.update { it.copy(crossfadeSeconds = seconds) }
+        }
+    }
+}
+
+/** Deterministic demo catalog drawn from :core:model types only. */
+object DemoCatalog {
+    val tracks: List<Track> = listOf(
+        Track(
+            id = "t1",
+            title = "Midnight Local",
+            artist = "Aarav & The Loops",
+            artwork = "https://cdn.example/art/t1-500x500.jpg",
+            duration = 214.0,
+            source = TrackSource.SAAVN,
+            album = "Night Desk",
+            genre = "Lo-Fi",
+            year = 2024,
+            lyricsSnippet = "the city hums a quiet chord — the desk lamp keeps the time",
+            hasLyrics = true,
+        ),
+        Track(
+            id = "t2",
+            title = "Signal Fire",
+            artist = "Meera Rao",
+            artwork = "https://cdn.example/art/t2-500x500.jpg",
+            duration = 198.0,
+            source = TrackSource.SAAVN,
+            album = "Open Frequency",
+            genre = "Indie",
+            year = 2021,
+            lyricsSnippet = "light the signal, count to three",
+            hasLyrics = true,
+        ),
+        Track(
+            id = "t3",
+            title = "Bombay Monsoon",
+            artist = "Kabir Sen",
+            artwork = "https://cdn.example/art/t3-500x500.jpg",
+            duration = 241.0,
+            source = TrackSource.SAAVN,
+            album = "Monsoon Tapes",
+            genre = "Bollywood",
+            year = 1994,
+            explicit = false,
+        ),
+        Track(
+            id = "t4",
+            title = "Paper Lanterns",
+            artist = "Noor Ali",
+            artwork = "https://cdn.example/art/t4-500x500.jpg",
+            duration = 187.0,
+            source = TrackSource.SAAVN,
+            album = "Lantern Hour",
+            genre = "Ghazal",
+            year = 2002,
+        ),
+        Track(
+            id = "t5",
+            title = "Wired Sunrise",
+            artist = "The Static Club",
+            artwork = "https://cdn.example/art/t5-500x500.jpg",
+            duration = 226.0,
+            source = TrackSource.ITUNES,
+            album = "Circuit Bloom",
+            genre = "Rock",
+            year = 2016,
+            explicit = true,
+        ),
+        Track(
+            id = "t6",
+            title = "Undated Home",
+            artist = "Kabir Sen",
+            artwork = "https://cdn.example/art/t6-500x500.jpg",
+            duration = 205.0,
+            source = TrackSource.SAAVN,
+            album = "Field Notes",
+            genre = "Sufi",
+            year = null,
+        ),
+        Track(
+            id = "t7",
+            title = "Neon Pause",
+            artist = "Meera Rao",
+            artwork = "https://cdn.example/art/t7-500x500.jpg",
+            duration = 176.0,
+            source = TrackSource.SAAVN,
+            album = "Open Frequency",
+            genre = "Pop",
+            year = 2019,
+            previewOnly = true,
+        ),
+        Track(
+            id = "t8",
+            title = "Late Bus Radio",
+            artist = "Aarav & The Loops",
+            artwork = "https://cdn.example/art/t8-500x500.jpg",
+            duration = 232.0,
+            source = TrackSource.SAAVN,
+            album = "Night Desk",
+            genre = "Lo-Fi",
+            year = 2023,
+        ),
+    )
+
+    val likedCollection: Collection = Collection(
+        id = "liked",
+        title = "Liked Songs",
+        artwork = "",
+        subtitle = "Your favourites",
+        kind = null,
+    )
+
+    val charts: List<Collection> = listOf(
+        Collection(
+            id = "chart-top",
+            title = "Pulse Top 50",
+            artwork = "",
+            subtitle = "Chart · updated hourly",
+            kind = CollectionKind.CHART,
+        ),
+        Collection(
+            id = "chart-lofi",
+            title = "Lo-Fi Desk",
+            artwork = "",
+            subtitle = "Chart · late study hours",
+            kind = CollectionKind.CHART,
+        ),
+        Collection(
+            id = "chart-monsoon",
+            title = "Monsoon 90s",
+            artwork = "",
+            subtitle = "Chart · vintage rain",
+            kind = CollectionKind.CHART,
+        ),
+    )
+
+    val artistAlbums: List<Collection> = listOf(
+        Collection(id = "album-night", title = "Night Desk", artwork = "", subtitle = "2024 · 2 songs", kind = CollectionKind.ALBUM),
+        Collection(id = "album-field", title = "Field Notes", artwork = "", subtitle = "Undated · 1 song", kind = CollectionKind.ALBUM),
+    )
+
+    fun artistCollection(artist: String): Collection = Collection(
+        id = "artist-${artist.lowercase().replace(' ', '-')}",
+        title = artist,
+        artwork = "",
+        subtitle = "Artist",
+        kind = CollectionKind.ARTIST,
+    )
+
+    fun tracksForCollection(collection: Collection): List<Track> = when {
+        collection.id == "liked" -> tracks.take(4)
+        collection.kind == CollectionKind.ARTIST -> tracks.filter { it.artist.equals(collection.title, ignoreCase = true) }
+        collection.kind == CollectionKind.ALBUM -> tracks.filter { it.album.equals(collection.title, ignoreCase = true) }
+        collection.id.contains("monsoon") -> tracks.filter { it.genre == "Bollywood" || it.genre == "Sufi" }
+        collection.id.contains("lofi") -> tracks.filter { it.genre == "Lo-Fi" || it.genre == "Pop" }
+        else -> tracks
+    }
+
+    val initialPlaylists: List<Playlist> = listOf(
+        Playlist(
+            id = "ai-late",
+            name = "Late Night Frequencies",
+            createdAt = 1_760_000_000_000L,
+            tracks = tracks.take(4),
+            aiGenerated = true,
+            prompt = "quiet late night lo-fi and ghazals",
+            pinnedAt = 1_760_000_500_000L,
+        ),
+        Playlist(
+            id = "crate-road",
+            name = "Road Windows",
+            createdAt = 1_760_100_000_000L,
+            tracks = listOf(tracks[4], tracks[1], tracks[6]),
+        ),
+    )
+
+    val homeData: HomeData = HomeData(
+        userName = "Reader",
+        dailyMixes = listOf(
+            DailyMix(
+                id = "mix-1",
+                title = "Daily Mix 1",
+                subtitle = "Aarav & The Loops, Meera Rao and more",
+                artwork = "",
+                tracks = listOf(tracks[0], tracks[1], tracks[7], tracks[6]),
+            ),
+            DailyMix(
+                id = "mix-2",
+                title = "Daily Mix 2",
+                subtitle = "Kabir Sen, Noor Ali and more",
+                artwork = "",
+                tracks = listOf(tracks[2], tracks[3], tracks[5]),
+            ),
+        ),
+        weeklyCrate = WeeklyCrate(
+            id = "weekly-2026-w51",
+            title = "The Weekly Crate",
+            subtitle = "5 songs picked for your week",
+            artwork = "",
+            tracks = tracks.take(5),
+            weekKey = "2026-W51",
+        ),
+        trending = listOf(tracks[3], tracks[0], tracks[4], tracks[6], tracks[1], tracks[2]),
+        recents = listOf(tracks[7], tracks[5], tracks[0], tracks[2]),
+        favorites = listOf(tracks[0], tracks[3], tracks[4]),
+        popularArtists = listOf(
+            TopArtist("Aarav & The Loops", 42),
+            TopArtist("Meera Rao", 31),
+            TopArtist("Kabir Sen", 27),
+            TopArtist("Noor Ali", 18),
+        ),
+        charts = charts,
+        endlessFeed = tracks + listOf(tracks[1], tracks[3], tracks[5], tracks[7], tracks[0], tracks[4]),
+    )
+
+    val crates: List<LibraryCrate> = listOf(
+        LibraryCrate("weekly", "The Weekly Crate", tracks.take(5)),
+        LibraryCrate("focus", "Deep Focus", listOf(tracks[0], tracks[7], tracks[3])),
+        LibraryCrate("on-the-rise", "On The Rise", listOf(tracks[1], tracks[5])),
+    )
+}
+
+enum class PulseTab(val label: String, val glyph: String) {
+    HOME("Home", "⌂"),
+    SEARCH("Search", "⌕"),
+    LIBRARY("Library", "▤"),
+}
+
+sealed interface PulseOverlay {
+    data object Player : PulseOverlay
+    data class CollectionRoute(val collection: Collection, val tracks: List<Track>) : PulseOverlay
+    data class PlaylistRoute(val playlistId: String) : PulseOverlay
+    data object Premium : PulseOverlay
+}
+
+/**
+ * PULSE shell — tabbed Home/Search/Library with the floating MiniPlayer,
+ * full-screen Player/Collection/Playlist/Premium overlays and a global toast
+ * host. All state is in-memory; no network or persistence layer is claimed.
+ */
+@Composable
+fun PulseApp(modifier: Modifier = Modifier) {
+    val controller = remember { InMemoryPlayerController() }
+    val uiState by controller.state.collectAsState()
+    var tab by remember { mutableStateOf(PulseTab.HOME) }
+    var overlays by remember { mutableStateOf<List<PulseOverlay>>(emptyList()) }
+    var toast by remember { mutableStateOf<String?>(null) }
+    var playlists by remember { mutableStateOf(DemoCatalog.initialPlaylists) }
+    var nextPlaylistNumber by remember { mutableIntStateOf(1) }
+    var searchQuery by remember { mutableStateOf("") }
+    var searchSource by remember { mutableStateOf(SearchSource.CATALOG) }
+    var searchResults by remember { mutableStateOf<List<Track>>(emptyList()) }
+    var searchMeta by remember { mutableStateOf(SearchMeta()) }
+    var searchRecents by remember { mutableStateOf(listOf("lofi songs", "bollywood hits", "sufi songs", "indie")) }
+    var memoriesByTrack by remember { mutableStateOf<Map<String, List<SongMemory>>>(emptyMap()) }
+    var bookmarksByTrack by remember { mutableStateOf<Map<String, List<Double>>>(emptyMap()) }
+
+    LaunchedEffect(toast) {
+        if (toast != null) {
+            delay(2600L)
+            toast = null
+        }
+    }
+
+    fun open(overlay: PulseOverlay) {
+        overlays = overlays + overlay
+    }
+
+    fun close() {
+        overlays = overlays.dropLast(1)
+    }
+
+    fun play(tracks: List<Track>, index: Int) {
+        if (tracks.isEmpty()) return
+        controller.playQueue(tracks, index)
+        open(PulseOverlay.Player)
+    }
+
+    fun submitSearch(query: String, source: SearchSource, page: Int) {
+        val q = query.trim()
+        searchQuery = q
+        searchSource = source
+        if (q.isEmpty()) {
+            searchResults = emptyList()
+            searchMeta = SearchMeta()
+            return
+        }
+        val terms = q.lowercase().split(' ').filter { it.isNotBlank() }
+        val pool = when (source) {
+            SearchSource.CATALOG -> DemoCatalog.tracks
+            SearchSource.YOUTUBE -> DemoCatalog.tracks.filter { it.source == TrackSource.ITUNES || it.previewOnly }
+        }
+        val matches = pool.filter { track ->
+            val haystack = listOfNotNull(track.title, track.artist, track.album, track.genre)
+                .joinToString(" ").lowercase()
+            terms.all { haystack.contains(it) }
+        }
+        searchResults = matches
+        val suggested = SearchSpec.didYouMean(q, searchRecents)
+        searchMeta = SearchMeta(
+            degraded = source == SearchSource.YOUTUBE,
+            verifiedCount = if (matches.isNotEmpty()) 1 else 0,
+            correctedTo = if (matches.isEmpty()) suggested.firstOrNull() else null,
+            zeroQuery = if (matches.isEmpty()) q else "",
+            partialArtists = if (matches.size in 1..2) matches.map { it.artist }.distinct() else emptyList(),
+        )
+        if (q.isNotEmpty() && searchRecents.firstOrNull()?.equals(q, ignoreCase = true) != true) {
+            searchRecents = (listOf(q) + searchRecents).take(12)
+        }
+    }
+
+    fun openCollection(collection: Collection, tracks: List<Track> = DemoCatalog.tracksForCollection(collection)) {
+        open(PulseOverlay.CollectionRoute(collection, tracks))
+    }
+
+    fun handleLibraryItem(item: LibraryItem) {
+        when {
+            item.kind == "stats" || item.kind == "crates-retry" -> open(PulseOverlay.Premium)
+            item.kind == "liked" -> openCollection(
+                DemoCatalog.likedCollection,
+                DemoCatalog.tracks.filter { uiState.favorites.contains(it.id) },
+            )
+            item.playlistId != null -> open(PulseOverlay.PlaylistRoute(item.playlistId))
+            item.kind == "crate" -> openCollection(
+                Collection(
+                    id = "crate-${item.key}",
+                    title = item.title,
+                    artwork = item.artwork,
+                    subtitle = "Smart crate",
+                ),
+                item.tracks,
+            )
+            item.kind == "album" -> openCollection(
+                Collection(id = item.key, title = item.title, artwork = item.artwork, subtitle = "Album", kind = CollectionKind.ALBUM),
+                item.tracks,
+            )
+            item.kind == "artist" -> openCollection(
+                DemoCatalog.artistCollection(item.title),
+                DemoCatalog.tracks.filter { it.artist == item.title },
+            )
+            item.tracks.isNotEmpty() -> openCollection(
+                Collection(id = "item-${item.key}", title = item.title, artwork = item.artwork, subtitle = item.subtitle, kind = CollectionKind.ALBUM),
+                item.tracks,
+            )
+            else -> toast = "${item.title.uppercase()} — NOTHING FILED HERE YET"
+        }
+    }
+
+    val likedTracks = DemoCatalog.tracks.filter { uiState.favorites.contains(it.id) }
+    val libraryData = LibraryData(
+        playlists = playlists,
+        favorites = likedTracks,
+        recents = DemoCatalog.tracks.take(4),
+        downloads = emptyList(),
+        crates = DemoCatalog.crates,
+    )
+    val activeShown = uiState.active ?: uiState.optimistic
+    val top = overlays.lastOrNull()
+
+    Box(modifier = modifier.fillMaxSize().background(PulseColors.paper)) {
+        if (top == null) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    when (tab) {
+                        PulseTab.HOME -> HomeScreen(
+                            data = DemoCatalog.homeData.copy(
+                                favorites = if (likedTracks.isEmpty()) DemoCatalog.homeData.favorites else likedTracks,
+                            ),
+                            onPlay = ::play,
+                            onOpenArtist = { artist ->
+                                openCollection(
+                                    DemoCatalog.artistCollection(artist),
+                                    DemoCatalog.tracks.filter { it.artist == artist },
+                                )
+                            },
+                            onOpenCollection = { col -> openCollection(col) },
+                            onOpenAI = {
+                                val ai = playlists.firstOrNull { it.aiGenerated }
+                                if (ai != null) open(PulseOverlay.PlaylistRoute(ai.id)) else tab = PulseTab.LIBRARY
+                            },
+                            onOpenStats = { open(PulseOverlay.Premium) },
+                            onOpenSearch = { tab = PulseTab.SEARCH },
+                        )
+
+                        PulseTab.SEARCH -> SearchScreen(
+                            initialQuery = searchQuery,
+                            results = searchResults,
+                            meta = searchMeta,
+                            recents = DemoCatalog.tracks.flatMap { listOf(it.title, it.artist) }.distinct(),
+                            recentSearches = searchRecents,
+                            noteHits = emptyList(),
+                            charts = DemoCatalog.charts,
+                            initialSource = searchSource,
+                            onQuerySubmit = ::submitSearch,
+                            onPlay = ::play,
+                            onOpenCollection = { col -> openCollection(col) },
+                            onClearRecents = {
+                                searchRecents = emptyList()
+                                searchQuery = ""
+                                searchResults = emptyList()
+                                searchMeta = SearchMeta()
+                            },
+                            onOpenWire = { toast = "LIVE WIRE — CATALOG AT 320 KBPS" },
+                            onFileVibe = { vibe -> submitSearch(vibe, SearchSource.CATALOG, 0) },
+                        )
+
+                        PulseTab.LIBRARY -> LibraryScreen(
+                            data = libraryData,
+                            onOpenPlaylist = { p -> open(PulseOverlay.PlaylistRoute(p.id)) },
+                            onOpenItem = ::handleLibraryItem,
+                            onOpenLiked = { tracks -> openCollection(DemoCatalog.likedCollection, tracks) },
+                            onOpenPremium = { open(PulseOverlay.Premium) },
+                            onOpenGenreMap = { tab = PulseTab.SEARCH },
+                            onOpenStats = { open(PulseOverlay.Premium) },
+                            onCreatePlaylist = { rawName ->
+                                val name = rawName.trim()
+                                if (name.isEmpty()) {
+                                    null
+                                } else {
+                                    val created = Playlist(
+                                        id = "user-$nextPlaylistNumber",
+                                        name = name,
+                                        createdAt = System.currentTimeMillis(),
+                                        tracks = emptyList(),
+                                    )
+                                    nextPlaylistNumber += 1
+                                    playlists = playlists + created
+                                    created
+                                }
+                            },
+                            onRenamePlaylist = { target, rawName ->
+                                val name = rawName.trim()
+                                if (name.isEmpty()) {
+                                    false
+                                } else {
+                                    playlists = playlists.map {
+                                        if (it.id == target.id) it.copy(name = name) else it
+                                    }
+                                    true
+                                }
+                            },
+                            onDeletePlaylist = { target ->
+                                playlists = playlists.filterNot { it.id == target.id }
+                                true
+                            },
+                        )
+                    }
+                }
+                PulseTabBar(
+                    current = tab,
+                    onSelect = { tab = it },
+                )
+            }
+
+            if (activeShown != null) {
+                MiniPlayer(
+                    active = uiState.active,
+                    optimistic = uiState.optimistic,
+                    isPlaying = uiState.isPlaying,
+                    loading = uiState.loading,
+                    favoriteIds = uiState.favorites,
+                    positionMs = uiState.positionMs,
+                    durationMs = if (uiState.durationMs > 0L) uiState.durationMs else (activeShown.duration * 1000.0).toLong(),
+                    onOpen = { open(PulseOverlay.Player) },
+                    onToggleLike = { controller.toggleLike(it) },
+                    onTogglePlay = { controller.togglePlay() },
+                    onNext = { controller.next() },
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(bottom = MiniSpec.FLOAT_BOTTOM_OFFSET_DP.dp),
+                )
+            }
+        } else {
+            key(top) {
+                when (top) {
+                    PulseOverlay.Player -> PlayerScreen(
+                        controller = controller,
+                        state = uiState,
+                        palette = activeShown?.let { PaletteEngine.fallbackPalette(it.id) },
+                        energy = activeShown?.let { (abs(PaletteEngine.hashSeed(it.id)) % 100) / 100.0 },
+                        trackKey = activeShown?.id,
+                        lyricsExcerpt = activeShown?.lyricsSnippet,
+                        lyricMiss = activeShown?.hasLyrics == false,
+                        memories = activeShown?.let { memoriesByTrack[it.id] }.orEmpty(),
+                        bookmarksSec = activeShown?.let { bookmarksByTrack[it.id] }.orEmpty(),
+                        onBack = ::close,
+                        onShare = { toast = "SHARE CARD READY" },
+                        onCast = {},
+                        onSave = { toast = "OFFLINE SAVE NEEDS THE DOWNLOAD ENGINE" },
+                        onCancelFocus = { toast = "FOCUS CANCELLED — VOLUME AND UI RESTORED" },
+                        onTagMemory = { note ->
+                            val track = activeShown
+                            if (track != null) {
+                                val entry = SongMemory(
+                                    id = "mem-${System.nanoTime()}",
+                                    at = System.currentTimeMillis(),
+                                    note = note,
+                                )
+                                memoriesByTrack = memoriesByTrack + (
+                                    track.id to ((memoriesByTrack[track.id] ?: emptyList()) + entry)
+                                    )
+                            }
+                        },
+                        onDeleteMemory = { id ->
+                            val track = activeShown
+                            if (track != null) {
+                                memoriesByTrack = memoriesByTrack + (
+                                    track.id to (memoriesByTrack[track.id] ?: emptyList()).filterNot { it.id == id }
+                                    )
+                            }
+                        },
+                        onShiftVibe = { toast = "VIBE SHIFT — THE QUEUE ENGINE IS NOT WIRED IN THIS DEMO" },
+                        onSortByVibe = { toast = "SHUFFLE BY VIBE — THE QUEUE ENGINE IS NOT WIRED IN THIS DEMO" },
+                        onSurpriseMe = { toast = "SURPRISE ME — THE MIND BEAT ENGINE IS NOT WIRED IN THIS DEMO" },
+                        onConcertShare = {
+                            toast = if (uiState.queue.isEmpty()) {
+                                "NOTHING TO SHARE YET — QUEUE SOME SONGS"
+                            } else {
+                                "CONCERT CODE READY — SHARE SHEET OPENS FROM THE OS"
+                            }
+                        },
+                        onBookmarkSave = { sec ->
+                            val track = activeShown
+                            if (track != null) {
+                                val snappedMs = ProgressSpec.snapBookmarkPosition((sec * 1000.0).roundToInt().toLong())
+                                val next = ((bookmarksByTrack[track.id] ?: emptyList()) + snappedMs / 1000.0)
+                                    .distinct()
+                                    .sorted()
+                                bookmarksByTrack = bookmarksByTrack + (track.id to next)
+                            }
+                        },
+                        onBookmarkDelete = { sec ->
+                            val track = activeShown
+                            if (track != null) {
+                                val next = (bookmarksByTrack[track.id] ?: emptyList())
+                                    .filterNot { abs(it - sec) <= 0.5 }
+                                bookmarksByTrack = bookmarksByTrack + (track.id to next)
+                            }
+                        },
+                    )
+
+                    is PulseOverlay.CollectionRoute -> CollectionScreen(
+                        collection = top.collection,
+                        tracks = top.tracks,
+                        favorites = uiState.favorites,
+                        artistAlbums = if (top.collection.kind == CollectionKind.ARTIST) DemoCatalog.artistAlbums else emptyList(),
+                        palette = PaletteEngine.fallbackPalette(top.collection.id),
+                        onBack = ::close,
+                        onPlay = ::play,
+                        onToggleLike = { controller.toggleLike(it) },
+                        isDownloaded = { false },
+                        onDownloadTrack = { false },
+                        onOpenCollection = { col -> openCollection(col) },
+                    )
+
+                    is PulseOverlay.PlaylistRoute -> {
+                        val playlist = playlists.firstOrNull { it.id == top.playlistId }
+                        if (playlist != null) {
+                            PlaylistScreen(
+                                playlist = playlist,
+                                palette = PaletteEngine.fallbackPalette(playlist.id),
+                                onBack = ::close,
+                                onPlay = ::play,
+                                onRemoveTrack = { trackId ->
+                                    playlists = playlists.map { p ->
+                                        if (p.id == playlist.id) {
+                                            p.copy(tracks = CollectionSpec.removeTrack(p.tracks, trackId))
+                                        } else {
+                                            p
+                                        }
+                                    }
+                                },
+                                onPersistPin = { pinned ->
+                                    playlists = playlists.map { p ->
+                                        if (p.id == playlist.id) {
+                                            p.copy(pinnedAt = if (pinned) System.currentTimeMillis() else null)
+                                        } else {
+                                            p
+                                        }
+                                    }
+                                },
+                            )
+                        } else {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                MonoText(text = "CRATE NOT FOUND", size = 11.sp, bold = true, color = PulseColors.ink60)
+                            }
+                        }
+                    }
+
+                    PulseOverlay.Premium -> PremiumScreen(
+                        onBack = ::close,
+                        onAudit = {
+                            close()
+                            open(PulseOverlay.Player)
+                        },
+                    )
+                }
+            }
+        }
+
+        PulseToastHost(
+            message = toast,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = if (top == null) MiniSpec.TOAST_BOTTOM_DP.dp else 28.dp),
+        )
+    }
+}
+
+@Composable
+private fun PulseTabBar(
+    current: PulseTab,
+    onSelect: (PulseTab) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(PulseColors.ink)
+            .border(2.dp, PulseColors.ink)
+            .navigationBarsPadding()
+            .height(62.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        PulseTab.entries.forEach { tab ->
+            val active = tab == current
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .testTag("tab-${tab.name.lowercase()}")
+                    .clickable { onSelect(tab) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = tab.glyph,
+                        color = if (active) PulseColors.acid else PulseColors.onInk60,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center,
+                    )
+                    MonoText(
+                        text = tab.label,
+                        size = 8.5.sp,
+                        bold = true,
+                        color = if (active) PulseColors.acid else PulseColors.onInk60,
+                        letterSpacing = 1.4.sp,
+                        modifier = Modifier.padding(top = 3.dp),
+                    )
+                }
+                if (active) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .background(PulseColors.acid),
+                    )
+                }
+            }
+        }
+    }
+}
