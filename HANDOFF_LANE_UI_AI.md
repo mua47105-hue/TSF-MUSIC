@@ -1,6 +1,6 @@
 # HANDOFF — lane/ui-ai (Wave 6b)
 
-- **UTC timestamp:** 2026-12-20 18:19 UTC
+- **UTC timestamp:** 2026-12-20 18:29 UTC
 - **Branch:** `lane/ui-ai`
 - **Allowed paths touched:** `native/feature/ai/`, `HANDOFF_LANE_UI_AI.md` only.
 - **No shared contracts changed.** `:core:model`, `:core:designsystem`, Gradle catalogs, settings, `WHATS_NOT_BUILT.md`, and workflows were not edited.
@@ -8,6 +8,8 @@
 ## Last Completed
 
 Completed the Wave 6b PULSE brutalist Compose surfaces in `:feature:ai`, then closed parity gaps against the shipped TypeScript screens/specs with pure ports, honest UI states, and real Robolectric/JUnit locks.
+
+Continuation hardening (2026-12-20 18:29 UTC): added two Compose/Robolectric locks driving the real `TasteScreen` daypart matrix and `PremiumScreen` feature grid at 1000dp/360dp (expanded 3/2 columns, compact 1 column, remeasure without remount) to back F12 with UI behavior rather than only pure math; removed unnecessary `!!` assertions in `StatsMerge.merge` (same-tested semantics, compiled warning-free) and redundant `toInt()` conversions in `ConcertTest`. All existing behavior retained; no stub/placeholder introduced.
 
 ### Shipped code (`native/feature/ai/src/main/kotlin/com/tsf/music/feature/ai/`)
 
@@ -32,17 +34,17 @@ Completed the Wave 6b PULSE brutalist Compose surfaces in `:feature:ai`, then cl
 
 ### Tests (`native/feature/ai/src/test/kotlin/com/tsf/music/feature/ai/`)
 
-62 tests, all passing:
+64 tests, all passing:
 - `ConcertTest.kt` (9) — F18/F23: lossless round-trip, handle rejection/stripping, tolerant decode/version/type errors, strict numbers and `0.4 -> 0`, 50-row and 65,536-char caps, ±500ms start-plan boundary, rescue-only track mapping, exact concert toast/footer copy.
 - `GenreMapTest.kt` (14) — F26: determinism, seed sensitivity, subset/neutral prior, walls/clearance, radii, mulberry32, affine transform, tap/hit-test/clamp, negative art cache, literal constants, fixed 340 viewport, `0.55 + energy * 0.4` opacity, deterministic probe seed/rows, genre tap toast copy.
 - `TasteDnaTest.kt` (11) — F22: closed key set, bounds, base64url vectors, Devanagari round-trip, strict/tolerant corrupt decode, deterministic/tie-rule blend, symmetric floor actions, JSON export.
 - `ScreenSpecsTest.kt` (16) — F9/F12/F21/F22/F23/F28 literals and pure specs: pipeline/phase map, Wire/Taste/Concert/Stats copy, Premium CTA/features, tri-state Rewind, radar formulas/share, legacy `StatsMerge` maturity, session/decade outcome toasts, clock, DNA reason vocabulary, deep-link, 720dp boundary, WindowSizeClass columns.
-- `AiScreensRobolectricTest.kt` (12, Robolectric + Compose UI, JUnit4 vintage) — real composables for Premium, Wire pipeline/kill-switch/concert malformed-immediate-scheduled joins/foot copy, Taste blend/share/bad-code/boost-mute/export success and failure/reset confirmation, Stats rewind/radar/clock/share/top-track/DNA + tri-state + session cap/busy states, GenreExplorer bubbles, AI deep-link back.
+- `AiScreensRobolectricTest.kt` (14, Robolectric + Compose UI, JUnit4 vintage) — real composables for Premium, Wire pipeline/kill-switch/concert malformed-immediate-scheduled joins/foot copy, Taste blend/share/bad-code/boost-mute/export success and failure/reset confirmation, Stats rewind/radar/clock/share/top-track/DNA + tri-state + session cap/busy states, GenreExplorer bubbles, AI deep-link back, plus two F12 adaptive-window locks (`F12TasteDaypartMatrixUsesWindowWidthAdaptiveColumns`, `F12PremiumFeatureRowsUseWindowWidthAdaptiveColumns`) measuring real composable row positions at 1000dp and 360dp.
 
 ### Invariants claimed (only with named passing tests)
 
 - **F9** — `AiScreen` is a thin deep-link to the single `MindbeatWireScreen` surface with back chrome.
-- **F12** — `browseColumnsFor` exact 720 boundary and Material3 width-class adaptive columns (`<600` compact / `<840` medium / else expanded).
+- **F12** — `browseColumnsFor` exact 720 boundary, width-class breakpoints (`<600` compact / `<840` medium / else expanded), and real Compose adaptive layouts for Taste daypart matrix and Premium feature grid measured at 1000dp/360dp.
 - **F18** — concert codec rejects handles/forged payloads, enforces caps, maps only rescue fields, and honors the exact ±500ms start plan.
 - **F21** — Rewind tri-state, share text/callback, audit box, streak/skip/sessions, radar math/key/share/cold copy, legacy maturity merge helper, session/decade outcome mapping + busy/disabled UI, top artists + trophy #1, 24-bar clock, top songs.
 - **F22** — DNA codec/blend with strict/tolerant decode, honest statuses, belief glance, artist bars/boost/mute/MUTED, wrapping bounded pills, 5-card daypart matrix, 7-code reason vocabulary, kill switch, JSON export UI/callback/failure toast, data saver, reset confirmation.
@@ -62,10 +64,11 @@ Completed the Wave 6b PULSE brutalist Compose surfaces in `:feature:ai`, then cl
 
 ## Build / Test Status
 
-- `cd native && ./gradlew testDebugUnitTest assembleDebug --no-daemon --stacktrace` — **BUILD SUCCESSFUL** (328 tasks, 2m 10s); debug APK generated (`native/app/build/outputs/apk/debug/app-debug.apk`, 2026-12-20 18:18 UTC).
-- Full JUnit suite: **533 passed / 533 total, 0 failed, 0 skipped** across 96 XML reports.
-- `:feature:ai:testDebugUnitTest`: **62 passed / 62 total, 0 failed, 0 skipped** across 5 XML reports.
+- `cd native && ./gradlew testDebugUnitTest assembleDebug --no-daemon --stacktrace` — **BUILD SUCCESSFUL** in 1m 26s (328 tasks: 167 executed, 161 up-to-date) on the exact final tree; debug APK generated (`native/app/build/outputs/apk/debug/app-debug.apk`, 2026-12-20 18:29 UTC).
+- Full JUnit suite: **535 passed / 535 total, 0 failed, 0 skipped** across 96 XML reports.
+- `:feature:ai:testDebugUnitTest`: **64 passed / 64 total, 0 failed, 0 skipped** across 5 XML reports.
 - `python3 .github/scripts/verify_invariants.py` — **PASS**: 161/220 verified, F slice 24/32 (this lane tests F9, F12, F18, F21, F22, F23, F26, F28), anti-cheat gate PASS (0 stubs, 0 forbidden RNG).
+- Intermediate note: a first full-gate attempt failed compiling the new tests (`MutableState<Dp>` delegate missing `getValue`/`setValue` imports); fixed the imports and re-ran both `:feature:ai:testDebugUnitTest` (64/64) and the full gate (535/535) successfully.
 - Open issue **#14** (P1, GenreMap opacity/probe-row mismatch) verified fixed in `1de34e3c66dc7a3b39aaf597fe197c509fdfc7ad` and closed with TS-vector evidence.
 
 ## Blockers

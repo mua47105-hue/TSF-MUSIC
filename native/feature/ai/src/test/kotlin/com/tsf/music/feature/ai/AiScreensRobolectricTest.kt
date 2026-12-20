@@ -1,6 +1,11 @@
 package com.tsf.music.feature.ai
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -11,6 +16,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.unit.dp
 import com.tsf.music.core.model.ListeningStats
 import com.tsf.music.core.model.PlayCountEntry
 import com.tsf.music.core.model.TopArtist
@@ -278,6 +284,77 @@ class AiScreensRobolectricTest {
         compose.onNodeWithTag("reset-confirm-panel").assertDoesNotExist()
         assertEquals(1, resets)
         assertEquals(TasteSpec.RESET_DONE_MSG, toasts.last())
+    }
+
+    /**
+     * F12: the daypart matrix measures its real window width and re-chunks the
+     * five cells (3 columns at 1000dp, 1 column at 360dp) without a remount.
+     */
+    @Test
+    fun F12TasteDaypartMatrixUsesWindowWidthAdaptiveColumns() {
+        val profile = TasteProfileUi(
+            sessionCount = 5,
+            artistCount = 1,
+            epsilon = 0.25,
+            artists = listOf(ArtistWeightUi("arijit singh", 2.0)),
+            genres = emptyList(),
+            languages = emptyList(),
+            daypart = TasteSpec.BLOCK_LABELS.associate { (block, _) ->
+                TasteSpec.daypartKey(block) to DaypartCellUi(listOf("arijit singh"), 0.5, 2)
+            },
+        )
+        var width by mutableStateOf(1000.dp)
+        compose.setContent {
+            Box(modifier = Modifier.requiredSize(width = width, height = 1800.dp)) {
+                TasteScreen(state = TasteUiState(profile = profile), onBack = {})
+            }
+        }
+
+        fun cellY(block: String): Float =
+            compose.onNodeWithTag("daypart-$block").fetchSemanticsNode().positionInRoot.y
+
+        val wideMorning = cellY("morning")
+        assertEquals(wideMorning.toDouble(), cellY("afternoon").toDouble(), 0.5)
+        assertEquals(wideMorning.toDouble(), cellY("evening").toDouble(), 0.5)
+        assertEquals(cellY("night").toDouble(), cellY("lateNight").toDouble(), 0.5)
+        assertTrue("night must wrap below the first expanded row", cellY("night") > wideMorning)
+
+        compose.runOnIdle { width = 360.dp }
+        compose.waitForIdle()
+
+        val compactYs = TasteSpec.BLOCK_LABELS.map { (block, _) -> cellY(block) }
+        assertEquals("compact width must stack one cell per row", compactYs.sorted(), compactYs)
+        assertEquals(5, compactYs.distinct().size)
+    }
+
+    /**
+     * F12: the Premium feature list follows the same measured window width
+     * (2 columns at 1000dp, 1 column at 360dp).
+     */
+    @Test
+    fun F12PremiumFeatureRowsUseWindowWidthAdaptiveColumns() {
+        val first = "Ad-free music, forever"
+        val second = "Unlimited skips and replays"
+        val third = "Offline downloads for any song"
+        var width by mutableStateOf(1000.dp)
+        compose.setContent {
+            Box(modifier = Modifier.requiredSize(width = width, height = 1600.dp)) {
+                PremiumScreen(onBack = {})
+            }
+        }
+
+        fun featureY(text: String): Float =
+            compose.onNodeWithText(text).fetchSemanticsNode().positionInRoot.y
+
+        assertEquals(featureY(first).toDouble(), featureY(second).toDouble(), 0.5)
+        assertTrue("third feature must wrap below the expanded row", featureY(third) > featureY(first))
+
+        compose.runOnIdle { width = 360.dp }
+        compose.waitForIdle()
+
+        val compactYs = listOf(first, second, third).map(::featureY)
+        assertEquals("compact width must stack one feature per row", compactYs.sorted(), compactYs)
+        assertEquals(3, compactYs.distinct().size)
     }
 
     private fun statsFixture(): ListeningStats = ListeningStats(

@@ -393,42 +393,34 @@ object StatsMerge {
      * ledger streams > 0.
      */
     fun merge(ledger: LedgerStatsUi?, legacy: ListeningStats?): MergedStatsUi {
-        val ledgerUsable = ledger != null && ledger.streams > 0
-        val minutes = if (ledgerUsable) {
-            ledger!!.minutes.toDouble()
-        } else {
-            legacy?.minutesEstimate ?: ledger?.minutes?.toDouble() ?: 0.0
-        }
-        val streams = if (ledgerUsable) {
-            ledger!!.streams
-        } else {
-            legacy?.totalPlays ?: ledger?.streams ?: 0
-        }
-        val songs = if (ledgerUsable) {
-            ledger!!.topTracks.size
-        } else {
-            legacy?.distinctTracks ?: ledger?.topTracks?.size ?: 0
-        }
-        val topArtists = if (!ledger?.topArtists.isNullOrEmpty()) {
-            ledger!!.topArtists
-        } else {
-            legacy?.topArtists ?: emptyList()
-        }
-        val topTracks = if (!ledger?.topTracks.isNullOrEmpty()) {
-            ledger!!.topTracks
-        } else {
-            legacy?.topTracks ?: emptyList()
-        }
+        // The ledger is authoritative only once it has real streams; a resolved
+        // but young ledger must never empty stats the legacy path still has.
+        val usableLedger = ledger?.takeIf { it.streams > 0 }
+        val minutes = usableLedger?.minutes?.toDouble()
+            ?: legacy?.minutesEstimate
+            ?: ledger?.minutes?.toDouble()
+            ?: 0.0
+        val streams = usableLedger?.streams ?: legacy?.totalPlays ?: ledger?.streams ?: 0
+        val songs = usableLedger?.topTracks?.size
+            ?: legacy?.distinctTracks
+            ?: ledger?.topTracks?.size
+            ?: 0
+        val topArtists = ledger?.topArtists?.takeIf { it.isNotEmpty() }
+            ?: legacy?.topArtists
+            ?: emptyList()
+        val topTracks = ledger?.topTracks?.takeIf { it.isNotEmpty() }
+            ?: legacy?.topTracks
+            ?: emptyList()
         return MergedStatsUi(
             minutes = minutes,
             streams = streams,
             songs = songs,
             topArtists = topArtists,
             topTracks = topTracks,
-            byHour = if (ledgerUsable) ledger!!.byHour else null,
-            streakDays = if (ledgerUsable) ledger!!.streakDays else null,
-            skipRate = if (ledgerUsable) ledger!!.skipRate else null,
-            sessions = if (ledgerUsable) ledger!!.sessions else null,
+            byHour = usableLedger?.byHour,
+            streakDays = usableLedger?.streakDays,
+            skipRate = usableLedger?.skipRate,
+            sessions = usableLedger?.sessions,
         )
     }
 }

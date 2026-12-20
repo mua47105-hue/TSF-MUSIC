@@ -150,7 +150,7 @@ class ConcertTest {
             ConcertInput(id = "x", title = "t", artist = "a", duration = 0.4),
         )
         assertNotNull(subHalf)
-        assertEquals(0, subHalf!!.duration!!.toInt())
+        assertEquals(0, subHalf!!.duration!!)
         val rawJson = encodeConcertJson(
             ConcertPayload(1, start, now, listOf(subHalf)),
         )
@@ -366,7 +366,7 @@ class ConcertTest {
             now,
         )
         val decoded = decodeConcert(fromTrack)!!
-        assertEquals(200, decoded.tracks[0].duration!!.toInt())
+        assertEquals(200, decoded.tracks[0].duration!!)
         assertEquals("saavn", decoded.tracks[0].source)
         assertEquals("sid", decoded.tracks[0].saavnId)
         assertFalse(encodeConcertJson(decoded).contains("secret"))
