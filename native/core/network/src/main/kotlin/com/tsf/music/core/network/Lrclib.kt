@@ -1,9 +1,11 @@
 package com.tsf.music.core.network
 
 import com.tsf.music.core.model.BoundedLruMap
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -34,11 +36,13 @@ data class LyricsEntry(
     val synced: String?,
 )
 
+private val stateLock = Any()
 private val cache = LinkedHashMap<String, LyricsEntry>()
 private val inFlight = HashMap<String, Deferred<LyricsEntry>>()
-private val netScope = CoroutineScope(Dispatchers.Default)
+private val netScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
-private fun lruGet(key: String, now: Long): LyricsEntry? {
+/** Caller must hold [stateLock]. */
+private fun lruGetLocked(key: String, now: Long): LyricsEntry? {
     val hit = cache[key] ?: return null
     val hasAny = hit.lyrics != null || hit.synced != null
     val ttl = if (hasAny) HIT_TTL_MS else NULL_TTL_MS
@@ -51,7 +55,8 @@ private fun lruGet(key: String, now: Long): LyricsEntry? {
     return hit
 }
 
-private fun lruSet(key: String, entry: LyricsEntry) {
+/** Caller must hold [stateLock]. */
+private fun lruSetLocked(key: String, entry: LyricsEntry) {
     cache.remove(key)
     cache[key] = entry
     if (cache.size > LRU_MAX) {
@@ -65,7 +70,7 @@ private fun enc(s: String): String = URLEncoder.encode(s, "UTF-8")
 private fun parseRows(root: String): List<JsonObject>? {
     val parsed = try {
         kotlinx.serialization.json.Json.parseToJsonElement(root)
-    } catch (_: Throwable) {
+    } catch (_: Exception) {
         return null
     }
     val arr = parsed as? JsonArray ?: return null
@@ -91,7 +96,9 @@ private suspend fun fetchBoth(title: String, artist: String, external: AbortSign
                     ),
                     FetchWithTimeoutOptions(timeoutMs = LRCLIB_TIMEOUT_MS),
                 )
-            } catch (_: Throwable) {
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
                 return LyricsEntry(now(), null, null)
             }
             if (!res.ok) continue
@@ -112,7 +119,9 @@ private suspend fun fetchBoth(title: String, artist: String, external: AbortSign
             }
         }
         return LyricsEntry(now(), null, null)
-    } catch (_: Throwable) {
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (_: Exception) {
         return LyricsEntry(now(), null, null)
     }
 }
@@ -125,21 +134,35 @@ private suspend fun resolveBoth(
     if (signal?.aborted == true) return LyricsEntry(NetworkRuntime.nowMs(), null, null)
     val key = "${title.lowercase().trim()}|${artist.lowercase().trim()}"
     val now = NetworkRuntime.nowMs()
-    val cached = lruGet(key, now)
-    if (cached != null) return cached
-    inFlight[key]?.let { return it.await() }
-    val deferred = netScope.async {
-        val entry = fetchBoth(title, artist, signal)
-        if (signal?.aborted != true) lruSet(key, entry)
-        entry
+    val shared = synchronized(stateLock) {
+        val cached = lruGetLocked(key, now)
+        if (cached != null) return cached
+        val existing = inFlight[key]
+        if (existing != null) {
+            existing
+        } else {
+            val created = netScope.async {
+                val entry = fetchBoth(title, artist, signal)
+                if (signal?.aborted != true) {
+                    synchronized(stateLock) { lruSetLocked(key, entry) }
+                }
+                entry
+            }
+            inFlight[key] = created
+            created.invokeOnCompletion {
+                synchronized(stateLock) {
+                    if (inFlight[key] === created) inFlight.remove(key)
+                }
+            }
+            created
+        }
     }
-    inFlight[key] = deferred
-    try {
-        return deferred.await()
-    } catch (_: Throwable) {
-        return LyricsEntry(NetworkRuntime.nowMs(), null, null)
-    } finally {
-        if (inFlight[key] === deferred) inFlight.remove(key)
+    return try {
+        shared.await()
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (_: Exception) {
+        LyricsEntry(NetworkRuntime.nowMs(), null, null)
     }
 }
 
@@ -166,8 +189,10 @@ private data class OriginCacheEntry(val at: Long, val origin: LyricOrigin?)
 private val originCache = BoundedLruMap<String, OriginCacheEntry>(ORIGIN_CACHE_CAP)
 
 fun clearLrclibCachesForTests() {
-    cache.clear()
-    inFlight.clear()
+    synchronized(stateLock) {
+        cache.clear()
+        inFlight.clear()
+    }
     originCache.clear()
 }
 
@@ -213,7 +238,9 @@ suspend fun searchLyricByFragment(
         }
         originCache.set(key, OriginCacheEntry(NetworkRuntime.nowMs(), null))
         return null
-    } catch (_: Throwable) {
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (_: Exception) {
         return null
     }
 }

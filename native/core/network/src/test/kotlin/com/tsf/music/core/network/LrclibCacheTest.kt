@@ -1,11 +1,13 @@
 package com.tsf.music.core.network
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
@@ -296,5 +298,31 @@ class LrclibCacheTest {
         assertEquals("shared plain", a.await())
         assertEquals("[00:01.00] shared synced", b.await())
         assertEquals(1, calls, "one catalog call served both shapes")
+    }
+
+    @Test
+    @DisplayName("P1 #16: caller cancellation propagates as CancellationException; shared fetch still completes and caches")
+    fun callerCancellationPropagates() = runBlocking {
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var calls = 0
+        NetworkRuntime.fetchImpl = FetchFn { _, _, _ ->
+            calls += 1
+            entered.complete(Unit)
+            release.await()
+            FetchResponse(200, "[${lrclibRow(plain = "shared late")}]")
+        }
+        val scope = CoroutineScope(Dispatchers.Default)
+        val caller = scope.async { fetchPlainLyrics("Cancel Song", "Artist") }
+        withTimeout(2_000) { entered.await() }
+        caller.cancel()
+        val outcome = runCatching { caller.await() }
+        assertTrue(
+            outcome.exceptionOrNull() is CancellationException,
+            "caller cancellation must propagate instead of becoming a null result",
+        )
+        release.complete(Unit)
+        assertEquals("shared late", fetchPlainLyrics("Cancel Song", "Artist"))
+        assertEquals(1, calls, "the shared fetch stayed single-flight and cached after the waiter cancelled")
     }
 }
