@@ -1,5 +1,6 @@
 package com.tsf.music.feature.core
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
@@ -9,6 +10,7 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
@@ -55,7 +57,7 @@ class F13_LockTest {
     }
 
     @Test
-    fun F13_luminanceFencesSkipBlackAndWhiteWithFrequencyFallback() {
+    fun F13_luminanceFencesSkipBlackAndWhiteWithFirstLastBucketFallback() {
         val mostlyBlack = ArrayList<IntArray>()
         repeat(20) { mostlyBlack.add(intArrayOf(0, 0, 0)) }
         repeat(5) { mostlyBlack.add(intArrayOf(240, 64, 0)) }
@@ -64,14 +66,20 @@ class F13_LockTest {
         assertEquals("#f04000", fenced.dominant)
         assertEquals("#f04000", fenced.vibrant)
 
+        // TS parity: with every pixel fenced out, dominant is the FIRST non-empty
+        // bucket (black) and vibrant is the LAST non-empty bucket (white) — never
+        // the single highest-frequency bucket.
         val noSurvivors = ArrayList<IntArray>()
         repeat(5) { noSurvivors.add(intArrayOf(0, 0, 0)) }
         repeat(10) { noSurvivors.add(intArrayOf(255, 255, 255)) }
         val fallback = PaletteEngine.quantize(pixelBytes(*noSurvivors.toTypedArray()), noSurvivors.size)!!
-        assertEquals(0xFFF, fallback.dominantBucket)
+        assertEquals(0x000, fallback.dominantBucket)
         assertEquals(0xFFF, fallback.vibrantBucket)
-        assertEquals("#ffffff", fallback.dominant)
+        assertEquals("#000000", fallback.dominant)
         assertEquals("#ffffff", fallback.vibrant)
+
+        // Every bucket empty (all alpha < 128) must still yield null.
+        assertNull(PaletteEngine.quantize(pixelBytes(intArrayOf(0, 0, 0, 0)), 1))
     }
 
     @Test
@@ -299,5 +307,34 @@ class F15_LockTest {
         val playerSource = mainSourceText("PlayerScreen.kt")
         assertTrue(playerSource.contains("PlayerSpec.WASH_ART_OPACITY"))
         assertTrue(playerSource.contains("PlayerSpec.playerWashStops"))
+    }
+
+    @Test
+    fun F15_extractPropagatesCancellationAndDoesNotCacheFallback() {
+        var loads = 0
+        val goodPixel = byteArrayOf(0xF0.toByte(), 0x40, 0, 0xFF.toByte())
+        val source = object : ArtworkPixelSource {
+            override suspend fun load(url: String): PixelImage? {
+                loads += 1
+                if (loads == 1) throw CancellationException("cancelled mid-load")
+                return PixelImage(1, 1, goodPixel)
+            }
+        }
+        val extractor = PaletteExtractor(source)
+        val url = "https://cdn.test/cancel.jpg"
+
+        assertThrows(CancellationException::class.java) {
+            runBlocking { extractor.extract(url, "seed-cancel") }
+        }
+        assertEquals(0, extractor.cache.size(), "a cancelled load must not poison the cache")
+        assertEquals(1, loads)
+
+        // A subsequent uncancelled caller performs a real load and caches the
+        // real quantized palette — the in-flight entry was released on cancel.
+        val result = runBlocking { extractor.extract(url, "seed-ok") }
+        assertEquals(2, loads)
+        val q = PaletteEngine.quantize(goodPixel, 1)!!
+        assertEquals(PaletteEngine.paletteFrom(q.dominant, q.vibrant, url), result)
+        assertEquals(1, extractor.cache.size())
     }
 }

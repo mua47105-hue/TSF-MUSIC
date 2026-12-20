@@ -18,8 +18,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
@@ -56,6 +58,7 @@ import com.tsf.music.core.designsystem.MonoText
 import com.tsf.music.core.designsystem.PulseColors
 import com.tsf.music.core.designsystem.PulseFonts
 import com.tsf.music.core.designsystem.PulseTypeStyles
+import com.tsf.music.core.designsystem.Windowing
 import com.tsf.music.core.designsystem.hardShadow
 import com.tsf.music.core.model.Track
 import kotlinx.coroutines.delay
@@ -174,7 +177,11 @@ fun PlayerScreen(
         toast = message
     }
 
-    Box(modifier = modifier.fillMaxSize().background(PulseColors.paper)) {
+    BoxWithConstraints(modifier = modifier.fillMaxSize().background(PulseColors.paper)) {
+        val windowSizeClass = pulseWindowSizeClass(maxWidth, maxHeight)
+        val wideLayout = windowSizeClass.isWideLayout()
+        val artEdgePx = Windowing.playerArtSize(maxWidth.value, maxHeight.value)
+        val artEdge = artEdgePx.dp
         // 1) the artwork as a 14% grayscale-style wash
         Box(
             modifier = Modifier
@@ -237,7 +244,7 @@ fun PlayerScreen(
                 ) {
                     ArtworkTile(
                         seed = shown?.id ?: "focus",
-                        size = PlayerSpec.focusArtSize(240).dp,
+                        size = PlayerSpec.focusArtSize(artEdgePx).dp,
                         palette = activePalette,
                         label = shown?.title,
                         shadow = PlayerSpec.ART_CARD_SHADOW_DP.dp,
@@ -295,9 +302,17 @@ fun PlayerScreen(
                 }
             }
         } else {
+            val columnModifier = if (wideLayout) {
+                Modifier
+                    .fillMaxHeight()
+                    .widthIn(max = PulseAdaptiveSpec.WIDE_PLAYER_MAX_WIDTH_DP.dp)
+                    .align(Alignment.TopCenter)
+            } else {
+                Modifier.fillMaxSize()
+            }
             Column(
-                modifier = Modifier
-                    .fillMaxSize()
+                modifier = columnModifier
+                    .testTag("player-content")
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 24.dp),
             ) {
@@ -383,7 +398,7 @@ fun PlayerScreen(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(240.dp)
+                            .requiredSize(artEdge)
                             .testTag(PulseTestTags.PLAYER_ARTWORK)
                             .clickable {
                                 val now = System.currentTimeMillis()
@@ -400,7 +415,7 @@ fun PlayerScreen(
                     ) {
                         ArtworkTile(
                             seed = shown?.id ?: "now-playing",
-                            size = 240.dp,
+                            size = artEdge,
                             palette = activePalette,
                             label = shown?.title ?: "♪",
                             shadow = PlayerSpec.ART_CARD_SHADOW_DP.dp,
@@ -1166,7 +1181,8 @@ private fun SheetHeader(
             modifier = Modifier
                 .size(34.dp)
                 .border(2.dp, PulseColors.ink)
-                .background(PulseColors.paper),
+                .background(PulseColors.paper)
+                .testTag("sheet-close"),
         ) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text("×", color = PulseColors.ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
