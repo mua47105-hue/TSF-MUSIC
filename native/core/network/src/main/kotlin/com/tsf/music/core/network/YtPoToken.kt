@@ -82,11 +82,14 @@ class YtPoTokenBridge(
     )
 
     private suspend fun ensurePair(): CachedPair? {
+        if (!host.isPageLive()) return null
         val now = NetworkRuntime.nowMs()
         cached?.let { if (now < it.expiresAt) return it }
         return mintLock.withLock {
             val fresh = cached
-            if (fresh != null && NetworkRuntime.nowMs() < fresh.expiresAt) return@withLock fresh
+            if (fresh != null && host.isPageLive() && NetworkRuntime.nowMs() < fresh.expiresAt) {
+                return@withLock fresh
+            }
             if (!host.isPageLive()) return@withLock null
             val gen = generation
             try {
@@ -135,6 +138,9 @@ class YtPoTokenBridge(
 
     /** The provider lambda installed into `youtube.ts` (`setPoTokenProvider`). */
     suspend fun mintPair(): YtPoTokenPair? {
+        // TS parity (`ytPoToken.tsx`): a dead page always yields null, even
+        // with a warm 11h pair cache, so requests go tokenless.
+        if (!host.isPageLive()) return null
         val pair = ensurePair() ?: return null
         return toPair(pair)
     }

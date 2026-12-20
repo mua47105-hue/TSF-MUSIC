@@ -208,10 +208,14 @@ class YtPoTokenBridgeTest {
         host.handler = { payload, _ ->
             if (payload.str("type") == "yt-mint-session") sessionResponse() else playerResponse("fedcba9876543210")
         }
-        val pair = YtPoTokenBridge(host).mintPair()
+        val bridge = YtPoTokenBridge(host)
+        val pair = bridge.mintPair()
         assertNotNull(pair)
         val before = host.requests.size
         host.live = false
+        // #29: a warm 11h pair cache must not bypass page liveness — the
+        // provider returns null (tokenless) without a request or poison.
+        assertNull(bridge.mintPair())
         assertNull(pair!!.mintPlayerPot("video123456"))
         assertEquals(before, host.requests.size)
         assertEquals(0, host.poisonCount)

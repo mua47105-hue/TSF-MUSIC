@@ -1,13 +1,18 @@
 package com.tsf.music.core.search
 
+import com.tsf.music.core.mindbeat.ARTIST_PRIORS
+import com.tsf.music.core.mindbeat.GENRE_PRIORS
+import com.tsf.music.core.mindbeat.MOOD_PRIORS
 import com.tsf.music.core.model.SearchReasonCode
 import com.tsf.music.core.model.Track
 import com.tsf.music.core.model.TrackSource
+import com.tsf.music.core.network.ARTIST_SEEDS
 import com.tsf.music.core.network.LyricOrigin
 import com.tsf.music.core.network.NetworkRuntime
 import com.tsf.music.core.network.searchLyricByFragment
 import com.tsf.music.core.network.searchSaavn
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -35,33 +40,98 @@ private fun correlationId(): String =
 
 /** Assemble the SymSpell lexicon + classifier vocab (lazy, once). */
 private val lexiconInitLock = Any()
-@Volatile private var lexiconInitStarted = false
+@Volatile private var lexiconInitDone = false
+private var lexiconInitInFlight: CompletableDeferred<Unit>? = null
 
+/** TS `music.ts` defaults: mood keys/words + genre keys become vibe vocab. */
+private fun defaultVibeWords(): List<String> {
+    val words = LinkedHashSet<String>()
+    for (mood in MOOD_PRIORS) {
+        words.add(mood.key)
+        words.addAll(mood.words)
+    }
+    words.addAll(GENRE_PRIORS.keys)
+    return words.toList()
+}
+
+/** TS `music.ts` defaults: prior artists + provider seeds + caller extras. */
+private fun defaultArtists(extraArtists: List<String>): List<String> =
+    ARTIST_PRIORS.keys.toList() + ARTIST_SEEDS.map { it.name } + extraArtists
+
+/**
+ * Cold-start initialization, shared by concurrent callers exactly like the
+ * TS memoized promise: the first caller owns the work, later callers await
+ * the same result. A failed/cancelled init clears the in-flight slot so a
+ * later call can retry instead of being permanently marked initialized.
+ */
 suspend fun initSearchEngine(
     deps: LearnDeps? = null,
     extraArtists: List<String> = emptyList(),
 ) {
+    val waiter: CompletableDeferred<Unit>
+    val owner: Boolean
     synchronized(lexiconInitLock) {
-        if (lexiconInitStarted) return
-        lexiconInitStarted = true
-    }
-    if (extraArtists.isNotEmpty()) {
-        registerArtistLexicon(knownArtistLexicon().toList() + extraArtists)
-    }
-    var restored = false
-    if (deps != null) {
-        val snap = try {
-            deps.kvGet<String>(SNAPSHOT_KEY)
-        } catch (t: Throwable) {
-            if (t is CancellationException) throw t
-            NetworkRuntime.bestEffortFailure("search.engine.initSnapshot", t)
-            null
+        if (lexiconInitDone) return
+        val inFlight = lexiconInitInFlight
+        if (inFlight != null) {
+            owner = false
+            waiter = inFlight
+        } else {
+            owner = true
+            waiter = CompletableDeferred()
+            lexiconInitInFlight = waiter
         }
-        if (!snap.isNullOrEmpty()) restored = restoreLexicon(snap)
     }
-    if (!restored && !lexiconReady()) {
-        buildLexicon(listOf(knownArtistLexicon().toList(), knownVibeVocab().toList()))
+    if (!owner) {
+        waiter.await()
+        return
     }
+    try {
+        if (knownArtistLexicon().isEmpty()) {
+            registerArtistLexicon(defaultArtists(extraArtists))
+        } else if (extraArtists.isNotEmpty()) {
+            registerArtistLexicon(knownArtistLexicon().toList() + extraArtists)
+        }
+        if (knownVibeVocab().isEmpty()) {
+            registerVibeVocab(defaultVibeWords())
+        }
+        var restored = false
+        if (deps != null) {
+            val snap = try {
+                deps.kvGet<String>(SNAPSHOT_KEY)
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                NetworkRuntime.bestEffortFailure("search.engine.initSnapshot", t)
+                null
+            }
+            if (!snap.isNullOrEmpty()) restored = restoreLexicon(snap)
+        }
+        if (!restored && !lexiconReady()) {
+            buildLexicon(listOf(knownArtistLexicon().toList(), knownVibeVocab().toList()))
+        }
+        synchronized(lexiconInitLock) {
+            lexiconInitDone = true
+            lexiconInitInFlight = null
+        }
+        waiter.complete(Unit)
+    } catch (t: Throwable) {
+        synchronized(lexiconInitLock) {
+            lexiconInitInFlight = null
+        }
+        waiter.completeExceptionally(t)
+        throw t
+    }
+}
+
+/** Test-only cold-process reset; never called from production paths. */
+internal fun resetSearchEngineForTests() {
+    synchronized(lexiconInitLock) {
+        lexiconInitDone = false
+        lexiconInitInFlight = null
+    }
+    registerArtistLexicon(emptyList())
+    registerVibeVocab(emptyList())
+    resetLexiconForTests()
 }
 
 /** Persist the lexicon snapshot (fire-and-forget after searches). */

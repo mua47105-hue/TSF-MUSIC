@@ -15,6 +15,8 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -154,15 +156,22 @@ suspend fun retrieve(
     val jobProbes = allProbes.take(4)
 
     val job = searchScope.async {
-        jobProbes.map { q ->
-            try {
-                searchSaavn(q, limit, signal)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (t: Throwable) {
-                NetworkRuntime.bestEffortFailure("search.retrieve.probe", t)
-                emptyList<Track>()
-            }
+        // TS parity (`retrieve.ts` Promise.all): every probe starts together,
+        // so wall time is the slowest probe, never the sum. `map` preserves
+        // the p1..pN index order while `awaitAll` keeps one failure local.
+        coroutineScope {
+            jobProbes.map { q ->
+                async {
+                    try {
+                        searchSaavn(q, limit, signal)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (t: Throwable) {
+                        NetworkRuntime.bestEffortFailure("search.retrieve.probe", t)
+                        emptyList<Track>()
+                    }
+                }
+            }.awaitAll()
         }
     }
     inFlight[plan.cacheKey] = job

@@ -43,9 +43,11 @@ END_MARKER = "<!-- TELEMETRY:END -->"
 # E5/E8/E9/E12 now have full Kotlin implementations + lock tests on the real
 # Android SQLite backend, and A47 has real boot wiring. C3 was restored with
 # real blame splits. G8 was restored 2026-12-20 with real defensive-parse lock
-# tests in network/audio/database/mindbeat (#11). Only A33 (WebView/minter)
-# remains genuinely absent.
-REVERTED_IDS = {"A33"}
+# tests in network/audio/database/mindbeat (#11). A33 was restored 2026-12-20
+# after the hidden WebView host + BotGuard minter landed (e4b5744) with real
+# bridge/host tests; the #29 dead-page cache bypass is fixed by its regression
+# lock. No audit-reverted IDs remain.
+REVERTED_IDS: set[str] = set()
 
 
 def load_canonical_invariants(doc_path: Path) -> set[str]:

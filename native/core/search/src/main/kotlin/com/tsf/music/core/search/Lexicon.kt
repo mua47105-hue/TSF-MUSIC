@@ -135,6 +135,15 @@ fun lexiconReady(): Boolean = builtState
 
 fun lexiconSize(): Int = synchronized(lock) { freq.size }
 
+/** Test-only cold-process reset; never called from production paths. */
+internal fun resetLexiconForTests() {
+    synchronized(lock) {
+        index.clear()
+        freq.clear()
+        builtState = false
+    }
+}
+
 /** Feed observed titles/artists into the lexicon (LRU feeder pattern). */
 fun feedLexicon(terms: List<String?>) {
     synchronized(lock) {

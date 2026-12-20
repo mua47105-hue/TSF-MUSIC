@@ -12,6 +12,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -107,7 +108,10 @@ class SearchRetrieveTest {
             listOf("arjit sing tum hi ho", fixed),
             res.probes,
         )
-        assertEquals("arjit sing tum hi ho", qs[0])
+        // Probes run concurrently (#26), so network arrival order is not
+        // deterministic; both raw + corrected queries must be issued once.
+        assertEquals(setOf("arjit sing tum hi ho", fixed), qs.toSet())
+        assertTrue(qs.contains("arjit sing tum hi ho"))
         assertTrue(qs.contains(fixed))
         assertFalse(res.cacheHit)
         // plan itself untouched
@@ -241,6 +245,39 @@ class SearchRetrieveTest {
         assertNotNull(res.topQueryTrack)
         assertEquals("saavn-tq1", res.topQueryTrack?.id)
         assertTrue(res.pools.any { it.pool == "topquery" && it.tracks.map { t -> t.id } == listOf("saavn-tq1") })
+    }
+
+    @Test
+    @DisplayName("B9 #26: probe fan-out launches probes concurrently (wall-time = max probe)")
+    fun b9ProbeFanOutIsParallel() = runBlocking {
+        val inFlight = AtomicInteger(0)
+        val maxConcurrent = AtomicInteger(0)
+        val bothStarted = CompletableDeferred<Unit>()
+        NetworkRuntime.fetchImpl = FetchFn { url, _, _ ->
+            when {
+                url.contains("search.getResults") -> {
+                    val now = inFlight.incrementAndGet()
+                    maxConcurrent.updateAndGet { prev -> maxOf(prev, now) }
+                    if (now >= 2) bothStarted.complete(Unit)
+                    withTimeoutOrNull(1500) { bothStarted.await() }
+                    inFlight.decrementAndGet()
+                    FetchResponse(
+                        200,
+                        saavnResultsBody(
+                            saavnSongJson("p$now", "Song $now", "Artist", playCount = 10),
+                        ),
+                    )
+                }
+                url.contains("autocomplete.get") -> FetchResponse(200, """{"data":{}}""")
+                url.contains("itunes.apple.com") -> FetchResponse(200, """{"results":[]}""")
+                else -> FetchResponse(200, "{}")
+            }
+        }
+        val plan = planSearch("pritam")
+        assertEquals(listOf("pritam songs", "pritam"), probesFor(plan))
+        val res = withTimeout(4000) { retrieve(plan) }
+        assertEquals(2, maxConcurrent.get(), "both Saavn probes must be in flight together")
+        assertEquals(setOf("saavn-p1", "saavn-p2"), res.pools.flatMap { it.tracks }.map { it.id }.toSet())
     }
 
     @Test

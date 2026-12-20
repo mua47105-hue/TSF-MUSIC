@@ -34,6 +34,7 @@ kotlin {
 dependencies {
     api(project(":core:model"))
     implementation(project(":core:network"))
+    implementation(project(":core:mindbeat"))
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.core)
     testImplementation(libs.junit.jupiter)
