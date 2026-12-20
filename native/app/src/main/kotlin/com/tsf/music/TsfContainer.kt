@@ -15,6 +15,7 @@ import com.tsf.music.core.network.NetworkRuntime
 import com.tsf.music.core.network.NetworkState
 import com.tsf.music.core.network.networkStateProvider
 import com.tsf.music.core.network.refreshNetworkKind
+import com.tsf.music.feature.core.PlayerController
 import java.io.File
 
 /** Real Android KV backend — SharedPreferences, not a test double. */
@@ -33,12 +34,14 @@ class AndroidKeyValueStore(context: Context) : KeyValueStore {
  */
 object TsfContainer {
     class Runtime(
+        val appContext: Context,
         val store: TsfStore,
         val content: ContentStore,
         val downloads: DownloadManager,
     )
 
     @Volatile private var instance: Runtime? = null
+    @Volatile private var audioGraph: TsfAudioGraph? = null
 
     @Synchronized
     fun init(context: Context): Runtime {
@@ -66,12 +69,32 @@ object TsfContainer {
         }
         NetworkRuntime.dataSaverActive = store.getDataSaver()
 
-        val runtime = Runtime(store, content, downloads)
+        val runtime = Runtime(app, store, content, downloads)
         instance = runtime
         return runtime
     }
 
     fun get(): Runtime = instance ?: error("TsfContainer.init() must be called first")
+
+    /**
+     * Wave 7 (#17): the real audio graph built once over `:core:audio`
+     * production components. Lazily constructed so the boot path only pays
+     * for the Media3 engine when the UI actually asks for playback.
+     */
+    @Synchronized
+    fun audioGraph(): TsfAudioGraph {
+        audioGraph?.let { return it }
+        val graph = TsfAudioGraph.build(get().appContext, get().store)
+        audioGraph = graph
+        return graph
+    }
+
+    fun playerController(): PlayerController = audioGraph().player
+
+    /** Forward Activity foreground/background transitions to the live graph. */
+    fun onAppState(newState: String) {
+        audioGraph?.onAppState(newState)
+    }
 
     /** A47 — real boot refresh with force=true (player setup seam). */
     suspend fun refreshAtBoot() {

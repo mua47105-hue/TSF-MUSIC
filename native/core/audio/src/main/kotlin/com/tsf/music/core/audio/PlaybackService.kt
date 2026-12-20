@@ -13,6 +13,7 @@ import androidx.media3.session.MediaSessionService
 import com.tsf.music.core.model.Track
 import com.tsf.music.core.model.TrackSource
 import com.tsf.music.core.network.clearYtCaches
+import com.tsf.music.core.network.currentNetworkKind
 import com.tsf.music.core.network.refreshStreamUrl
 import com.tsf.music.core.network.resolveStreamUrl
 import com.tsf.music.core.network.ytRefreshStream
@@ -29,12 +30,36 @@ import java.net.URL
 
 /** SharedPreferences-backed raw KV for the audio service. */
 class PrefsRawKeyValueStore(private val prefs: SharedPreferences) : RawKeyValueStore {
-    override suspend fun getRaw(key: String): String? = prefs.getString(key, null)
+    override suspend fun getRaw(key: String): String? = prefs.tsfStringValue(key)
 
     override suspend fun setRaw(key: String, value: String) {
         prefs.edit().putString(key, value).apply()
     }
 }
+
+/**
+ * Type-safe SharedPreferences reads over the JSON-encoded `tsf.store.v1`
+ * file shared with `:core:database`'s `TsfStore`. `getBoolean` here would
+ * throw ClassCastException because TsfStore writes JSON strings ("true"),
+ * so reads go through `all` and accept both JSON and legacy literals.
+ */
+internal fun SharedPreferences.tsfStringValue(key: String): String? =
+    when (val value = all[key]) {
+        null -> null
+        is String -> value
+        else -> value.toString()
+    }
+
+internal fun parseStoredBoolean(value: Any?, fallback: Boolean): Boolean =
+    when (value) {
+        null -> fallback
+        is Boolean -> value
+        is String -> value.trim().trim('"').toBooleanStrictOrNull() ?: fallback
+        else -> fallback
+    }
+
+internal fun SharedPreferences.tsfBooleanValue(key: String, fallback: Boolean): Boolean =
+    parseStoredBoolean(all[key], fallback)
 
 /**
  * Real network ladder adapter over `:core:network` (D5/D18): Saavn sync
@@ -181,23 +206,23 @@ class PlaybackService : MediaSessionService() {
                 }
                 url?.takeIf { it.isNotBlank() }?.let { PrewarmResult(it, null) }
             },
-            dataSaverActive = { prefs.getBoolean("tsf.dataSaver.v1", false) },
-            networkKind = { NetworkKind.fromWire(prefs.getString("tsf.networkKind.v1", null)) },
+            dataSaverActive = { prefs.tsfBooleanValue("tsf.dataSaver.v1", false) },
+            networkKind = { NetworkKind.fromWire(currentNetworkKind()) },
             rangeFetcher = HttpRangeFetcher,
         )
         val networkState = NetworkKindState(
-            fetch = { NetworkKind.fromWire(prefs.getString("tsf.networkKind.v1", null)) },
+            fetch = { NetworkKind.fromWire(currentNetworkKind()) },
         )
         imagePrewarm = ImagePrewarmManager(
-            dataSaverActive = { prefs.getBoolean("tsf.dataSaver.v1", false) },
+            dataSaverActive = { prefs.tsfBooleanValue("tsf.dataSaver.v1", false) },
             networkState = networkState,
             prefetcher = HttpImagePrefetcher,
         )
         bus = VolumeBus { volume -> engine.applyBusVolume(volume) }
         val smartVolume = SmartVolumeController(
             bus = bus,
-            getPersisted = { prefs.getBoolean("tsf.smartVolume.v1", true) },
-            persist = { on -> prefs.edit().putBoolean("tsf.smartVolume.v1", on).apply() },
+            getPersisted = { prefs.tsfBooleanValue("tsf.smartVolume.v1", true) },
+            persist = { on -> rawKv.setRaw("tsf.smartVolume.v1", on.toString()) },
         )
         val crossfade = CrossfadeEngine(
             bus = bus,

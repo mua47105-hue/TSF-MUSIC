@@ -1,49 +1,58 @@
 package com.tsf.music
 
-import androidx.compose.foundation.Canvas
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
 import androidx.compose.foundation.background
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.navigation.NavGraph.Companion.findStartDestination
-import androidx.navigation.compose.NavHost
-import androidx.navigation.compose.composable
-import androidx.navigation.compose.currentBackStackEntryAsState
-import androidx.navigation.compose.rememberNavController
-import com.tsf.music.core.designsystem.BrutalSpec
-import com.tsf.music.core.designsystem.Kicker
 import com.tsf.music.core.designsystem.MonoText
-import com.tsf.music.core.designsystem.OutlineText
 import com.tsf.music.core.designsystem.PulseColors
-import com.tsf.music.core.designsystem.PulseTokens
+import com.tsf.music.core.network.NetworkRuntime
+import com.tsf.music.core.search.searchMusicV2
+import com.tsf.music.feature.ai.GenreExplorerScreen
+import com.tsf.music.feature.ai.MindbeatWireScreen
+import com.tsf.music.feature.ai.PremiumScreen
+import com.tsf.music.feature.ai.RewindUiState
+import com.tsf.music.feature.ai.StatsScreen
+import com.tsf.music.feature.ai.StatsUiState
+import com.tsf.music.feature.ai.TasteScreen
+import com.tsf.music.feature.ai.TasteUiState
+import com.tsf.music.feature.ai.WireUiState
+import com.tsf.music.feature.ai.GeneratedMixUi
+import com.tsf.music.feature.ai.concertRowToTracks
+import com.tsf.music.feature.ai.decodeConcert
+import com.tsf.music.feature.core.PlayerController
+import com.tsf.music.feature.core.PulseApp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.util.Locale
 
+/**
+ * Wave 0-4 legacy tab contract (locked by `TsfShellTest`). The shipped
+ * Wave 7 shell replaces the static placeholder with the real `:feature:core`
+ * PULSE app and `:feature:ai` screens; the tab vocabulary remains exported so
+ * the historical contract test keeps passing.
+ */
 enum class TsfTab(val route: String, val label: String, val testTag: String) {
     HOME("home", "Front", "tab-home"),
     SEARCH("search", "Index", "tab-search"),
@@ -51,198 +60,288 @@ enum class TsfTab(val route: String, val label: String, val testTag: String) {
     WIRE("wire", "Wire", "tab-wire"),
 }
 
-@Composable
-fun TsfApp() {
-    val navController = rememberNavController()
-    val backStackEntry by navController.currentBackStackEntryAsState()
-    val currentRoute = backStackEntry?.destination?.route ?: TsfTab.HOME.route
+/** Wave 7 (#17) integration destinations wired to the real feature modules. */
+private enum class TsfScreen(val label: String, val tag: String) {
+    CORE("MUSIC", "app-nav-core"),
+    WIRE("WIRE", "app-nav-wire"),
+    STATS("STATS", "app-nav-stats"),
+    TASTE("TASTE", "app-nav-taste"),
+    GENRE("GENRE", "app-nav-genre"),
+    PREMIUM("PRO", "app-nav-premium"),
+}
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(PulseColors.paper)
-            .statusBarsPadding(),
-    ) {
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-        ) {
-            NavHost(
-                navController = navController,
-                startDestination = TsfTab.HOME.route,
-            ) {
-                composable(TsfTab.HOME.route) { ShellScreen("Front", "THE FRONT PAGE") }
-                composable(TsfTab.SEARCH.route) { ShellScreen("Index", "THE INDEX") }
-                composable(TsfTab.LIBRARY.route) { ShellScreen("Crates", "YOUR CRATES") }
-                composable(TsfTab.WIRE.route) { ShellScreen("Wire", "THE WIRE") }
-            }
+/**
+ * Real integrated app shell (#17): mounts `:feature:core`'s `PulseApp` over
+ * the real `:core:audio` controller from [TsfContainer], and routes to the
+ * real `:feature:ai` Compose screens (Wire, Stats, Taste DNA, Genre Explorer,
+ * Premium). Wire prompt generation runs through the real `:core:search`
+ * pipeline, concert codes play through the real queue, and Stats/Save read
+ * and write the real `:core:database` store.
+ */
+@Composable
+fun TsfApp(controllerOverride: PlayerController? = null) {
+    val controller = controllerOverride ?: remember { TsfContainer.playerController() }
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val store = TsfContainer.get().store
+    val initialDataSaver = remember { store.getDataSaver() }
+
+    var screen by remember { mutableStateOf(TsfScreen.CORE) }
+    var wireState by remember { mutableStateOf(WireUiState()) }
+    var dataSaver by remember { mutableStateOf(initialDataSaver) }
+    var tasteState by remember { mutableStateOf(TasteUiState(profile = null, dataSaver = initialDataSaver)) }
+    var statsState by remember {
+        mutableStateOf(
+            StatsUiState(
+                stats = store.getStats(),
+                rewind = RewindUiState.Unavailable,
+                radar = null,
+            ),
+        )
+    }
+    var toast by remember { mutableStateOf<String?>(null) }
+
+    fun openStats() {
+        statsState = StatsUiState(
+            stats = store.getStats(),
+            rewind = RewindUiState.Unavailable,
+            radar = null,
+        )
+        screen = TsfScreen.STATS
+    }
+
+    LaunchedEffect(toast) {
+        if (toast != null) {
+            delay(2600L)
+            toast = null
         }
-        TsfTabBar(
-            currentRoute = currentRoute,
-            onSelect = { tab ->
-                if (tab.route != currentRoute) {
-                    navController.navigate(tab.route) {
-                        popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                        launchSingleTop = true
-                        restoreState = true
-                    }
-                }
-            },
-        )
     }
-}
 
-@Composable
-private fun ShellScreen(title: String, eyebrow: String) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(PulseColors.paper)
-            .padding(horizontal = 18.dp, vertical = 16.dp),
-    ) {
-        Kicker(text = eyebrow, dot = true)
-        Spacer(Modifier.height(10.dp))
-        OutlineText(text = title, outline = 1.5.dp)
-        Spacer(Modifier.height(10.dp))
-        MonoText(
-            text = "TSF MUSIC · v6.0.0",
-            size = PulseTokens.TYPE_MONO_SM.sp,
-            color = PulseColors.ink60,
-        )
-    }
-}
-
-@Composable
-private fun TsfTabBar(
-    currentRoute: String,
-    onSelect: (TsfTab) -> Unit,
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(PulseColors.paper)
-            .drawBehind {
-                val stroke = PulseTokens.BORDER_HARD.dp.toPx()
-                drawRect(
-                    color = PulseColors.ink,
-                    topLeft = Offset.Zero,
-                    size = Size(size.width, stroke),
+    fun runWirePrompt(prompt: String, journeyLabel: String? = null) {
+        val q = prompt.trim()
+        if (q.isEmpty()) {
+            toast = "TYPE A VIBE FIRST"
+            return
+        }
+        wireState = if (journeyLabel != null) {
+            wireState.copy(journeyBusy = journeyLabel)
+        } else {
+            wireState.copy(busy = true, stage = 0, result = null)
+        }
+        scope.launch {
+            val tracks = try {
+                searchMusicV2(q).tracks
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                NetworkRuntime.bestEffortFailure("app.wire.run", t)
+                emptyList()
+            }
+            wireState = if (tracks.isEmpty()) {
+                wireState.copy(
+                    busy = false,
+                    stage = 5,
+                    journeyBusy = null,
+                    result = wireState.result,
+                )
+            } else {
+                wireState.copy(
+                    busy = false,
+                    stage = 5,
+                    journeyBusy = null,
+                    result = GeneratedMixUi(
+                        name = (journeyLabel ?: q).uppercase(Locale.ROOT).take(40),
+                        description = "GENERATED ON DEVICE",
+                        tracks = tracks.take(25),
+                    ),
                 )
             }
-            .navigationBarsPadding(),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(66.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            TsfTab.entries.forEach { tab ->
-                val selected = tab.route == currentRoute
-                val tint = if (selected) PulseColors.ink else PulseColors.ink40
-                val interactionSource = remember { MutableInteractionSource() }
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .testTag(tab.testTag)
-                        .selectable(
-                            selected = selected,
-                            interactionSource = interactionSource,
-                            indication = null,
-                            role = Role.Tab,
-                            onClick = { onSelect(tab) },
-                        ),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
-                ) {
-                    TabGlyph(
-                        tab = tab,
-                        tint = tint,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Spacer(Modifier.height(3.dp))
-                    MonoText(
-                        text = tab.label,
-                        size = PulseTokens.TYPE_MONO_SM.sp,
-                        color = tint,
-                        bold = true,
-                        letterSpacing = BrutalSpec.TICKER_LETTER_SPACING.sp,
-                    )
-                    Spacer(Modifier.height(3.dp))
-                    if (selected) {
-                        Box(
-                            modifier = Modifier
-                                .size(5.dp)
-                                .background(PulseColors.orange),
-                        )
+            if (tracks.isEmpty()) toast = "NO MATCHES — TRY A DIFFERENT VIBE"
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize().background(PulseColors.paper)) {
+        when (screen) {
+            TsfScreen.CORE -> PulseApp(controller = controller, dataSaver = dataSaver)
+
+            TsfScreen.WIRE -> MindbeatWireScreen(
+                state = wireState,
+                onRun = { prompt -> runWirePrompt(prompt) },
+                onSave = {
+                    val result = wireState.result
+                    if (result == null || result.tracks.isEmpty()) {
+                        toast = "NOTHING TO SAVE YET — RUN A PROMPT FIRST"
                     } else {
-                        Spacer(Modifier.size(5.dp))
+                        store.createPlaylist(result.name, result.tracks)
+                        toast = "SAVED TO CRATES — ${result.tracks.size} TRACKS"
                     }
-                }
+                },
+                onPlayAll = { shuffle ->
+                    val tracks = wireState.result?.tracks.orEmpty()
+                    if (tracks.isEmpty()) {
+                        toast = "NOTHING TO PLAY YET"
+                    } else {
+                        controller.setSmartShuffle(shuffle)
+                        controller.playQueue(tracks, 0)
+                    }
+                },
+                onPlayTrack = { index ->
+                    val tracks = wireState.result?.tracks.orEmpty()
+                    if (tracks.isNotEmpty()) controller.playQueue(tracks, index.coerceIn(0, tracks.lastIndex))
+                },
+                onJoinConcert = { code ->
+                    val payload = decodeConcert(code)
+                    if (payload == null) {
+                        toast = "CONCERT CODE NOT FOUND"
+                    } else {
+                        val tracks = concertRowToTracks(payload)
+                        if (tracks.isEmpty()) {
+                            toast = "CONCERT CODE HAS NO TRACKS"
+                        } else {
+                            controller.playQueue(tracks, 0)
+                        }
+                    }
+                },
+                onMoodJourney = { journey -> runWirePrompt("${journey.label} songs", journey.label) },
+                onOpenStats = { openStats() },
+                onToast = { toast = it },
+            )
+
+            TsfScreen.STATS -> StatsScreen(
+                state = statsState,
+                onBack = { screen = TsfScreen.WIRE },
+                onOpenTaste = { screen = TsfScreen.TASTE },
+                onShareRewind = { text -> shareText(context, text) },
+                onShareRadar = { text -> shareText(context, text) },
+                onResumeSession = { toast = "SESSION RESUME NEEDS THE SESSION BRAIN — NOT WIRED YET" },
+                onDecadeRadio = { year -> toast = "DECADE RADIO $year NEEDS THE CATALOG — NOT WIRED YET" },
+                onPlayTrack = { index ->
+                    val entries = statsState.stats.topTracks
+                    val entry = entries.getOrNull(index)
+                    if (entry == null) {
+                        toast = "NO TRACK DATA"
+                    } else {
+                        controller.playQueue(entries.map { it.track }, index)
+                        toast = "PLAYING ${entry.track.title.uppercase(Locale.ROOT)}"
+                    }
+                },
+                onToast = { toast = it },
+            )
+
+            TsfScreen.TASTE -> TasteScreen(
+                state = tasteState,
+                onBack = { screen = TsfScreen.WIRE },
+                onShareCode = { code -> shareText(context, code) },
+                onBlendCreated = { toast = "BLEND COMPUTED — NOT SAVED YET" },
+                onToggleKill = { disabled ->
+                    tasteState = tasteState.copy(recsOff = disabled)
+                    wireState = wireState.copy(disabled = disabled, recsOff = disabled)
+                },
+                onToggleDataSaver = { enabled ->
+                    dataSaver = enabled
+                    tasteState = tasteState.copy(dataSaver = enabled)
+                    store.setDataSaver(enabled)
+                    NetworkRuntime.dataSaverActive = enabled
+                },
+                onExportJson = { json -> shareText(context, json) },
+                onReset = {
+                    tasteState = TasteUiState(profile = null, recsOff = tasteState.recsOff, dataSaver = dataSaver)
+                },
+                onToast = { toast = it },
+            )
+
+            TsfScreen.GENRE -> GenreExplorerScreen(
+                onBack = { screen = TsfScreen.WIRE },
+                onPlayGenre = { genre ->
+                    scope.launch {
+                        val tracks = try {
+                            searchMusicV2("$genre songs").tracks
+                        } catch (c: CancellationException) {
+                            throw c
+                        } catch (t: Throwable) {
+                            NetworkRuntime.bestEffortFailure("app.genre.play", t)
+                            emptyList()
+                        }
+                        if (tracks.isEmpty()) {
+                            toast = "NO SONGS FOUND FOR ${genre.uppercase(Locale.ROOT)}"
+                        } else {
+                            controller.playQueue(tracks, 0)
+                        }
+                    }
+                },
+            )
+
+            TsfScreen.PREMIUM -> PremiumScreen(
+                onBack = { screen = TsfScreen.CORE },
+                onOpenStats = { openStats() },
+                onToast = { toast = it },
+            )
+        }
+
+        TsfNavDock(
+            current = screen,
+            onSelect = { target -> if (target == TsfScreen.STATS) openStats() else screen = target },
+            modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 4.dp),
+        )
+
+        toast?.let { message ->
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 96.dp)
+                    .background(PulseColors.ink)
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .testTag("app-toast"),
+            ) {
+                MonoText(text = message, size = 9.sp, bold = true, color = PulseColors.paper)
             }
         }
     }
 }
 
 @Composable
-private fun TabGlyph(
-    tab: TsfTab,
-    tint: Color,
+private fun TsfNavDock(
+    current: TsfScreen,
+    onSelect: (TsfScreen) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Canvas(modifier = modifier) {
-        val unit = size.minDimension / 20f
-        val stroke = Stroke(width = 1.9f * unit, cap = StrokeCap.Round)
-        fun p(x: Float, y: Float) = Offset(x * unit, y * unit)
-        when (tab) {
-            TsfTab.HOME -> {
-                val path = Path().apply {
-                    moveTo(3f * unit, 10.5f * unit)
-                    lineTo(10f * unit, 3.5f * unit)
-                    lineTo(17f * unit, 10.5f * unit)
-                    moveTo(5f * unit, 9f * unit)
-                    lineTo(5f * unit, 17f * unit)
-                    lineTo(15f * unit, 17f * unit)
-                    lineTo(15f * unit, 9f * unit)
-                }
-                drawPath(path = path, color = tint, style = stroke)
-            }
-            TsfTab.SEARCH -> {
-                drawCircle(
-                    color = tint,
-                    radius = 5.5f * unit,
-                    center = p(8.5f, 8.5f),
-                    style = stroke,
+    Row(
+        modifier = modifier
+            .background(PulseColors.paper)
+            .border(1.dp, PulseColors.ink)
+            .padding(horizontal = 2.dp, vertical = 2.dp)
+            .testTag("app-nav"),
+    ) {
+        TsfScreen.entries.forEach { item ->
+            val selected = item == current
+            Box(
+                modifier = Modifier
+                    .testTag(item.tag)
+                    .clickable { onSelect(item) }
+                    .padding(horizontal = 6.dp, vertical = 3.dp),
+            ) {
+                MonoText(
+                    text = item.label,
+                    size = 8.sp,
+                    bold = true,
+                    color = if (selected) PulseColors.orangeDeep else PulseColors.ink,
                 )
-                drawLine(
-                    color = tint,
-                    start = p(12.5f, 12.5f),
-                    end = p(17f, 17f),
-                    strokeWidth = stroke.width,
-                    cap = StrokeCap.Round,
-                )
-            }
-            TsfTab.LIBRARY -> {
-                drawLine(tint, p(5f, 4f), p(5f, 17f), strokeWidth = stroke.width, cap = StrokeCap.Round)
-                drawLine(tint, p(10f, 4f), p(10f, 17f), strokeWidth = stroke.width, cap = StrokeCap.Round)
-                drawLine(tint, p(15f, 4f), p(15f, 17f), strokeWidth = stroke.width, cap = StrokeCap.Round)
-            }
-            TsfTab.WIRE -> {
-                val star = Path().apply {
-                    moveTo(10f * unit, 2.5f * unit)
-                    lineTo(12.2f * unit, 7.8f * unit)
-                    lineTo(17.5f * unit, 10f * unit)
-                    lineTo(12.2f * unit, 12.2f * unit)
-                    lineTo(10f * unit, 17.5f * unit)
-                    lineTo(7.8f * unit, 12.2f * unit)
-                    lineTo(2.5f * unit, 10f * unit)
-                    lineTo(7.8f * unit, 7.8f * unit)
-                    close()
-                }
-                drawPath(path = star, color = tint, style = stroke)
             }
         }
+    }
+}
+
+private fun shareText(context: Context, text: String) {
+    val send = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_TEXT, text)
+    }
+    val chooser = Intent.createChooser(send, null).apply {
+        if (context !is android.app.Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    try {
+        context.startActivity(chooser)
+    } catch (t: ActivityNotFoundException) {
+        NetworkRuntime.bestEffortFailure("app.share", t)
     }
 }

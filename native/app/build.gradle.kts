@@ -31,6 +31,7 @@ android {
     }
 
     testOptions {
+        unitTests.isIncludeAndroidResources = true
         unitTests.all {
             it.useJUnitPlatform()
             it.systemProperty("tsf.app.dir", projectDir.absolutePath)
@@ -51,6 +52,10 @@ dependencies {
     implementation(project(":core:network"))
     implementation(project(":core:database"))
     implementation(project(":core:audio"))
+    implementation(libs.media3.common)
+    implementation(project(":core:search"))
+    implementation(project(":feature:core"))
+    implementation(project(":feature:ai"))
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui)
     implementation(libs.compose.foundation)
@@ -67,4 +72,12 @@ dependencies {
     testImplementation(project(":core:testing"))
     testImplementation(libs.junit.jupiter)
     testRuntimeOnly(libs.junit.platform.launcher)
+    testImplementation(libs.kotlin.test.junit5)
+    // Wave 7 (#17) Compose/Robolectric render integration lock on the vintage engine.
+    testImplementation(platform(libs.compose.bom))
+    testImplementation("androidx.compose.ui:ui-test-junit4")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
+    testImplementation(libs.junit4)
+    testRuntimeOnly(libs.junit.vintage.engine)
+    testImplementation(libs.robolectric)
 }

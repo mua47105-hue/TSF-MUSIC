@@ -417,9 +417,11 @@ fun PulseApp(
     modifier: Modifier = Modifier,
     reduceMotion: Boolean = false,
     dataSaver: Boolean = false,
+    controller: PlayerController? = null,
 ) {
-    val controller = remember { InMemoryPlayerController() }
-    val uiState by controller.state.collectAsState()
+    val fallbackController = remember { InMemoryPlayerController() }
+    val playerController = controller ?: fallbackController
+    val uiState by playerController.state.collectAsState()
     var tab by remember { mutableStateOf(PulseTab.HOME) }
     var overlays by remember { mutableStateOf<List<PulseOverlay>>(emptyList()) }
     var toast by remember { mutableStateOf<String?>(null) }
@@ -450,7 +452,7 @@ fun PulseApp(
 
     fun play(tracks: List<Track>, index: Int) {
         if (tracks.isEmpty()) return
-        controller.playQueue(tracks, index)
+        playerController.playQueue(tracks, index)
         open(PulseOverlay.Player)
     }
 
@@ -644,9 +646,9 @@ fun PulseApp(
                     positionMs = uiState.positionMs,
                     durationMs = if (uiState.durationMs > 0L) uiState.durationMs else (activeShown.duration * 1000.0).toLong(),
                     onOpen = { open(PulseOverlay.Player) },
-                    onToggleLike = { controller.toggleLike(it) },
-                    onTogglePlay = { controller.togglePlay() },
-                    onNext = { controller.next() },
+                    onToggleLike = { playerController.toggleLike(it) },
+                    onTogglePlay = { playerController.togglePlay() },
+                    onNext = { playerController.next() },
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .padding(start = if (wideLayout) PulseAdaptiveSpec.NAV_RAIL_WIDTH_DP.dp else 0.dp)
@@ -663,7 +665,7 @@ fun PulseApp(
             key(top) {
                 when (top) {
                     PulseOverlay.Player -> PlayerScreen(
-                        controller = controller,
+                        controller = playerController,
                         state = uiState,
                         palette = activeShown?.let { PaletteEngine.fallbackPalette(it.id) },
                         energy = activeShown?.let { (abs(PaletteEngine.hashSeed(it.id)) % 100) / 100.0 },
@@ -736,7 +738,7 @@ fun PulseApp(
                         palette = PaletteEngine.fallbackPalette(top.collection.id),
                         onBack = ::close,
                         onPlay = ::play,
-                        onToggleLike = { controller.toggleLike(it) },
+                        onToggleLike = { playerController.toggleLike(it) },
                         isDownloaded = { false },
                         onDownloadTrack = { false },
                         onOpenCollection = { col -> openCollection(col) },
