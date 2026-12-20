@@ -315,8 +315,26 @@ class PlaybackController(
 
     private suspend fun startRows(rows: List<PlayableRow>, startAt: Int, sourceTracks: List<Track>): Int {
         val mapped = rows.map { it.track }
+        val wantedId = rows.getOrNull(startAt)?.track?.id
         val inserted = engine.setQueue(mapped, startAt)
         if (inserted <= 0) {
+            _state.value = _state.value.copy(optimistic = null)
+            return 0
+        }
+        // Wanted-row guard: if the engine itself dropped the tapped row,
+        // never fall through and start a different song.
+        val activeId = try { engine.getActiveTrack()?.id } catch (_: Throwable) { null }
+        val wantedPresent = wantedId == null || try {
+            engine.getQueue().any { it.id == wantedId }
+        } catch (_: Throwable) {
+            false
+        }
+        if (wantedId != null && (!wantedPresent || activeId != wantedId)) {
+            try {
+                engine.setQueue(emptyList(), 0)
+            } catch (_: Throwable) {
+                Unit
+            }
             _state.value = _state.value.copy(optimistic = null)
             return 0
         }
