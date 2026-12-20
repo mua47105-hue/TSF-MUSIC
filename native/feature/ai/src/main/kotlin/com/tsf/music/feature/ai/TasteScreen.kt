@@ -2,7 +2,6 @@ package com.tsf.music.feature.ai
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -159,7 +158,7 @@ private fun TasteContent(
                 color = PulseColors.ink60,
                 letterSpacing = 0.4.sp,
             )
-            AiButton(
+            BlendButton(
                 text = TasteSpec.SHARE_BTN,
                 onClick = {
                     when (val res = TasteDnaActions.shareCode(state.myDna)) {
@@ -167,9 +166,9 @@ private fun TasteContent(
                         DnaShareResult.TooYoung -> onToast(TasteDnaActions.TOO_YOUNG_SHARE)
                     }
                 },
-                modifier = Modifier.padding(top = 12.dp),
+                modifier = Modifier.padding(top = 10.dp),
                 testTag = "share-dna-btn",
-                shadow = 2.dp,
+                background = PulseColors.orangeDeep,
             )
             AiTextField(
                 value = blendCode,
@@ -180,10 +179,10 @@ private fun TasteContent(
                 singleLine = false,
                 minHeight = 56.dp,
             )
-            AiButton(
+            BlendButton(
                 text = if (state.blending) TasteSpec.BLENDING else TasteSpec.BLEND_BTN,
                 onClick = {
-                    if (blendCode.trim().isEmpty() || state.blending) return@AiButton
+                    if (blendCode.trim().isEmpty() || state.blending) return@BlendButton
                     when (val res = TasteDnaActions.createBlend(state.myDna, blendCode)) {
                         is DnaBlendResult.Ready -> {
                             blendCode = ""
@@ -196,7 +195,7 @@ private fun TasteContent(
                 modifier = Modifier.padding(top = 10.dp),
                 testTag = "create-blend-btn",
                 enabled = !state.blending,
-                shadow = 2.dp,
+                background = PulseColors.acid,
             )
         }
 
@@ -583,50 +582,93 @@ private fun ControlCard(
     checked: Boolean? = null,
     danger: Boolean = false,
 ) {
-    Row(
+    AiPressableScale(
+        onClick = onClick,
         modifier = Modifier
             .fillMaxWidth()
             .border(1.5.dp, PulseColors.ink)
             .background(PulseColors.paper)
-            .clickable { onClick() }
-            .padding(12.dp)
             .testTag(testTag)
             .semantics {
                 contentDescription = title
                 role = Role.Button
             },
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        haptic = true,
     ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                color = if (danger) PulseColors.orangeDeep else PulseColors.ink,
-                style = PulseTypeStyles.body.copy(fontWeight = FontWeight.W600),
-            )
-            MonoText(
-                text = sub,
-                modifier = Modifier.padding(top = 2.dp),
-                size = 8.5.sp,
-                color = PulseColors.ink40,
-            )
-        }
-        if (checked != null) {
-            Box(
-                modifier = Modifier
-                    .width(38.dp)
-                    .height(20.dp)
-                    .border(1.5.dp, PulseColors.ink)
-                    .background(if (checked) PulseColors.acid else PulseColors.paper2),
-                contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(14.dp)
-                        .padding(1.dp)
-                        .background(if (checked) PulseColors.ink else PulseColors.ink40),
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    color = if (danger) PulseColors.orangeDeep else PulseColors.ink,
+                    style = PulseTypeStyles.body.copy(fontWeight = FontWeight.W600),
+                )
+                MonoText(
+                    text = sub,
+                    modifier = Modifier.padding(top = 2.dp),
+                    size = 8.5.sp,
+                    color = PulseColors.ink40,
                 )
             }
+            if (checked != null) {
+                Box(
+                    modifier = Modifier
+                        .width(38.dp)
+                        .height(20.dp)
+                        .border(1.5.dp, PulseColors.ink)
+                        .background(if (checked) PulseColors.acid else PulseColors.paper2),
+                    contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(14.dp)
+                            .padding(1.dp)
+                            .background(if (checked) PulseColors.ink else PulseColors.ink40),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Taste blend action: exact TS blendBtn (1.5 ink border, accent fill, PressableScale + haptic). */
+@Composable
+private fun BlendButton(
+    text: String,
+    onClick: () -> Unit,
+    testTag: String,
+    background: androidx.compose.ui.graphics.Color,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    AiPressableScale(
+        onClick = onClick,
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag(testTag),
+        enabled = enabled,
+        haptic = true,
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.5.dp, PulseColors.ink)
+                .background(background)
+                .padding(vertical = 12.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            MonoText(
+                text = text,
+                size = 11.sp,
+                color = PulseColors.ink,
+                bold = true,
+                letterSpacing = 1.sp,
+            )
         }
     }
 }

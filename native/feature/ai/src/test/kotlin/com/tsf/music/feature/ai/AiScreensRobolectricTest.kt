@@ -16,6 +16,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import com.tsf.music.core.mindbeat.ListenRecord
 import com.tsf.music.core.mindbeat.TasteProfile
@@ -353,6 +354,52 @@ class AiScreensRobolectricTest {
      * F12: the daypart matrix measures its real window width and re-chunks the
      * five cells (3 columns at 1000dp, 1 column at 360dp) without a remount.
      */
+    @Test
+    fun F22TastePressableScaleCardsCompressAndRestore() {
+        val toasts = mutableListOf<String>()
+        val profile = TasteProfileUi(
+            sessionCount = 1,
+            artistCount = 0,
+            epsilon = 0.25,
+            artists = emptyList(),
+            genres = emptyList(),
+            languages = emptyList(),
+            daypart = emptyMap(),
+        )
+        compose.setContent {
+            TasteScreen(
+                state = TasteUiState(profile = profile),
+                onBack = {},
+                onToast = { toasts.add(it) },
+            )
+        }
+        val export = compose.onNodeWithTag("taste-export").performScrollTo()
+        assertEquals(
+            "unpressed PressableScale starts at 1.0",
+            1f,
+            export.fetchSemanticsNode().config[PressScaleSemanticsKey],
+            0.001f,
+        )
+
+        compose.mainClock.autoAdvance = false
+        export.performTouchInput { down(center) }
+        compose.mainClock.advanceTimeBy(1_000)
+        val pressedScale = export.fetchSemanticsNode().config[PressScaleSemanticsKey]
+        assertEquals("press must settle at 0.965", 0.965f, pressedScale, 0.001f)
+
+        export.performTouchInput { up() }
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.mainClock.autoAdvance = true
+        compose.waitForIdle()
+        assertEquals(
+            "release must spring back to 1.0",
+            1f,
+            export.fetchSemanticsNode().config[PressScaleSemanticsKey],
+            0.01f,
+        )
+        assertEquals(TasteSpec.EXPORT_FAIL_MSG, toasts.last())
+    }
+
     @Test
     fun F12TasteDaypartMatrixUsesWindowWidthAdaptiveColumns() {
         val profile = TasteProfileUi(

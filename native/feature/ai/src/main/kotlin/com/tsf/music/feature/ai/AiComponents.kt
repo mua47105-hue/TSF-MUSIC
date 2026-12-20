@@ -1,9 +1,18 @@
 package com.tsf.music.feature.ai
 
+import android.view.HapticFeedbackConstants
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -18,10 +27,17 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsPropertyKey
+import androidx.compose.ui.semantics.SemanticsPropertyReceiver
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -34,6 +50,65 @@ import com.tsf.music.core.designsystem.MonoText
 import com.tsf.music.core.designsystem.PulseColors
 import com.tsf.music.core.designsystem.PulseTheme
 import com.tsf.music.core.designsystem.PulseTypeStyles
+
+/** Semantics read-out for the PressableScale compression (test lock). */
+internal val PressScaleSemanticsKey = SemanticsPropertyKey<Float>("PressScale")
+private var SemanticsPropertyReceiver.pressScale by PressScaleSemanticsKey
+
+/**
+ * PressableScale surface ported from `src/components/PressableScale.tsx`:
+ * press compresses to 0.965 over 110ms, release springs back, optional
+ * light haptic on press-in. Unlike Brutal, this one scales (never offsets).
+ */
+@Composable
+internal fun AiPressableScale(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    haptic: Boolean = false,
+    scaleTo: Float = PressScaleSpec.SCALE_TO,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val active = pressed && enabled
+    val scale by animateFloatAsState(
+        targetValue = PressScaleSpec.target(pressed, enabled, scaleTo),
+        animationSpec = if (active) {
+            tween(durationMillis = PressScaleSpec.PRESS_IN_MS)
+        } else {
+            spring(
+                dampingRatio = Spring.DampingRatioMediumBouncy,
+                stiffness = Spring.StiffnessMediumLow,
+            )
+        },
+        label = "aiPressScale",
+    )
+    val view = LocalView.current
+    LaunchedEffect(active, haptic) {
+        if (active && haptic) {
+            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+        }
+    }
+    Box(
+        modifier = modifier
+            .semantics { pressScale = scale }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                enabled = enabled,
+                onClick = onClick,
+            ),
+    ) {
+        Box(
+            modifier = Modifier.graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            },
+            content = content,
+        )
+    }
+}
 
 /** PULSE screen root: paper background, dark-on-paper status bar. */
 @Composable

@@ -46,6 +46,19 @@ fun <T> chunkRows(items: List<T>, columns: Int): List<List<T>> {
 
 // ── MINDBEAT Wire (F23) ─────────────────────────────────────────────────
 
+/**
+ * PressableScale micro-interaction ported from
+ * `src/components/PressableScale.tsx`: 0.965 press compression over 110ms,
+ * bouncy spring release. Pure spec so the constants are unit-lockable.
+ */
+object PressScaleSpec {
+    const val SCALE_TO = 0.965f
+    const val PRESS_IN_MS = 110
+
+    fun target(pressed: Boolean, enabled: Boolean = true, scaleTo: Float = SCALE_TO): Float =
+        if (pressed && enabled) scaleTo else 1f
+}
+
 data class MoodJourneySpec(
     val label: String,
     val fromEnergy: Double,
