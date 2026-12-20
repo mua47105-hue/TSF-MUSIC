@@ -1067,5 +1067,24 @@ class ControllerServiceTest {
         assertEquals("fbLast", fbWorld.mindbeat.legacyCalls.single().first.id)
         assertTrue(fbWorld.engine.queue.size == 2)
         assertEquals(0, fbWorld.engine.playCalls)
+
+        // Offline/double failure: silent stop, extending guard resets for retry.
+        val offline = AudioWorld(appStateInitial = "background")
+        offline.engine.setQueue(listOf(testTrack("offseed", streamUrl = "https://cdn/offseed")), 0)
+        offline.mindbeat.radioThrows = RuntimeException("offline")
+        offline.mindbeat.legacyThrows = RuntimeException("offline")
+        offline.service.onQueueEnded()
+        assertEquals(1, offline.mindbeat.radioCalls.size)
+        assertEquals(1, offline.mindbeat.legacyCalls.size)
+        assertEquals(listOf("offseed"), offline.engine.queue.map { it.id })
+        assertFalse(offline.engine.isPlaying)
+        assertEquals(0, offline.engine.playCalls)
+        offline.mindbeat.radioThrows = null
+        offline.mindbeat.legacyThrows = null
+        offline.mindbeat.legacyTracks = listOf(testTrack("recovered", streamUrl = "https://cdn/recovered"))
+        offline.service.onQueueEnded()
+        assertEquals(2, offline.mindbeat.radioCalls.size)
+        assertEquals(listOf("offseed", "recovered"), offline.engine.queue.map { it.id })
+        assertTrue(offline.engine.isPlaying)
     }
 }

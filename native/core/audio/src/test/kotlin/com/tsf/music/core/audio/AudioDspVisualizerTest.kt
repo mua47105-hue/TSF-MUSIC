@@ -1,7 +1,12 @@
 package com.tsf.music.core.audio
 
+import androidx.media3.common.C
+import androidx.media3.common.Player
+import androidx.media3.common.audio.AudioProcessor
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -81,6 +86,16 @@ class AudioDspVisualizerTest {
         assertNull(bus.activeFadeOwner())
         assertEquals(0.25, CrossfadeTuning.BACK_JUMP_TOLERANCE_SEC, 1e-15)
 
+        // Back-jump beyond 0.25s resets the ramp; within tolerance it continues.
+        engine.setSeconds(8)
+        engine.tick(96.0, 100.0)
+        assertEquals(FadeOwner.CROSSFADE, bus.activeFadeOwner())
+        engine.tick(95.9, 100.0)
+        assertEquals(FadeOwner.CROSSFADE, bus.activeFadeOwner())
+        engine.tick(50.0, 100.0)
+        assertNull(bus.activeFadeOwner())
+        assertEquals(1.0, bus.activeFadeFactor(), 1e-15)
+
         engine.loadPersisted("6")
         assertEquals(6, engine.seconds)
         engine.loadPersisted(null)
@@ -125,6 +140,65 @@ class AudioDspVisualizerTest {
         linear.reset()
         assertEquals(1.0, linear.gainA, 1e-15)
         assertEquals(0.0, linear.gainB, 1e-15)
+
+        // MediaSession facade projection (pure part used by getState()).
+        val emptyProjection = projectFacadeState(EngineState())
+        assertTrue(emptyProjection.idle)
+        assertEquals(Player.STATE_IDLE, emptyProjection.playbackState)
+        assertFalse(emptyProjection.playWhenReady)
+        assertEquals(Player.REPEAT_MODE_OFF, emptyProjection.repeatMode)
+        assertEquals(0, emptyProjection.currentIndex)
+        assertEquals(0L, emptyProjection.contentPositionMs)
+        assertEquals(1.0, emptyProjection.rate, 1e-15)
+        assertEquals(1.0, emptyProjection.volume, 1e-15)
+
+        val facadeQueue = listOf(testTrack("a"), testTrack("b"))
+        val playingProjection = projectFacadeState(
+            EngineState(
+                queue = facadeQueue,
+                activeIndex = 1,
+                activeId = "b",
+                isPlaying = true,
+                positionMs = 4_200L,
+                durationMs = 9_000L,
+                repeatMode = RepeatMode.TRACK,
+                rate = 1.5,
+                volume = 1.8,
+            ),
+        )
+        assertFalse(playingProjection.idle)
+        assertEquals(Player.STATE_READY, playingProjection.playbackState)
+        assertTrue(playingProjection.playWhenReady)
+        assertEquals(Player.REPEAT_MODE_ONE, playingProjection.repeatMode)
+        assertEquals(1, playingProjection.currentIndex)
+        assertEquals(4_200L, playingProjection.contentPositionMs)
+        assertEquals(1.5, playingProjection.rate, 1e-15)
+        assertEquals(1.0, playingProjection.volume, 1e-15)
+
+        val queuedProjection = projectFacadeState(
+            EngineState(
+                queue = facadeQueue,
+                activeIndex = 0,
+                activeId = "a",
+                isPlaying = false,
+                positionMs = -50L,
+                repeatMode = RepeatMode.QUEUE,
+                volume = -0.25,
+            ),
+        )
+        assertEquals(Player.REPEAT_MODE_ALL, queuedProjection.repeatMode)
+        assertEquals(Player.STATE_READY, queuedProjection.playbackState)
+        assertEquals(0, queuedProjection.currentIndex)
+        assertEquals(0L, queuedProjection.contentPositionMs)
+        assertEquals(0.0, queuedProjection.volume, 0.0)
+
+        val staleIndexProjection = projectFacadeState(
+            EngineState(queue = facadeQueue, activeIndex = 9, positionMs = 500L),
+        )
+        assertTrue(staleIndexProjection.idle)
+        assertEquals(Player.STATE_IDLE, staleIndexProjection.playbackState)
+        assertEquals(0, staleIndexProjection.currentIndex)
+        assertEquals(0L, staleIndexProjection.contentPositionMs)
     }
 
     @Test
@@ -339,6 +413,71 @@ class AudioDspVisualizerTest {
         proc.setReplayGainFactor(0.5)
         assertEquals(ReplayGainTuning.MIN_FACTOR, proc.replayGainFactor, 1e-12)
 
+        // Real AudioProcessor path: signed 16-bit PCM is gain-staged and soft-limited.
+        val pcmFormat = AudioProcessor.AudioFormat(44_100, 2, C.ENCODING_PCM_16BIT)
+        val pcmProc = ReplayGainAudioProcessor()
+        assertEquals(pcmFormat, pcmProc.configure(pcmFormat))
+        assertTrue(pcmProc.isActive)
+        pcmProc.flush()
+        pcmProc.setReplayGainFactor(1.0)
+        val pcmIn = ByteBuffer.allocateDirect(6).order(ByteOrder.nativeOrder())
+        pcmIn.putShort(16_384).putShort(32_767).putShort((-32_768).toShort())
+        pcmIn.flip()
+        pcmProc.queueInput(pcmIn)
+        assertEquals(0, pcmIn.remaining())
+        val pcmOut = pcmProc.getOutput()
+        assertEquals(6, pcmOut.remaining())
+        val pcmOutShorts = ShortArray(3)
+        pcmOut.order(ByteOrder.nativeOrder()).asShortBuffer().get(pcmOutShorts)
+        assertEquals(16_384, pcmOutShorts[0].toInt())
+        assertTrue(pcmOutShorts[1].toInt() in 31_000..32_766)
+        assertTrue(pcmOutShorts[2].toInt() in -32_767..-31_000)
+
+        // +4 dB gain applies inside the processor: 0.25 * 1.584893192... -> 12983.
+        val gainProc = ReplayGainAudioProcessor()
+        gainProc.configure(pcmFormat)
+        gainProc.flush()
+        gainProc.setReplayGainFactor(gainToLinear(4.0))
+        val gainIn = ByteBuffer.allocateDirect(2).order(ByteOrder.nativeOrder())
+        gainIn.putShort(8_192)
+        gainIn.flip()
+        gainProc.queueInput(gainIn)
+        val gainOut = gainProc.getOutput().order(ByteOrder.nativeOrder()).asShortBuffer().get()
+        assertEquals(Math.round(0.25 * 1.5848931924611136 * 32767.0).toInt(), gainOut.toInt())
+
+        // Empty input stays a no-op; unsupported encodings pass through byte-identical.
+        gainProc.queueInput(ByteBuffer.allocateDirect(0))
+        assertEquals(0, gainProc.getOutput().remaining())
+        val pcm8Format = AudioProcessor.AudioFormat(44_100, 1, C.ENCODING_PCM_8BIT)
+        val passProc = ReplayGainAudioProcessor()
+        assertEquals(pcm8Format, passProc.configure(pcm8Format))
+        passProc.flush()
+        passProc.setReplayGainFactor(gainToLinear(4.0))
+        val passBytes = byteArrayOf(1, 2, 3, 4)
+        val passIn = ByteBuffer.allocateDirect(4).order(ByteOrder.nativeOrder()).put(passBytes)
+        passIn.flip()
+        passProc.queueInput(passIn)
+        val passOut = passProc.getOutput()
+        val passRead = ByteArray(passOut.remaining())
+        passOut.get(passRead)
+        assertTrue(passRead.contentEquals(passBytes))
+
+        // Float PCM path is also gain-staged and limited.
+        val floatFormat = AudioProcessor.AudioFormat(44_100, 2, C.ENCODING_PCM_FLOAT)
+        val floatProc = ReplayGainAudioProcessor()
+        assertEquals(floatFormat, floatProc.configure(floatFormat))
+        floatProc.flush()
+        floatProc.setReplayGainFactor(1.0)
+        val floatIn = ByteBuffer.allocateDirect(8).order(ByteOrder.nativeOrder())
+        floatIn.asFloatBuffer().put(floatArrayOf(0.25f, -2.0f))
+        floatIn.position(0)
+        floatProc.queueInput(floatIn)
+        val floatOutBuf = floatProc.getOutput().order(ByteOrder.nativeOrder()).asFloatBuffer()
+        val floatOut = FloatArray(2)
+        floatOutBuf.get(floatOut)
+        assertEquals(0.25f, floatOut[0], 1e-6f)
+        assertTrue(floatOut[1] <= -0.95f && floatOut[1] >= -0.98f)
+
         val bus = VolumeBus()
         val world = AudioWorld()
         val dsp = GainLimiterCore()
@@ -487,5 +626,85 @@ class AudioDspVisualizerTest {
         tap.markTapAvailable(false)
         assertTrue(tap.usePseudoFallback())
         assertTrue(tap.snapshot().all { it == 0f })
+
+        // Real AudioProcessor tap: PCM passes through byte-identical while tapping.
+        val pcmFormat = AudioProcessor.AudioFormat(44_100, 2, C.ENCODING_PCM_16BIT)
+        val tapped = mutableListOf<ByteArray>()
+        val tapProc = FftTapAudioProcessor { bytes -> tapped.add(bytes) }
+        assertEquals(pcmFormat, tapProc.configure(pcmFormat))
+        assertTrue(tapProc.isActive)
+        tapProc.flush()
+        val original = ByteArray(8) { (it + 1).toByte() }
+        val tapIn = ByteBuffer.allocateDirect(8).order(ByteOrder.nativeOrder()).put(original)
+        tapIn.flip()
+        tapProc.queueInput(tapIn)
+        assertEquals(0, tapIn.remaining())
+        val tapOut = tapProc.getOutput()
+        val tapOutBytes = ByteArray(tapOut.remaining())
+        tapOut.get(tapOutBytes)
+        assertTrue(tapOutBytes.contentEquals(original))
+        assertEquals(1, tapped.size)
+        assertTrue(tapped.single().contentEquals(original))
+
+        // Float PCM is converted to 16-bit for the tap; output bytes stay untouched.
+        val floatTapped = mutableListOf<ByteArray>()
+        val floatTapProc = FftTapAudioProcessor { bytes -> floatTapped.add(bytes) }
+        val floatFormat = AudioProcessor.AudioFormat(44_100, 2, C.ENCODING_PCM_FLOAT)
+        assertEquals(floatFormat, floatTapProc.configure(floatFormat))
+        floatTapProc.flush()
+        val floatIn = ByteBuffer.allocateDirect(12).order(ByteOrder.nativeOrder())
+        floatIn.asFloatBuffer().put(floatArrayOf(1f, -1f, 0.5f))
+        floatIn.position(0)
+        floatTapProc.queueInput(floatIn)
+        val floatOut = floatTapProc.getOutput()
+        val floatOutBytes = ByteArray(floatOut.remaining())
+        floatOut.get(floatOutBytes)
+        val echoedFloats = ByteBuffer.wrap(floatOutBytes).order(ByteOrder.nativeOrder()).asFloatBuffer()
+        assertEquals(1f, echoedFloats.get(), 0f)
+        assertEquals(-1f, echoedFloats.get(), 0f)
+        assertEquals(0.5f, echoedFloats.get(), 0f)
+        val capturedPcm = floatTapped.single()
+        assertEquals(6, capturedPcm.size)
+        val converted = ByteBuffer.wrap(capturedPcm).order(ByteOrder.nativeOrder()).asShortBuffer()
+        assertEquals(32_767, converted.get().toInt())
+        assertEquals(-32_767, converted.get().toInt())
+        assertEquals(16_383, converted.get().toInt())
+
+        // Empty buffer taps nothing; non-PCM encodings pass through without tapping.
+        val emptyTap = mutableListOf<ByteArray>()
+        val emptyProc = FftTapAudioProcessor { bytes -> emptyTap.add(bytes) }
+        emptyProc.configure(pcmFormat)
+        emptyProc.flush()
+        emptyProc.queueInput(ByteBuffer.allocateDirect(0))
+        assertEquals(0, emptyProc.getOutput().remaining())
+        assertTrue(emptyTap.isEmpty())
+        val pcm8Tap = mutableListOf<ByteArray>()
+        val pcm8Proc = FftTapAudioProcessor { bytes -> pcm8Tap.add(bytes) }
+        val pcm8Format = AudioProcessor.AudioFormat(44_100, 1, C.ENCODING_PCM_8BIT)
+        pcm8Proc.configure(pcm8Format)
+        pcm8Proc.flush()
+        val pcm8In = ByteBuffer.allocateDirect(2).order(ByteOrder.nativeOrder()).put(byteArrayOf(5, 6))
+        pcm8In.flip()
+        pcm8Proc.queueInput(pcm8In)
+        assertEquals(2, pcm8Proc.getOutput().remaining())
+        assertTrue(pcm8Tap.isEmpty())
+
+        // End-to-end: real processor -> tap ring -> 2048-pt FFT -> 24-band StateFlow.
+        val liveTap = VisualizerTap(now = { 0L }, frameIntervalMs = 33L)
+        val liveProc = FftTapAudioProcessor { bytes -> liveTap.pushPcm16(bytes, atMs = 0L) }
+        liveProc.configure(pcmFormat)
+        liveProc.flush()
+        val sine = ShortArray(2048) { i ->
+            (0.4 * sin(2.0 * PI * 440.0 * i / 44_100.0) * 32767.0).toInt().toShort()
+        }
+        val sineBytes = ByteBuffer.allocateDirect(sine.size * 2).order(ByteOrder.nativeOrder())
+        sineBytes.asShortBuffer().put(sine)
+        sineBytes.position(0)
+        liveProc.queueInput(sineBytes)
+        assertEquals(sine.size * 2, liveProc.getOutput().remaining())
+        assertFalse(liveTap.usePseudoFallback())
+        assertEquals(1, liveTap.frameCount)
+        assertEquals(24, liveTap.bands.value.size)
+        assertTrue(liveTap.bands.value.any { it > 0f })
     }
 }
