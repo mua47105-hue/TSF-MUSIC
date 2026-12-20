@@ -1,6 +1,6 @@
 # HANDOFF — lane/ui-ai (Wave 6b)
 
-- **UTC timestamp:** 2026-12-20 19:27 UTC
+- **UTC timestamp:** 2026-12-20 22:08 UTC
 - **Branch:** `lane/ui-ai`
 - **Allowed paths touched:** `native/feature/ai/`, `HANDOFF_LANE_UI_AI.md` only.
 - **No shared contracts changed.** `:core:model`, `:core:designsystem`, Gradle catalogs, settings, `WHATS_NOT_BUILT.md`, and workflows were not edited.
@@ -16,6 +16,8 @@ Stats/Taste parity hardening (2026-12-20 19:01 UTC): restored the TS Stats loadi
 Export parity fix (2026-12-20 18:43 UTC): removed the lane-invented aggregate-only `{v:1,...}` Taste export and wired `TasteScreen` to the shipped `:core:mindbeat` L6 `exportProfileJson` encoder (C48), restoring the exact `mindbeat.exportJSON()` payload `{profile, listens, sessions, exportedAt}` used by `src/screens/TasteScreen.tsx`. `TasteUiState` now carries host-supplied `coreProfile: TasteProfile?`, `listens: List<ListenRecord>`, `sessions: List<SessionRecord>`; missing core data refuses to fabricate a partial export (honest `Export failed` toast, callback not called), and synchronous callback failures still toast the exact failure copy while rethrowing `CancellationException`. Added `api(project(":core:mindbeat"))` to the lane's own `build.gradle.kts` (no shared contract or catalog edit) because the lane's public state model exposes those core types. Updated/added lock tests: F22 export schema + ISO timestamp + deterministic/privacy scan, Robolectric export-callback schema and missing-profile refusal (65 lane tests total).
 
 Gate re-verification (2026-12-20 19:27 UTC): re-ran the full shared gate on the exact source tree at lane tip `96332a5` (fast-forwardable onto `native-kotlin-compose` at `8fd1d8c`, clean working tree, allowed paths only). No behavior changed this pass; all claims below re-confirmed from fresh JUnit XML (637/637 shared tests, 67/67 lane tests).
+
+Final audit + gate re-verification (2026-12-20 22:08 UTC): re-audited the remaining observations against the TS sources and invariant text (Taste host-projected `artistCount`/ordered `topArtists`, fixed 340dp GenreExplorer viewport vs TS stretch wireframe, GenreExplorer loading indicator glyph, Wire concert timer cancellation/code callback and rerun callback signature). None is a lane-owned behavioral parity bug; state projections and host callbacks stay as documented below, and no source behavior was changed (avoided inventing behavior). F11 remains cross-lane (`testIDs survive` spans non-AI modules) and is not claimed here. Re-ran the full gate on the exact current lane tip `bd03c37` with a clean tree: `./gradlew testDebugUnitTest assembleDebug --no-daemon --stacktrace` **BUILD SUCCESSFUL** in 1m 53s; `verify_invariants.py` **PASS** 207/220 with 646/646 shared JUnit tests and 67/67 `:feature:ai` tests; only allowed path changed is this handoff.
 
 ### Shipped code (`native/feature/ai/src/main/kotlin/com/tsf/music/feature/ai/`)
 
@@ -70,10 +72,10 @@ Gate re-verification (2026-12-20 19:27 UTC): re-ran the full shared gate on the 
 
 ## Build / Test Status
 
-- `cd native && ./gradlew testDebugUnitTest assembleDebug --no-daemon --stacktrace` — **BUILD SUCCESSFUL** in 3m 9s (341 tasks: 341 executed) on the exact source tree at `96332a5`; `:feature:ai:bundleDebugAar` and debug APK assembled.
+- `cd native && ./gradlew testDebugUnitTest assembleDebug --no-daemon --stacktrace` — **BUILD SUCCESSFUL** in 1m 53s (341 tasks: 287 executed, 54 up-to-date) on the exact source tree at `bd03c37`; `:feature:ai:bundleDebugAar` and debug APK assembled.
 - `:feature:ai:testDebugUnitTest`: **67 passed / 67 total, 0 failed, 0 skipped** across 5 XML reports (`AiScreensRobolectricTest` 17, `ConcertTest` 9, `GenreMapTest` 14, `ScreenSpecsTest` 16, `TasteDnaTest` 11).
-- `python3 .github/scripts/verify_invariants.py` — **PASS** (exit 0): 207/220 verified, F slice 26/32 (this lane tests F9, F12, F18, F21, F22, F23, F26, F28), anti-cheat gate PASS (0 stubs, 0 forbidden RNG); script reports JUnit suite 637/637 passed across 111 XML reports, 0 failed/skipped.
-- No compile warnings introduced in lane main sources; working tree clean at checkpoint commit.
+- `python3 .github/scripts/verify_invariants.py` — **PASS** (exit 0): 207/220 verified, slices `A:47/47 · B:27/27 · C:50/50 · D:44/44 · E:12/12 · F:25/32 · G:2/8` (this lane tests F9, F12, F18, F21, F22, F23, F26, F28; F18 remains excluded by `REVERTED_IDS` pending #28), anti-cheat gate PASS (0 stubs, 0 forbidden RNG); script reports JUnit suite 646/646 passed across 113 XML reports, 0 failed/skipped.
+- No compile warnings introduced in lane main sources (only pre-existing `BasicTextField`/`createComposeRule` deprecations remain in `:feature:ai`); working tree clean at checkpoint commit.
 
 ## Blockers
 
