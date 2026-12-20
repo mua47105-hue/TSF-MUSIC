@@ -68,6 +68,9 @@ object PulseTestTags {
     const val COLLECTION_DOWNLOAD_CRATE = "collection-download-crate"
     const val CRATE_PIN = "crate-pin"
     const val ARTIST_TIMELINE = "artist-timeline"
+    const val PARALLAX_FRAME = "parallax-frame"
+    const val PARALLAX_INNER = "parallax-inner"
+    const val PARALLAX_PLAIN = "parallax-plain"
 
     fun sourceToggle(key: String): String = "source-toggle-$key"
     fun timeline(decade: Int): String = "timeline-$decade"
