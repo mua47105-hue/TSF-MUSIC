@@ -1,5 +1,6 @@
 package com.tsf.music.feature.core
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -524,6 +525,16 @@ fun PulseApp(
 
     fun close() {
         overlays = overlays.dropLast(1)
+    }
+
+    // React Navigation's default back contract: close the top overlay first,
+    // then return to the first tab; only then let the system handle back.
+    BackHandler(enabled = overlays.isNotEmpty() || tab != PulseTab.HOME) {
+        if (overlays.isNotEmpty()) {
+            close()
+        } else {
+            tab = PulseTab.HOME
+        }
     }
 
     fun play(tracks: List<Track>, index: Int) {

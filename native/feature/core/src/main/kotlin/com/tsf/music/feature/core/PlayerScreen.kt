@@ -1,5 +1,6 @@
 package com.tsf.music.feature.core
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -133,6 +134,7 @@ fun PlayerScreen(
     onConcertShare: () -> Unit = {},
     onBookmarkSave: (Double) -> Unit = {},
     onBookmarkDelete: (Double) -> Unit = {},
+    nowProvider: () -> Long = System::currentTimeMillis,
 ) {
     val shown = state.active ?: state.optimistic
     val activePalette = remember(palette, shown?.id, trackKey) {
@@ -151,11 +153,17 @@ fun PlayerScreen(
     var showSleep by remember { mutableStateOf(false) }
     var showFocus by remember { mutableStateOf(false) }
     var focusEndAtMs by remember { mutableStateOf<Long?>(null) }
-    var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+    var nowMs by remember { mutableStateOf(nowProvider()) }
 
     LaunchedEffect(Unit) {
         while (true) {
-            nowMs = System.currentTimeMillis()
+            val now = nowProvider()
+            nowMs = now
+            val focusEnd = focusEndAtMs
+            if (focusEnd != null && now >= focusEnd) {
+                focusEndAtMs = null
+                onCancelFocus()
+            }
             delay(1000L)
         }
     }
@@ -165,11 +173,14 @@ fun PlayerScreen(
             toast = null
         }
     }
-    LaunchedEffect(focusEndAtMs) {
-        val end = focusEndAtMs
-        if (end != null && end <= System.currentTimeMillis()) {
-            focusEndAtMs = null
-            onCancelFocus()
+
+    // The three player sheets are Modals in the RN source: system back closes
+    // the topmost sheet (sleep can open over queue) without leaving the player.
+    BackHandler(enabled = showSleep || showFocus || showQueue) {
+        when {
+            showSleep -> showSleep = false
+            showFocus -> showFocus = false
+            else -> showQueue = false
         }
     }
 
