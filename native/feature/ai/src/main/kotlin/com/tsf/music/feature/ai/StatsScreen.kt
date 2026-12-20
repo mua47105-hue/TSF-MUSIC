@@ -92,6 +92,25 @@ fun StatsScreen(
             )
         }
 
+        if (state.loading) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .testTag("stats-loading"),
+                contentAlignment = Alignment.Center,
+            ) {
+                MonoText(
+                    text = StatsSpec.LOADING,
+                    size = 10.5.sp,
+                    color = PulseColors.ink60,
+                    bold = true,
+                    letterSpacing = 2.sp,
+                )
+            }
+            return@AiScreenSurface
+        }
+
         val stats = state.stats
         Column(
             modifier = Modifier
@@ -244,9 +263,11 @@ fun StatsScreen(
                     val radar = state.radar
                     if (radar != null && !radar.isEmpty()) {
                         MonoText(
-                            text = StatsSpec.RADAR_SHARE,
+                            text = if (state.radarSharing) StatsSpec.RADAR_SHARING else StatsSpec.RADAR_SHARE,
                             modifier = Modifier
-                                .clickable { onShareRadar(radar.shareText()) }
+                                .clickable(enabled = !state.radarSharing) {
+                                    if (!state.radarSharing) onShareRadar(radar.shareText())
+                                }
                                 .testTag("radar-share")
                                 .semantics {
                                     contentDescription = "Share taste radar"

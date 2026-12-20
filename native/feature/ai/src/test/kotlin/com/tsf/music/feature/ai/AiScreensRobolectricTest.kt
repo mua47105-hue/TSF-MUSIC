@@ -17,14 +17,20 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
+import com.tsf.music.core.mindbeat.ListenRecord
+import com.tsf.music.core.mindbeat.TasteProfile
+import com.tsf.music.core.mindbeat.emptyProfile
+import com.tsf.music.core.model.ListenGrade
 import com.tsf.music.core.model.ListeningStats
 import com.tsf.music.core.model.PlayCountEntry
+import com.tsf.music.core.model.SourceSurface
 import com.tsf.music.core.model.TopArtist
 import com.tsf.music.core.model.Track
 import com.tsf.music.core.model.TrackSource
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.jupiter.api.DisplayName
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -44,6 +50,27 @@ class AiScreensRobolectricTest {
 
     @get:Rule
     val compose = createComposeRule()
+
+    private fun coreTasteFixture(): TasteProfile = emptyProfile(1000L).apply {
+        sessionCount = 3
+    }
+
+    private fun coreListenFixture(): ListenRecord = ListenRecord(
+        trackId = "track-core-1",
+        artist = "Arijit Singh",
+        title = "Kesariya",
+        energy = 0.5,
+        valence = 0.5,
+        sessionId = "session-1",
+        surface = SourceSurface.SEARCH,
+        startedTs = 1000L,
+        listenedMs = 31_000.0,
+        durationMs = 60_000.0,
+        completionRatio = 0.5167,
+        grade = ListenGrade.COMPLETED,
+        wasRecommended = false,
+        explorationSlot = false,
+    )
 
     @Test
     fun premiumScreenRendersHonestCopyAndWiresActions() {
@@ -205,7 +232,12 @@ class AiScreensRobolectricTest {
         )
         compose.setContent {
             TasteScreen(
-                state = TasteUiState(profile = profile, myDna = dna),
+                state = TasteUiState(
+                    profile = profile,
+                    myDna = dna,
+                    coreProfile = coreTasteFixture(),
+                    listens = listOf(coreListenFixture()),
+                ),
                 onBack = {},
                 onShareCode = { sharedCodes.add(it) },
                 onBlendCreated = { blends.add(it) },
@@ -235,9 +267,14 @@ class AiScreensRobolectricTest {
         compose.onNodeWithTag("taste-export").performScrollTo().performClick()
         assertEquals(1, exports.size)
         assertEquals(TasteSpec.EXPORT_DONE_MSG, toasts.last())
-        assertTrue(exports.first().contains("\"v\":1"))
-        assertTrue(exports.first().contains("\"artists\""))
-        assertFalse(exports.first().contains("trackId"))
+        val exported = exports.single()
+        assertTrue(exported.contains("\"profile\""))
+        assertTrue(exported.contains("\"listens\""))
+        assertTrue(exported.contains("\"sessions\""))
+        assertTrue(exported.contains("\"exportedAt\""))
+        assertTrue(exported.contains("track-core-1"))
+        assertTrue(exported.contains("listenedMs"))
+        assertFalse(exported.contains("streamUrl"))
     }
 
     @Test
@@ -256,7 +293,7 @@ class AiScreensRobolectricTest {
         )
         compose.setContent {
             TasteScreen(
-                state = TasteUiState(profile = profile),
+                state = TasteUiState(profile = profile, coreProfile = coreTasteFixture()),
                 onBack = {},
                 onExportJson = {
                     exports += 1
@@ -284,6 +321,32 @@ class AiScreensRobolectricTest {
         compose.onNodeWithTag("reset-confirm-panel").assertDoesNotExist()
         assertEquals(1, resets)
         assertEquals(TasteSpec.RESET_DONE_MSG, toasts.last())
+    }
+
+    @Test
+    fun tasteExportRefusesMissingCoreProfileHonestly() {
+        val toasts = mutableListOf<String>()
+        var exports = 0
+        val profile = TasteProfileUi(
+            sessionCount = 1,
+            artistCount = 0,
+            epsilon = 0.25,
+            artists = emptyList(),
+            genres = emptyList(),
+            languages = emptyList(),
+            daypart = emptyMap(),
+        )
+        compose.setContent {
+            TasteScreen(
+                state = TasteUiState(profile = profile),
+                onBack = {},
+                onExportJson = { exports += 1 },
+                onToast = { toasts.add(it) },
+            )
+        }
+        compose.onNodeWithTag("taste-export").performScrollTo().performClick()
+        assertEquals(0, exports)
+        assertEquals(TasteSpec.EXPORT_FAIL_MSG, toasts.last())
     }
 
     /**
@@ -391,6 +454,58 @@ class AiScreensRobolectricTest {
         streakDays = 3,
         streakEndTs = 1_772_000_000_000L,
     )
+
+    @Test
+    @DisplayName("F21: Stats loading state shows honest crunching copy before data arrives")
+    fun statsScreenLoadingStateIsHonest() {
+        val loading = mutableStateOf(true)
+        compose.setContent {
+            StatsScreen(
+                state = StatsUiState(
+                    stats = statsFixture(),
+                    rewind = RewindUiState.Empty,
+                    radar = null,
+                    loading = loading.value,
+                ),
+                onBack = {},
+            )
+        }
+        compose.onNodeWithText(StatsSpec.WINDOW_LABEL).assertExists()
+        compose.onNodeWithText(StatsSpec.LOADING).assertExists()
+        compose.onNodeWithTag("stats-audit-box").assertDoesNotExist()
+
+        compose.runOnIdle { loading.value = false }
+        compose.onNodeWithText(StatsSpec.LOADING).assertDoesNotExist()
+        compose.onNodeWithTag("stats-audit-box").assertExists()
+    }
+
+    @Test
+    @DisplayName("F21: Stats radar share shows SHARING… and ignores repeat taps while busy")
+    fun statsRadarShareBusyState() {
+        val shares = mutableListOf<String>()
+        val sharing = mutableStateOf(true)
+        val radar = RadarAxesUi(0.9, 0.8, 0.7, 0.6, 0.5, 0.4)
+        compose.setContent {
+            StatsScreen(
+                state = StatsUiState(
+                    stats = statsFixture(),
+                    rewind = RewindUiState.Empty,
+                    radar = radar,
+                    radarSharing = sharing.value,
+                ),
+                onBack = {},
+                onShareRadar = { shares.add(it) },
+            )
+        }
+        compose.onNodeWithText(StatsSpec.RADAR_SHARING).assertExists()
+        compose.onNodeWithTag("radar-share").performScrollTo().assertIsNotEnabled()
+        assertTrue(shares.isEmpty())
+
+        compose.runOnIdle { sharing.value = false }
+        compose.onNodeWithText(StatsSpec.RADAR_SHARE).assertExists()
+        compose.onNodeWithTag("radar-share").performScrollTo().assertIsEnabled().performClick()
+        assertEquals(listOf(radar.shareText()), shares)
+    }
 
     @Test
     fun statsScreenRendersRewindRadarClockAndWires() {

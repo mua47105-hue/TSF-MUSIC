@@ -1,5 +1,13 @@
 package com.tsf.music.feature.ai
 
+import com.tsf.music.core.mindbeat.AffinityEntry
+import com.tsf.music.core.mindbeat.BlockName
+import com.tsf.music.core.mindbeat.DayKind
+import com.tsf.music.core.mindbeat.ListenRecord
+import com.tsf.music.core.mindbeat.SessionRecord
+import com.tsf.music.core.mindbeat.emptyProfile
+import com.tsf.music.core.model.ListenGrade
+import com.tsf.music.core.model.SourceSurface
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -10,6 +18,7 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
+import java.time.Instant
 import java.util.Calendar
 import java.util.TimeZone
 
@@ -241,31 +250,61 @@ class TasteDnaTest {
     }
 
     @Test
-    @DisplayName("F22: Taste profile JSON export is closed, deterministic and aggregate-only")
+    @DisplayName("F22: Taste data export matches mindbeat.exportJSON (profile + 180d listens + sessions)")
     fun profileJsonExport() {
-        val profile = TasteProfileUi(
-            sessionCount = 4,
-            artistCount = 3,
-            epsilon = 0.25,
-            artists = listOf(ArtistWeightUi("arijit singh", 2.5), ArtistWeightUi("pritam", 1.0)),
-            genres = listOf(WeightPillUi("bollywood", 3.0)),
-            languages = listOf(WeightPillUi("hindi", 2.0)),
-            daypart = mapOf(
-                TasteSpec.daypartKey("night") to DaypartCellUi(listOf("arijit singh"), 0.42, 3),
-            ),
-            mutedArtists = setOf("pritam"),
+        val profile = emptyProfile(1000L).apply {
+            sessionCount = 4
+            artists["arijit singh"] = AffinityEntry(w = 2.5, lastEventTs = 900L, evidenceCount = 3)
+        }
+        val listen = ListenRecord(
+            trackId = "track-1",
+            artistId = "artist-1",
+            artist = "Arijit Singh",
+            title = "Kesariya",
+            language = "hindi",
+            genre = "bollywood",
+            energy = 0.6,
+            valence = 0.5,
+            sessionId = "session-1",
+            surface = SourceSurface.SEARCH,
+            startedTs = 800L,
+            listenedMs = 120_000.0,
+            durationMs = 180_000.0,
+            completionRatio = 0.67,
+            grade = ListenGrade.COMPLETED,
+            wasRecommended = false,
+            explorationSlot = false,
         )
-        val json = TasteExport.profileJson(profile, 1234L)
+        val session = SessionRecord(
+            id = "session-1",
+            startTs = 700L,
+            endTs = 900L,
+            daypart = BlockName.NIGHT,
+            dayKind = DayKind.WEEKDAY,
+            trackCount = 3,
+            totalListenMs = 360_000.0,
+        )
+        val now = 1234L
+        val json = TasteExport.exportJson(profile, listOf(listen), listOf(session), now)
         val root = Json.parseToJsonElement(json).jsonObject
-        assertEquals(1, root["v"]!!.jsonPrimitive.content.toInt())
-        assertEquals(4, root["sessionCount"]!!.jsonPrimitive.content.toInt())
-        assertEquals(2, root["artists"]!!.jsonArray.size)
-        assertEquals(1, root["genres"]!!.jsonArray.size)
-        assertEquals(1, root["languages"]!!.jsonArray.size)
-        assertEquals("pritam", root["mutedArtists"]!!.jsonArray[0].jsonPrimitive.content)
-        assertEquals(1, root["daypart"]!!.jsonArray.size)
-        assertEquals(json, TasteExport.profileJson(profile, 1234L))
-        assertTrue(!json.contains("trackId"))
-        assertTrue(!json.contains("listenedMs"))
+        assertEquals(listOf("exportedAt", "listens", "profile", "sessions"), root.keys.sorted())
+        val exportedProfile = root["profile"]!!.jsonObject
+        assertEquals(4, exportedProfile["sessionCount"]!!.jsonPrimitive.content.toInt())
+        assertEquals(1000L, exportedProfile["builtAt"]!!.jsonPrimitive.content.toLong())
+        assertEquals(1, exportedProfile["artists"]!!.jsonObject.size)
+        val exportedListen = root["listens"]!!.jsonArray.single().jsonObject
+        assertEquals("track-1", exportedListen["trackId"]!!.jsonPrimitive.content)
+        assertEquals(120_000.0, exportedListen["listenedMs"]!!.jsonPrimitive.content.toDouble(), 0.0)
+        val exportedSession = root["sessions"]!!.jsonArray.single().jsonObject
+        assertEquals("session-1", exportedSession["id"]!!.jsonPrimitive.content)
+        assertEquals(3, exportedSession["trackCount"]!!.jsonPrimitive.content.toInt())
+        assertEquals(Instant.ofEpochMilli(now).toString(), root["exportedAt"]!!.jsonPrimitive.content)
+        // Deterministic and private: no raw events, URLs, device ids or handles leak.
+        assertEquals(json, TasteExport.exportJson(profile, listOf(listen), listOf(session), now))
+        assertTrue(!json.contains("streamUrl"))
+        assertTrue(!json.contains("http://"))
+        assertTrue(!json.contains("https://"))
+        assertTrue(!json.contains("deviceId"))
+        assertTrue(json.contains("\n"))
     }
 }

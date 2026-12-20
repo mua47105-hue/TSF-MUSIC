@@ -1,5 +1,9 @@
 package com.tsf.music.feature.ai
 
+import com.tsf.music.core.mindbeat.ListenRecord
+import com.tsf.music.core.mindbeat.SessionRecord
+import com.tsf.music.core.mindbeat.TasteProfile
+import com.tsf.music.core.mindbeat.exportProfileJson
 import com.tsf.music.core.model.ListeningStats
 import com.tsf.music.core.model.PlayCountEntry
 import com.tsf.music.core.model.ReasonCode
@@ -349,6 +353,10 @@ data class StatsUiState(
     val sessionCount: Int? = null,
     val resumeBusyId: String? = null,
     val decadeBusy: Boolean = false,
+    /** Initial load: shows the honest crunching copy instead of fake zeros. */
+    val loading: Boolean = false,
+    /** Radar share handoff in flight: label SHARING… and ignore repeat taps. */
+    val radarSharing: Boolean = false,
 )
 
 // ── F21 "never emptier than before" legacy merge ───────────────────────
@@ -646,6 +654,14 @@ data class TasteUiState(
     val busy: Boolean = false,
     val blending: Boolean = false,
     val myDna: TasteDna? = null,
+    /**
+     * The full MINDBEAT profile + 180-day ledger slice supplied by the host
+     * so "Export my data" writes the same `{profile, listens, sessions,
+     * exportedAt}` JSON as `mindbeat.exportJSON()` (C48).
+     */
+    val coreProfile: TasteProfile? = null,
+    val listens: List<ListenRecord> = emptyList(),
+    val sessions: List<SessionRecord> = emptyList(),
 )
 
 object TasteSpec {
@@ -739,62 +755,23 @@ object TasteSpec {
 }
 
 /**
- * Taste profile JSON export — deterministic, closed, and aggregate-only
- * (no raw ledger events or listening timestamps). The screen passes the
- * result to the host's file/share writer; this function is pure.
+ * Taste data JSON export — the exact `mindbeat.exportJSON()` contract
+ * (profile + 180-day listens + sessions + exportedAt; aggregates only, no
+ * raw events, URLs or device ids). The screen passes the result to the
+ * host's file/share writer; this function is pure.
  */
 object TasteExport {
-    fun profileJson(profile: TasteProfileUi, nowMillis: Long = System.currentTimeMillis()): String {
-        val sb = StringBuilder(512)
-        sb.append('{')
-        sb.append("\"v\":1")
-        sb.append(",\"generatedAt\":").append(nowMillis)
-        sb.append(",\"sessionCount\":").append(profile.sessionCount)
-        sb.append(",\"artistCount\":").append(profile.artistCount)
-        sb.append(",\"exploration\":").append(jsNumber(profile.epsilon))
-        sb.append(",\"artists\":[")
-        profile.artists.forEachIndexed { i, a ->
-            if (i > 0) sb.append(',')
-            sb.append("{\"artist\":").append(jsonString(a.artist))
-            sb.append(",\"w\":").append(jsNumber(a.weight)).append('}')
-        }
-        sb.append("],\"genres\":[")
-        profile.genres.forEachIndexed { i, g ->
-            if (i > 0) sb.append(',')
-            sb.append("{\"genre\":").append(jsonString(g.label))
-            sb.append(",\"w\":").append(jsNumber(g.weight)).append('}')
-        }
-        sb.append("],\"languages\":[")
-        profile.languages.forEachIndexed { i, l ->
-            if (i > 0) sb.append(',')
-            sb.append("{\"language\":").append(jsonString(l.label))
-            sb.append(",\"w\":").append(jsNumber(l.weight)).append('}')
-        }
-        sb.append("],\"mutedArtists\":[")
-        profile.mutedArtists.sorted().forEachIndexed { i, artist ->
-            if (i > 0) sb.append(',')
-            sb.append(jsonString(artist))
-        }
-        sb.append("],\"daypart\":[")
-        val blocks = TasteSpec.BLOCK_LABELS.map { it.first }
-        var firstCell = true
-        for (block in blocks) {
-            val cell = profile.daypart[TasteSpec.daypartKey(block)] ?: continue
-            if (!firstCell) sb.append(',')
-            firstCell = false
-            sb.append("{\"block\":").append(jsonString(block))
-            sb.append(",\"energyMean\":").append(jsNumber(cell.energyMean))
-            sb.append(",\"sessionCount\":").append(cell.sessionCount)
-            sb.append(",\"topArtists\":[")
-            cell.topArtists.forEachIndexed { i, artist ->
-                if (i > 0) sb.append(',')
-                sb.append(jsonString(artist))
-            }
-            sb.append("]}")
-        }
-        sb.append("]}")
-        return sb.toString()
-    }
+    /**
+     * Exact TS `mindbeat.exportJSON()` payload: pretty-printed
+     * `{profile, listens, sessions, exportedAt}`. Delegates to the shipped
+     * L6 encoder (C48) so privacy and field names cannot drift.
+     */
+    fun exportJson(
+        profile: TasteProfile,
+        listens: List<ListenRecord> = emptyList(),
+        sessions: List<SessionRecord> = emptyList(),
+        nowMillis: Long = System.currentTimeMillis(),
+    ): String = exportProfileJson(profile, listens, sessions, nowMillis)
 }
 
 // ── Premium (F28) ───────────────────────────────────────────────────────

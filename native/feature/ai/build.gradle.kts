@@ -41,6 +41,8 @@ kotlin {
 dependencies {
     implementation(project(":core:model"))
     implementation(project(":core:designsystem"))
+    // Taste DNA export shares the shipped L6 encoder (C48) with :core:mindbeat.
+    api(project(":core:mindbeat"))
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui)
     implementation(libs.compose.foundation)
