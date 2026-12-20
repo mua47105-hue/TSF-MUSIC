@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -304,25 +305,26 @@ private fun TasteContent(
                             )
                         }
                     }
-                    AiButton(
-                        text = "↑",
+                    MiniPressButton(
+                        label = "↑",
+                        labelSize = 15.sp,
+                        labelColor = PulseColors.orange,
                         onClick = {
                             onBoostArtist(artist.artist)
                             onToast(TasteSpec.boostMessage(artist.artist))
                         },
                         testTag = "boost-${artist.artist}",
                         enabled = !state.busy,
-                        shadow = 0.dp,
                     )
-                    AiButton(
-                        text = if (isMuted) "UNMUTE" else "MUTE",
+                    MiniPressButton(
+                        label = if (isMuted) "UNMUTE" else "MUTE",
                         onClick = {
                             onToggleMute(artist.artist, isMuted)
                             onToast(TasteSpec.muteMessage(artist.artist, isMuted))
                         },
                         testTag = "mute-${artist.artist}",
                         enabled = !state.busy,
-                        shadow = 0.dp,
+                        labelColor = if (isMuted) PulseColors.orange else PulseColors.ink40,
                     )
                 }
             }
@@ -632,6 +634,46 @@ private fun ControlCard(
                     )
                 }
             }
+        }
+    }
+}
+
+/**
+ * 34dp square artist action matching TS `styles.miniBtn`, wrapped in
+ * PressableScale (0.965 / 110ms compression, no offset shadow).
+ */
+@Composable
+private fun MiniPressButton(
+    label: String,
+    onClick: () -> Unit,
+    testTag: String,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    labelSize: androidx.compose.ui.unit.TextUnit = 6.5.sp,
+    labelColor: androidx.compose.ui.graphics.Color = PulseColors.ink,
+) {
+    AiPressableScale(
+        onClick = onClick,
+        modifier = modifier
+            .size(34.dp)
+            .testTag(testTag),
+        enabled = enabled,
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .border(1.5.dp, PulseColors.ink)
+                .background(PulseColors.paper),
+            contentAlignment = Alignment.Center,
+        ) {
+            MonoText(
+                text = label,
+                size = labelSize,
+                color = labelColor,
+                bold = true,
+                letterSpacing = 0.4.sp,
+                maxLines = 1,
+            )
         }
     }
 }
