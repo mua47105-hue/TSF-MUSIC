@@ -2,6 +2,8 @@ package com.tsf.music.feature.ai
 
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -22,6 +24,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.util.Locale
 
 /**
  * Compose/Robolectric screen locks for the Wave 6b `:feature:ai`
@@ -86,6 +89,80 @@ class AiScreensRobolectricTest {
     }
 
     @Test
+    fun wireScreenConcertImportRejectsMalformedCodeAndPinsFootCopy() {
+        val joins = mutableListOf<String>()
+        val toasts = mutableListOf<String>()
+        compose.setContent {
+            MindbeatWireScreen(
+                state = WireUiState(),
+                onJoinConcert = { joins.add(it) },
+                onToast = { toasts.add(it) },
+            )
+        }
+        compose.onNodeWithText(WireSpec.CONCERT_FOOT).assertExists()
+        compose.onNodeWithTag("concert-import-btn").assertIsNotEnabled()
+        compose.onNodeWithTag("concert-import-input").performScrollTo().performTextInput("garbage!!!")
+        compose.onNodeWithTag("concert-import-btn").performScrollTo().performClick()
+        assertEquals(listOf(WireSpec.CONCERT_PARSE_FAILED), toasts)
+        assertTrue(joins.isEmpty())
+    }
+
+    @Test
+    fun wireScreenConcertImportJoinsImmediatelyAndClearsTheInput() {
+        val joins = mutableListOf<String>()
+        val toasts = mutableListOf<String>()
+        val now = System.currentTimeMillis()
+        val code = encodeConcert(
+            listOf(ConcertInput(id = "t1", title = "Tum Hi Ho", artist = "Arijit Singh")),
+            startAt = now + 300L,
+            now = now,
+        )!!
+        compose.setContent {
+            MindbeatWireScreen(
+                state = WireUiState(),
+                onJoinConcert = { joins.add(it) },
+                onToast = { toasts.add(it) },
+            )
+        }
+        compose.onNodeWithTag("concert-import-input").performScrollTo().performTextInput(code)
+        compose.onNodeWithTag("concert-import-btn").assertIsEnabled()
+        compose.onNodeWithTag("concert-import-btn").performScrollTo().performClick()
+        assertEquals(listOf(code), joins)
+        assertTrue(toasts.isEmpty())
+        compose.onNodeWithTag("concert-import-btn").assertIsNotEnabled()
+    }
+
+    @Test
+    fun wireScreenConcertImportSchedulesFutureRoomAndShowsStartsInToast() {
+        val joins = mutableListOf<String>()
+        val toasts = mutableListOf<String>()
+        val now = System.currentTimeMillis()
+        val startAt = now + 5_000L
+        val code = encodeConcert(
+            listOf(ConcertInput(id = "t1", title = "Tum Hi Ho", artist = "Arijit Singh")),
+            startAt = startAt,
+            now = now,
+        )!!
+        compose.setContent {
+            MindbeatWireScreen(
+                state = WireUiState(),
+                onJoinConcert = { joins.add(it) },
+                onToast = { toasts.add(it) },
+            )
+        }
+        compose.onNodeWithTag("concert-import-input").performScrollTo().performTextInput(code)
+        val before = System.currentTimeMillis()
+        compose.onNodeWithTag("concert-import-btn").performScrollTo().performClick()
+        val after = System.currentTimeMillis()
+        val expected = setOf(
+            ConcertMessages.startsInMessage((startAt - before).coerceAtLeast(0L)),
+            ConcertMessages.startsInMessage((startAt - after).coerceAtLeast(0L)),
+        )
+        assertTrue("unexpected starts-in toast: ${toasts.single()}", toasts.single() in expected)
+        assertTrue(joins.isEmpty())
+    }
+
+    @Test
     fun tasteScreenBlendHonestStatusesAndExport() {
         val toasts = mutableListOf<String>()
         val sharedCodes = mutableListOf<String>()
@@ -135,8 +212,10 @@ class AiScreensRobolectricTest {
         compose.onNodeWithTag("muted-tag-pritam").assertExists()
         compose.onNodeWithTag("boost-arijit singh").performScrollTo().performClick()
         assertEquals(listOf("arijit singh"), boosted)
+        assertEquals("Arijit Singh boosted", toasts.last())
         compose.onNodeWithTag("mute-pritam").performScrollTo().performClick()
         assertEquals(listOf("pritam" to true), muted)
+        assertEquals("Pritam un-muted", toasts.last())
 
         compose.onNodeWithTag("share-dna-btn").performScrollTo().performClick()
         assertEquals(1, sharedCodes.size)
@@ -149,9 +228,56 @@ class AiScreensRobolectricTest {
 
         compose.onNodeWithTag("taste-export").performScrollTo().performClick()
         assertEquals(1, exports.size)
+        assertEquals(TasteSpec.EXPORT_DONE_MSG, toasts.last())
         assertTrue(exports.first().contains("\"v\":1"))
         assertTrue(exports.first().contains("\"artists\""))
         assertFalse(exports.first().contains("trackId"))
+    }
+
+    @Test
+    fun tasteScreenResetRequiresConfirmationAndExportFailureIsHonest() {
+        val toasts = mutableListOf<String>()
+        var resets = 0
+        var exports = 0
+        val profile = TasteProfileUi(
+            sessionCount = 1,
+            artistCount = 1,
+            epsilon = 0.25,
+            artists = listOf(ArtistWeightUi("arijit singh", 2.0)),
+            genres = emptyList(),
+            languages = emptyList(),
+            daypart = emptyMap(),
+        )
+        compose.setContent {
+            TasteScreen(
+                state = TasteUiState(profile = profile),
+                onBack = {},
+                onExportJson = {
+                    exports += 1
+                    throw IllegalStateException("disk full")
+                },
+                onReset = { resets += 1 },
+                onToast = { toasts.add(it) },
+            )
+        }
+        compose.onNodeWithTag("taste-export").performScrollTo().performClick()
+        assertEquals(1, exports)
+        assertEquals(TasteSpec.EXPORT_FAIL_MSG, toasts.last())
+
+        compose.onNodeWithTag("reset-confirm-panel").assertDoesNotExist()
+        compose.onNodeWithTag("taste-reset").performScrollTo().performClick()
+        compose.onNodeWithTag("reset-confirm-panel").assertExists()
+        compose.onNodeWithText(TasteSpec.RESET_ALERT_TITLE.uppercase(Locale.ROOT)).assertExists()
+        compose.onNodeWithText(TasteSpec.RESET_ALERT_BODY.uppercase(Locale.ROOT)).assertExists()
+        compose.onNodeWithTag("reset-cancel").performScrollTo().performClick()
+        compose.onNodeWithTag("reset-confirm-panel").assertDoesNotExist()
+        assertEquals(0, resets)
+
+        compose.onNodeWithTag("taste-reset").performScrollTo().performClick()
+        compose.onNodeWithTag("reset-confirm").performScrollTo().performClick()
+        compose.onNodeWithTag("reset-confirm-panel").assertDoesNotExist()
+        assertEquals(1, resets)
+        assertEquals(TasteSpec.RESET_DONE_MSG, toasts.last())
     }
 
     private fun statsFixture(): ListeningStats = ListeningStats(
@@ -265,6 +391,59 @@ class AiScreensRobolectricTest {
         compose.onNodeWithTag("rewind-unavailable").assertDoesNotExist()
         compose.onNodeWithText(StatsSpec.REWIND_EMPTY_TITLE).assertExists()
         compose.onNodeWithText(StatsSpec.RADAR_EMPTY_COLD).assertExists()
+    }
+
+    @Test
+    fun statsScreenCapsSessionsAndReflectsResumeAndDecadeBusyStates() {
+        val resumeBusy = mutableStateOf<String?>("s1")
+        val decadeBusy = mutableStateOf(true)
+        val resumes = mutableListOf<String>()
+        val decades = mutableListOf<Int>()
+        val sessions = listOf(
+            SessionSnapshotUi("s1", "Late night", listOf("t1", "t2"), 1_700_000_000_000L),
+            SessionSnapshotUi("s2", "Commute", listOf("t3"), 1_700_000_100_000L),
+            SessionSnapshotUi("s3", "Focus", listOf("t4"), 1_700_000_200_000L),
+            SessionSnapshotUi("s4", "Overflow", listOf("t5"), 1_700_000_300_000L),
+        )
+        compose.setContent {
+            StatsScreen(
+                state = StatsUiState(
+                    stats = statsFixture(),
+                    rewind = RewindUiState.Empty,
+                    radar = null,
+                    sessions = sessions,
+                    timeMachine = TimeMachineUi(
+                        dayStartTs = 1_623_715_200_000L,
+                        minutes = 30,
+                        streams = 12,
+                        topTracks = emptyList(),
+                    ),
+                    resumeBusyId = resumeBusy.value,
+                    decadeBusy = decadeBusy.value,
+                ),
+                onBack = {},
+                onResumeSession = { resumes.add(it) },
+                onDecadeRadio = { decades.add(it) },
+            )
+        }
+        compose.onNodeWithTag("resume-session-s4").assertDoesNotExist()
+        compose.onNodeWithText(StatsSpec.SESSION_RESUMING).assertExists()
+        compose.onNodeWithText(StatsSpec.DECADE_BUSY).assertExists()
+        compose.onNodeWithTag("resume-session-s1").assertIsNotEnabled()
+        compose.onNodeWithTag("resume-session-s2").assertIsNotEnabled()
+        compose.onNodeWithTag("decade-radio-btn").assertIsNotEnabled()
+
+        compose.runOnIdle {
+            resumeBusy.value = null
+            decadeBusy.value = false
+        }
+        compose.onNodeWithText(StatsSpec.SESSION_RESUMING).assertDoesNotExist()
+        compose.onNodeWithTag("resume-session-s1").assertIsEnabled()
+            .performScrollTo().performClick()
+        assertEquals(listOf("s1"), resumes)
+        compose.onNodeWithTag("decade-radio-btn").assertIsEnabled()
+            .performScrollTo().performClick()
+        assertEquals(listOf(2021), decades)
     }
 
     @Test

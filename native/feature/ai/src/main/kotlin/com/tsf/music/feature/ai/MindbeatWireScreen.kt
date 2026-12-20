@@ -15,9 +15,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -39,6 +42,9 @@ import com.tsf.music.core.designsystem.PulseDot
 import com.tsf.music.core.designsystem.PulseFonts
 import com.tsf.music.core.designsystem.PulseTypeStyles
 import com.tsf.music.core.model.Track
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.util.Locale
 
 /**
@@ -70,6 +76,13 @@ fun MindbeatWireScreen(
     AiScreenSurface(modifier = modifier) {
         var prompt by rememberSaveable { mutableStateOf("") }
         var concertCode by rememberSaveable { mutableStateOf("") }
+        var concertBusy by remember { mutableStateOf(false) }
+        var concertJob by remember { mutableStateOf<Job?>(null) }
+        val concertScope = rememberCoroutineScope()
+        val currentOnJoinConcert = rememberUpdatedState(onJoinConcert)
+        DisposableEffect(Unit) {
+            onDispose { concertJob?.cancel() }
+        }
 
         Column(
             modifier = Modifier
@@ -353,6 +366,7 @@ fun MindbeatWireScreen(
                     placeholder = WireSpec.CONCERT_INPUT_PLACEHOLDER,
                     modifier = Modifier.padding(top = 10.dp),
                     testTag = "concert-import-input",
+                    enabled = !concertBusy,
                     singleLine = false,
                     minHeight = 52.dp,
                 )
@@ -362,16 +376,36 @@ fun MindbeatWireScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     AiButton(
-                        text = WireSpec.CONCERT_JOIN_LABEL,
-                        onClick = { onJoinConcert(concertCode.trim()) },
+                        text = if (concertBusy) WireSpec.CONCERT_BUSY else WireSpec.CONCERT_JOIN_LABEL,
+                        onClick = {
+                            val code = concertCode.trim()
+                            if (code.isEmpty() || concertBusy) return@AiButton
+                            concertBusy = true
+                            val payload = decodeConcert(code)
+                            if (payload == null) {
+                                onToast(WireSpec.CONCERT_PARSE_FAILED)
+                                concertBusy = false
+                                return@AiButton
+                            }
+                            val plan = concertStartPlan(payload, System.currentTimeMillis())
+                            if (plan.delayMs > ConcertSpec.JOIN_SCHEDULE_THRESHOLD_MS) {
+                                onToast(WireSpec.concertStartsInMessage(plan.delayMs))
+                                concertCode = ""
+                                concertJob?.cancel()
+                                concertJob = concertScope.launch {
+                                    delay(plan.delayMs)
+                                    currentOnJoinConcert.value(code)
+                                }
+                            } else {
+                                concertJob?.cancel()
+                                currentOnJoinConcert.value(code)
+                                concertCode = ""
+                            }
+                            concertBusy = false
+                        },
                         testTag = "concert-import-btn",
+                        enabled = concertCode.trim().isNotEmpty() && !concertBusy,
                         shadow = 2.dp,
-                    )
-                    MonoText(
-                        text = "NO SERVER · CODE IS THE ROOM",
-                        size = 8.sp,
-                        color = PulseColors.ink40,
-                        letterSpacing = 0.6.sp,
                     )
                 }
                 MonoText(

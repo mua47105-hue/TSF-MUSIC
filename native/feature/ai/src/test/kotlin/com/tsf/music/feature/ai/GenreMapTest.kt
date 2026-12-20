@@ -164,5 +164,88 @@ class GenreMapTest {
         assertEquals(16, GenreExplorerSpec.ROWS_PER_GENRE)
         assertEquals(44.0, GenreExplorerSpec.ART_MIN_SIZE, 0.0)
         assertEquals(7919, GenreExplorerSpec.ART_PROBE_SEED)
+        assertEquals(3, GenreExplorerSpec.ART_PROBE_ROWS_MIN)
+        assertEquals(2, GenreExplorerSpec.ART_PROBE_ROWS_JITTER)
+        assertEquals(0.55, GenreExplorerSpec.BUBBLE_OPACITY_BASE, 0.0)
+        assertEquals(0.4, GenreExplorerSpec.BUBBLE_OPACITY_SPAN, 0.0)
+        assertEquals("Genre Explorer", GenreExplorerSpec.MAP_HEADER)
+        assertEquals("DRAG TO PAN · PINCH TO ZOOM · TAP A BUBBLE TO PLAY", GenreExplorerSpec.MAP_HINT)
+        assertEquals(
+            "SAME SEED, SAME MAP — THE TAXONOMY IS THE APP\u2019S GENRE TRUTH (GENRE PRIORS)",
+            GenreExplorerSpec.MAP_FOOT,
+        )
+        assertEquals("THE MAP IS QUIET RIGHT NOW — TRY AGAIN", GenreExplorerSpec.MAP_QUIET)
+    }
+
+    @Test
+    @DisplayName("F26: the map viewport is a fixed 340 square at every width")
+    fun fixedViewport() {
+        assertEquals(340.0, genreViewportFor(320.0), 0.0)
+        assertEquals(340.0, genreViewportFor(340.0), 0.0)
+        assertEquals(340.0, genreViewportFor(412.0), 0.0)
+        assertEquals(340.0, genreViewportFor(800.0), 0.0)
+        assertEquals(340.0, genreViewportFor(1200.0), 0.0)
+        assertEquals(340.0, genreViewportFor(Double.NaN), 0.0)
+        assertEquals(340.0, genreViewportFor(Double.POSITIVE_INFINITY), 0.0)
+        assertEquals(340.0, GenreExplorerSpec.VIEWPORT, 0.0)
+    }
+
+    @Test
+    @DisplayName("F26: bubble opacity is the literal 0.55 + energy * 0.4 formula")
+    fun bubbleOpacityFormula() {
+        assertEquals(0.55f, genreBubbleOpacity(0.0), 1e-6f)
+        assertEquals(0.75f, genreBubbleOpacity(0.5), 1e-6f)
+        assertEquals(0.95f, genreBubbleOpacity(1.0), 1e-6f)
+        assertEquals(0.55f + 0.12f * 0.4f, genreBubbleOpacity(0.12), 1e-6f)
+        assertEquals(0.55f + 0.9f * 0.4f, genreBubbleOpacity(0.9), 1e-6f)
+        assertEquals(0.55f + 0.9f * 0.4f, genreBubbleOpacity(mapBubbleEnergy("metal")), 1e-6f)
+    }
+
+    private fun mapBubbleEnergy(genre: String): Double =
+        genreMapLayout(null, GenreExplorerSpec.MAP_SEED).getValue(genre).energy
+
+    @Test
+    @DisplayName("F26: art probe seed and row count are deterministic per genre")
+    fun artProbeDeterministic() {
+        assertEquals(9 * 7919, genreProbeSeed("bollywood"))
+        assertEquals(5 * 7919, genreProbeSeed("metal"))
+        assertEquals(7 * 7919, genreProbeSeed("hip-hop"))
+        assertEquals(4, genreProbeRowCount("bollywood"))
+        assertEquals(3, genreProbeRowCount("metal"))
+        assertEquals(3, genreProbeRowCount("sleep"))
+        assertEquals(4, genreProbeRowCount("hip-hop"))
+        for ((genre, _) in GENRE_PRIORS) {
+            val count = genreProbeRowCount(genre)
+            assertTrue(count in 3..4, "probe rows for $genre out of range: $count")
+            assertEquals(count, genreProbeRowCount(genre))
+        }
+    }
+
+    @Test
+    @DisplayName("F26: genre tap outcomes map to the exact honest copy")
+    fun genrePlayToastCopy() {
+        assertEquals(
+            "BOLLYWOOD · 12 SONGS",
+            genrePlayToast(GenrePlayOutcome.Queued("bollywood", 12)),
+        )
+        assertEquals(
+            "NO METAL ROWS IN THE CATALOG YET",
+            genrePlayToast(GenrePlayOutcome.NoRows("metal")),
+        )
+        assertEquals(
+            "COULD NOT START SLEEP — NOTHING RESOLVED",
+            genrePlayToast(GenrePlayOutcome.QueueFailed("sleep")),
+        )
+        assertEquals(
+            "THE MAP IS QUIET RIGHT NOW — TRY AGAIN",
+            genrePlayToast(GenrePlayOutcome.Caught),
+        )
+        assertEquals("BOLLYWOOD", GenreExplorerSpec.upper("bollywood"))
+        assertEquals("NO BOLLYWOOD ROWS IN THE CATALOG YET", GenreExplorerSpec.noRowsMessage("bollywood"))
+        assertEquals(
+            "COULD NOT START HIP-HOP — NOTHING RESOLVED",
+            GenreExplorerSpec.queueFailedMessage("hip-hop"),
+        )
+        assertEquals("HIP-HOP · 16 SONGS", GenreExplorerSpec.queuedMessage("hip-hop", 16))
     }
 }

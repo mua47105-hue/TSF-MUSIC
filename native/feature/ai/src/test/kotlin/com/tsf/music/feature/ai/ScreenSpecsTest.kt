@@ -91,8 +91,25 @@ class ScreenSpecsTest {
             "JOURNEY · 9 SONGS · 3 SLOTS SKIPPED HONESTLY",
             WireSpec.journeySuccessMessage(9, 3),
         )
+        assertEquals("NO SONGS MATCHED — TRY DIFFERENT WORDS", WireSpec.NO_SONGS_MATCHED)
+        assertEquals("NETWORK HICCUP — TRY AGAIN", WireSpec.NETWORK_HICCUP)
+        assertEquals("COULD NOT SAVE", WireSpec.SAVE_FAILED)
+        assertEquals("DISPATCH FILED — LATE NIGHT DRIVE", WireSpec.dispatchFiledMessage("Late Night Drive"))
+        assertEquals("SAVED — LATE NIGHT DRIVE", WireSpec.savedMessage("Late Night Drive"))
+        assertEquals("THE BRAIN IS SWITCHED OFF — JOURNEYS NEED IT ON", WireSpec.MOOD_JOURNEY_BRAIN_OFF)
+        assertEquals("THE CATALOG CANNOT FILL THIS JOURNEY YET", WireSpec.MOOD_JOURNEY_EMPTY)
+        assertEquals(
+            "COULD NOT START PLAYBACK — THE JOURNEY DID NOT RESOLVE",
+            WireSpec.MOOD_JOURNEY_FAILED,
+        )
+        assertEquals("THE JOURNEY FELL THROUGH — TRY AGAIN", WireSpec.MOOD_JOURNEY_FELL_THROUGH)
         assertEquals(500, WireSpec.CONCERT_DRIFT_MS)
-        assertTrue(WireSpec.CONCERT_FOOT.contains("±500 MS IS REAL"))
+        assertEquals("JOIN THE ROOM", WireSpec.CONCERT_JOIN_LABEL)
+        assertEquals("READING THE ROOM…", WireSpec.CONCERT_BUSY)
+        assertEquals(
+            "NO SERVER — THE CODE IS THE ROOM · EACH PHONE STARTS ON ITS OWN CLOCK (±500MS IS REAL)",
+            WireSpec.CONCERT_FOOT,
+        )
         assertEquals("1H 15M", WireSpec.fmtMinutes(75))
         assertEquals("2H", WireSpec.fmtMinutes(120))
         assertEquals("45", WireSpec.fmtMinutes(45))
@@ -268,6 +285,125 @@ class ScreenSpecsTest {
     }
 
     @Test
+    @DisplayName("F21: radar compute applies the 30-second gate inclusive, clamps and deterministic formulas")
+    fun radarCompute() {
+        val listens = listOf(
+            RadarListenUi("t1", "Arijit Singh", 0.8, 0.7, 30_000L, 1995),
+            RadarListenUi("t1", "Arijit Singh", 0.8, 0.7, 60_000L, 1995),
+            RadarListenUi("t2", "Pritam", 0.5, 0.4, 45_000L, 2004),
+            RadarListenUi("t3", "Pritam", 1.5, -0.4, 29_999L, 2020),
+        )
+        val axes = RadarSpec.compute(listens, now = 0L)
+        assertEquals(0.7, axes.energy, 1e-9)
+        assertEquals(0.6, axes.valence, 1e-9)
+        assertEquals(2.0 / 25.0, axes.diversity, 1e-9)
+        assertEquals(1.0 / 2.0, axes.discovery, 1e-9)
+        assertEquals(1.0, axes.loyalty, 1e-9)
+        assertEquals(2.0 / 6.0, axes.eraSpread, 1e-9)
+        val cold = RadarSpec.compute(listOf(RadarListenUi("t", "a", 0.9, 0.9, 29_999L, 1990)), now = 0L)
+        assertTrue(cold.isEmpty())
+        val clamped = RadarSpec.compute(
+            listOf(
+                RadarListenUi("a", "A", 4.0, 4.0, 30_000L, 1990),
+                RadarListenUi("b", "B", 4.0, 4.0, 30_000L, 1991),
+            ),
+            now = 0L,
+        )
+        assertEquals(1.0, clamped.energy, 1e-9)
+        assertEquals(1.0, clamped.valence, 1e-9)
+    }
+
+    @Test
+    @DisplayName("F21: legacy maturity merge never empties stats when the ledger is resolved but young")
+    fun legacyMaturityMerge() {
+        val legacy = statsFixture()
+        val emptyLedger = LedgerStatsUi(minutes = 0, streams = 0)
+        val mergedYoung = StatsMerge.merge(emptyLedger, legacy)
+        assertEquals(125.0, mergedYoung.minutes, 0.0)
+        assertEquals(42, mergedYoung.streams)
+        assertEquals(17, mergedYoung.songs)
+        assertEquals(legacy.topArtists, mergedYoung.topArtists)
+        assertEquals(legacy.topTracks, mergedYoung.topTracks)
+        assertEquals(null, mergedYoung.byHour)
+        assertEquals(null, mergedYoung.streakDays)
+        assertEquals(null, mergedYoung.skipRate)
+        assertEquals(null, mergedYoung.sessions)
+
+        val missingLedger = StatsMerge.merge(null, legacy)
+        assertEquals(125.0, missingLedger.minutes, 0.0)
+        assertEquals(42, missingLedger.streams)
+
+        val usableLedger = LedgerStatsUi(
+            minutes = 88,
+            streams = 9,
+            topArtists = listOf(TopArtist("pritam", 5)),
+            topTracks = emptyList(),
+            byHour = List(24) { it },
+            streakDays = 2,
+            skipRate = 0.25,
+            sessions = 3,
+        )
+        val merged = StatsMerge.merge(usableLedger, legacy)
+        assertEquals(88.0, merged.minutes, 0.0)
+        assertEquals(9, merged.streams)
+        assertEquals(0, merged.songs)
+        assertEquals(usableLedger.topArtists, merged.topArtists)
+        assertEquals(legacy.topTracks, merged.topTracks)
+        assertEquals(usableLedger.byHour, merged.byHour)
+        assertEquals(2, merged.streakDays)
+        assertEquals(0.25, merged.skipRate!!, 0.0)
+        assertEquals(3, merged.sessions)
+    }
+
+    @Test
+    @DisplayName("F21: session resume and decade radio toasts pin every honest outcome")
+    fun statsResumeAndDecadeToasts() {
+        assertEquals(
+            "THAT SESSION LOST ITS SPINE — CANNOT RESUME HONESTLY",
+            StatsSpec.sessionResumeToast(SessionResumeOutcome.LostSpine),
+        )
+        assertEquals(
+            "COULD NOT START PLAYBACK — THE SESSION DID NOT RESOLVE",
+            StatsSpec.sessionResumeToast(SessionResumeOutcome.PlaybackFailed),
+        )
+        assertEquals(
+            "RESUMED · 11 SONGS · MOSTLY YOUR SESSION",
+            StatsSpec.sessionResumeToast(SessionResumeOutcome.Resumed(11)),
+        )
+        assertEquals(
+            "COULD NOT RESUME — TRY AGAIN",
+            StatsSpec.sessionResumeToast(SessionResumeOutcome.Caught),
+        )
+        assertEquals(
+            "THE BRAIN IS SWITCHED OFF — DECADE RADIO NEEDS IT ON",
+            StatsSpec.decadeRadioToast(DecadeRadioOutcome.BrainOff),
+        )
+        assertEquals(
+            "NO RADIO SURVIVED FROM 1990S — TOO THIN",
+            StatsSpec.decadeRadioToast(DecadeRadioOutcome.Thin("1990s")),
+        )
+        assertEquals(
+            "COULD NOT START PLAYBACK — THE DECADE DID NOT RESOLVE",
+            StatsSpec.decadeRadioToast(DecadeRadioOutcome.PlaybackFailed),
+        )
+        assertEquals(
+            "THE SOUND OF 1990s · 10 SONGS",
+            StatsSpec.decadeRadioToast(DecadeRadioOutcome.Queued(1990, 10, thin = false)),
+        )
+        assertEquals(
+            "THE SOUND OF 1990s · THIN CATALOG · 7 SONGS · 2 UNDATED",
+            StatsSpec.decadeRadioToast(
+                DecadeRadioOutcome.Queued(1990, 7, thin = true, undated = 2),
+            ),
+        )
+        assertEquals(
+            "THE TIME MACHINE SPUTTERED — TRY AGAIN",
+            StatsSpec.decadeRadioToast(DecadeRadioOutcome.Caught),
+        )
+        assertEquals(3, StatsSpec.SESSION_MAX_SNAPSHOTS)
+    }
+
+    @Test
     @DisplayName("F21: listening clock is 24 bars, late-night orange, labels every 6h")
     fun listeningClock() {
         val byHour = MutableList(24) { 0 }
@@ -315,7 +451,60 @@ class ScreenSpecsTest {
         assertEquals("Exploration 25% — how often the engine risks a fresh find for you", TasteSpec.explorationLabel(0.25))
         assertTrue(TasteSpec.BLEND_SUB.contains("never on a server"))
         assertTrue(TasteSpec.RESET_SUB.contains("Playlists, likes and downloads stay"))
-        assertEquals(TasteDnaActions.BAD_CODE, "THAT CODE DID NOT DECODE — ASK FOR A FRESH ONE")
+        assertEquals("Reset taste model?", TasteSpec.RESET_ALERT_TITLE)
+        assertEquals(
+            "TSF AI forgets every artist, mood and daypart it learned. Your downloads, playlists and liked songs stay. Onboarding runs again on next launch.",
+            TasteSpec.RESET_ALERT_BODY,
+        )
+        assertEquals(TasteDnaActions.BAD_CODE, "COULDN'T READ THAT CODE — ASK FOR A FRESH ONE")
+        assertEquals(
+            "COULD NOT READ YOUR DNA — TRY AGAIN",
+            TasteDnaActions.SHARE_FAILED,
+        )
+        assertEquals(
+            listOf("rap", "bollywood", "rock", "edm", "pop"),
+            TasteSpec.visibleGenres(
+                listOf(
+                    WeightPillUi("__mood_calm", 9.0),
+                    WeightPillUi("pop", 2.0),
+                    WeightPillUi("bollywood", 3.0),
+                    WeightPillUi("lofi", 1.0),
+                    WeightPillUi("rap", 4.0),
+                    WeightPillUi("rock", 2.5),
+                    WeightPillUi("edm", 2.1),
+                ),
+            ).map { it.label },
+        )
+        assertEquals(
+            listOf("hindi", "english", "punjabi", "tamil"),
+            TasteSpec.visibleLanguages(
+                listOf(
+                    WeightPillUi("punjabi", 1.0),
+                    WeightPillUi("hindi", 3.0),
+                    WeightPillUi("english", 2.0),
+                    WeightPillUi("tamil", 0.5),
+                    WeightPillUi("telugu", 0.4),
+                ),
+            ).map { it.label },
+        )
+        assertEquals("Arijit Singh boosted", TasteSpec.boostMessage("arijit singh"))
+        assertEquals("Arijit Singh muted", TasteSpec.muteMessage("arijit singh", false))
+        assertEquals("Arijit Singh un-muted", TasteSpec.muteMessage("arijit singh", true))
+        assertEquals(
+            "Exported to tsf-taste-profile.json (in app storage)",
+            TasteSpec.EXPORT_DONE_MSG,
+        )
+        assertEquals("Export failed", TasteSpec.EXPORT_FAIL_MSG)
+        assertEquals("Taste model reset — starting fresh", TasteSpec.RESET_DONE_MSG)
+        val artists = TasteSpec.visibleArtists(
+            (1..10).map { ArtistWeightUi("artist-$it", it.toDouble()) },
+        )
+        assertEquals(8, artists.size)
+        assertEquals(
+            listOf(10, 9, 8, 7, 6, 5, 4, 3),
+            artists.map { it.artist.removePrefix("artist-").toInt() },
+        )
+        assertEquals("artist-10", artists.first().artist)
     }
 
     // ── F9 AI deep link ─────────────────────────────────────────────────
