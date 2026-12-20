@@ -41,9 +41,11 @@ END_MARKER = "<!-- TELEMETRY:END -->"
 # this set only in the same commit that restores its [x] in WHATS_NOT_BUILT.md.
 # Restored 2026-12-19 with the Android-library migration (P0 #3): E1/E3/E4/
 # E5/E8/E9/E12 now have full Kotlin implementations + lock tests on the real
-# Android SQLite backend, and A47 has real boot wiring. A33 (WebView/minter),
-# C3 (blame splits) and G8 (defensive-parse clauses) remain genuinely absent.
-REVERTED_IDS = {"A33", "G8"}
+# Android SQLite backend, and A47 has real boot wiring. C3 was restored with
+# real blame splits. G8 was restored 2026-12-20 with real defensive-parse lock
+# tests in network/audio/database/mindbeat (#11). Only A33 (WebView/minter)
+# remains genuinely absent.
+REVERTED_IDS = {"A33"}
 
 
 def load_canonical_invariants(doc_path: Path) -> set[str]:
