@@ -1,11 +1,13 @@
 # HANDOFF — lane/ui-ai (Wave 6b)
 
-- **UTC timestamp:** 2026-12-20 22:19 UTC
+- **UTC timestamp:** 2026-12-20 22:31 UTC
 - **Branch:** `lane/ui-ai`
 - **Allowed paths touched:** `native/feature/ai/`, `HANDOFF_LANE_UI_AI.md` only.
 - **No shared contracts changed.** `:core:model`, `:core:designsystem`, Gradle catalogs, settings, `WHATS_NOT_BUILT.md`, and workflows were not edited.
 
 ## Last Completed
+
+Taste artist mini-action parity (2026-12-20 22:31 UTC): the two remaining TS `PressableScale` surfaces in `src/screens/TasteScreen.tsx` (artist boost and mute `styles.miniBtn`: 34dp square, 1.5dp ink border, paper fill, orange boost glyph, `isMuted ? orange : ink40` mute label, disabled while `busy`) now use `AiPressableScale` via a `MiniPressButton` composable instead of wide `AiButton`s, so they compress to 0.965 over 110ms and spring back like the shipped control. Added `F22TasteArtistMiniActionsArePressableScaleSurfaces` Robolectric lock (press-scale semantics, 0.965 settle, release restore, boost/mute callbacks + `Arijit Singh boosted`/`Arijit Singh muted` toasts, disabled while busy never fires). All prior behavior retained; no stubs/placeholders. Full gate re-run: **BUILD SUCCESSFUL** in 2m 55s, 649/649 shared tests (70/70 lane), `verify_invariants.py` **PASS** 207/220 with anti-cheat 0 violations.
 
 PressableScale parity slice (2026-12-20 22:19 UTC): ported the shipped `PressableScale` micro-interaction (`src/components/PressableScale.tsx`) as `AiPressableScale` with pure `PressScaleSpec` (`SCALE_TO = 0.965`, `PRESS_IN_MS = 110`, disabled never scales, bouncy spring release, optional light press-in haptic). Wired the Taste DNA surfaces that use `PressableScale` in `src/screens/TasteScreen.tsx`: the four control cards (`taste-kill-switch`, `taste-export`, `taste-data-saver`, `taste-reset`) now compress + haptic instead of a plain ripple clickable, and the blend share/create actions are `BlendButton`s using the exact TS blend colors (`accentDim` → `PulseColors.orangeDeep` for share, `accentBright` → `PulseColors.acid` for create, 1.5dp ink border, no hard shadow). Added two F22 lock tests: pure spec literals in `ScreenSpecsTest` and a Robolectric touch-compression/restore/click test in `AiScreensRobolectricTest` (69 lane tests total, 648/648 shared). All existing behavior retained; no stub/placeholder introduced.
 
@@ -44,12 +46,12 @@ Final audit + gate re-verification (2026-12-20 22:08 UTC): re-audited the remain
 
 ### Tests (`native/feature/ai/src/test/kotlin/com/tsf/music/feature/ai/`)
 
-69 tests, all passing:
+70 tests, all passing:
 - `ConcertTest.kt` (9) — F18/F23: lossless round-trip, handle rejection/stripping, tolerant decode/version/type errors, strict numbers and `0.4 -> 0`, 50-row and 65,536-char caps, ±500ms start-plan boundary, rescue-only track mapping, exact concert toast/footer copy.
 - `GenreMapTest.kt` (14) — F26: determinism, seed sensitivity, subset/neutral prior, walls/clearance, radii, mulberry32, affine transform, tap/hit-test/clamp, negative art cache, literal constants, fixed 340 viewport, `0.55 + energy * 0.4` opacity, deterministic probe seed/rows, genre tap toast copy.
 - `TasteDnaTest.kt` (11) — F22: closed key set, bounds, base64url vectors, Devanagari round-trip, strict/tolerant corrupt decode, deterministic/tie-rule blend, symmetric floor actions, exact C48 export schema `{profile, listens, sessions, exportedAt}` with ISO timestamp, deterministic/per-call privacy scan.
 - `ScreenSpecsTest.kt` (17) — F9/F12/F21/F22/F23/F28 literals and pure specs: pipeline/phase map, Wire/Taste/Concert/Stats copy, Premium CTA/features, tri-state Rewind, radar formulas/share, legacy `StatsMerge` maturity, session/decade outcome toasts, clock, DNA reason vocabulary, deep-link, 720dp boundary, WindowSizeClass columns, PressableScale 0.965/110ms/disabled target.
-- `AiScreensRobolectricTest.kt` (18, Robolectric + Compose UI, JUnit4 vintage) — real composables for Premium, Wire pipeline/kill-switch/concert malformed-immediate-scheduled joins/foot copy, Taste blend/share/bad-code/boost-mute/export schema success and failure/missing-core-profile refusal/reset confirmation, Stats loading state, rewind/radar/clock/share/top-track/DNA + tri-state + radar `SHARING…` busy state + session cap/busy states, GenreExplorer bubbles, AI deep-link back, a touch-driven PressableScale compression/restore/click lock (`F22TastePressableScaleCardsCompressAndRestore`), plus two F12 adaptive-window locks (`F12TasteDaypartMatrixUsesWindowWidthAdaptiveColumns`, `F12PremiumFeatureRowsUseWindowWidthAdaptiveColumns`) measuring real composable row positions at 1000dp and 360dp.
+- `AiScreensRobolectricTest.kt` (19, Robolectric + Compose UI, JUnit4 vintage) — real composables for Premium, Wire pipeline/kill-switch/concert malformed-immediate-scheduled joins/foot copy, Taste blend/share/bad-code/boost-mute/export schema success and failure/missing-core-profile refusal/reset confirmation, Stats loading state, rewind/radar/clock/share/top-track/DNA + tri-state + radar `SHARING…` busy state + session cap/busy states, GenreExplorer bubbles, AI deep-link back, a touch-driven PressableScale compression/restore/click lock (`F22TastePressableScaleCardsCompressAndRestore`), a touch-driven lock for the 34dp boost/mute `PressableScale` mini actions (`F22TasteArtistMiniActionsArePressableScaleSurfaces`), plus two F12 adaptive-window locks (`F12TasteDaypartMatrixUsesWindowWidthAdaptiveColumns`, `F12PremiumFeatureRowsUseWindowWidthAdaptiveColumns`) measuring real composable row positions at 1000dp and 360dp.
 
 ### Invariants claimed (only with named passing tests)
 
@@ -57,7 +59,7 @@ Final audit + gate re-verification (2026-12-20 22:08 UTC): re-audited the remain
 - **F12** — `browseColumnsFor` exact 720 boundary, width-class breakpoints (`<600` compact / `<840` medium / else expanded), and real Compose adaptive layouts for Taste daypart matrix and Premium feature grid measured at 1000dp/360dp.
 - **F18** — concert codec rejects handles/forged payloads, enforces caps, maps only rescue fields, and honors the exact ±500ms start plan.
 - **F21** — honest loading state, Rewind tri-state, share text/callback, audit box, streak/skip/sessions, radar math/key/share/busy `SHARING…` state/cold copy, legacy maturity merge helper, session/decade outcome mapping + busy/disabled UI, top artists + trophy #1, 24-bar clock, top songs.
-- **F22** — DNA codec/blend with strict/tolerant decode, honest statuses, belief glance, artist bars/boost/mute/MUTED, wrapping bounded pills, 5-card daypart matrix, 7-code reason vocabulary, kill switch, PressableScale surfaces (0.965/110ms compression + haptic, exact blend accents), JSON export UI/callback/failure toast using the exact C48 `mindbeat.exportJSON()` payload, data saver, reset confirmation.
+- **F22** — DNA codec/blend with strict/tolerant decode, honest statuses, belief glance, artist bars/boost/mute/MUTED, wrapping bounded pills, 5-card daypart matrix, 7-code reason vocabulary, kill switch, PressableScale surfaces (34dp boost/mute mini actions + control cards: 0.965/110ms compression, release spring, disabled while busy, exact blend accents), JSON export UI/callback/failure toast using the exact C48 `mindbeat.exportJSON()` payload, data saver, reset confirmation.
 - **F23** — Wire hero/pulse/kicker/input/idea chips/5-stage pipeline/dispatch card, concert card copy + import/schedule/join toasts, mood journeys with kill-switch checked fresh at press, Your Sound audit.
 - **F26** — seeded 1994 map, 26 priors, fixed 340 viewport, exact radius/opacity/2px border, pan/zoom clamping, tap classification + hit-test pure port, one-per-run art probe cache including misses, deterministic probe rows, exact tap outcomes.
 - **F28** — exact honest copy, 5 acid-check rows, ink CTA + exact toast, fine print, SEE YOUR SOUND.
@@ -74,9 +76,9 @@ Final audit + gate re-verification (2026-12-20 22:08 UTC): re-audited the remain
 
 ## Build / Test Status
 
-- `cd native && ./gradlew testDebugUnitTest assembleDebug --no-daemon --stacktrace` — **BUILD SUCCESSFUL** in 2m 53s (341 tasks: 288 executed, 53 up-to-date) on the new PressableScale tree; `:feature:ai:bundleDebugAar` and debug APK assembled.
-- `:feature:ai:testDebugUnitTest`: **69 passed / 69 total, 0 failed, 0 skipped** across 5 XML reports (`AiScreensRobolectricTest` 18, `ConcertTest` 9, `GenreMapTest` 14, `ScreenSpecsTest` 17, `TasteDnaTest` 11).
-- `python3 .github/scripts/verify_invariants.py` — **PASS** (exit 0): 207/220 verified, slices `A:47/47 · B:27/27 · C:50/50 · D:44/44 · E:12/12 · F:25/32 · G:2/8` (this lane tests F9, F12, F18, F21, F22, F23, F26, F28; F18 remains excluded by `REVERTED_IDS` pending #28), anti-cheat gate PASS (0 stubs, 0 forbidden RNG); script reports JUnit suite 648/648 passed across 113 XML reports, 0 failed/skipped.
+- `cd native && ./gradlew testDebugUnitTest assembleDebug --no-daemon --stacktrace` — **BUILD SUCCESSFUL** in 2m 55s (341 tasks: 287 executed, 54 up-to-date) on the artist mini-action PressableScale tree (commit `4ed81a9`); `:feature:ai:bundleDebugAar` and debug APK assembled.
+- `:feature:ai:testDebugUnitTest`: **70 passed / 70 total, 0 failed, 0 skipped** across 5 XML reports (`AiScreensRobolectricTest` 19, `ConcertTest` 9, `GenreMapTest` 14, `ScreenSpecsTest` 17, `TasteDnaTest` 11).
+- `python3 .github/scripts/verify_invariants.py` — **PASS** (exit 0): 207/220 verified, slices `A:47/47 · B:27/27 · C:50/50 · D:44/44 · E:12/12 · F:25/32 · G:2/8` (this lane tests F9, F12, F18, F21, F22, F23, F26, F28; F18 remains excluded by `REVERTED_IDS` pending #28), anti-cheat gate PASS (0 stubs, 0 forbidden RNG); script reports JUnit suite 649/649 passed across 113 XML reports, 0 failed/skipped.
 - No compile warnings introduced in lane main sources (only pre-existing `BasicTextField`/`createComposeRule` deprecations remain in `:feature:ai`); working tree clean at checkpoint commit.
 
 ## Blockers
@@ -85,4 +87,5 @@ Final audit + gate re-verification (2026-12-20 22:08 UTC): re-audited the remain
 
 ## Exact Next Task
 
+- Lane status (2026-12-20 22:31 UTC): no further in-lane parity gaps found after auditing every `PressableScale` surface and screen copy against the shipped TS; scope is complete pending orchestrator review/merge of `4ed81a9`.
 - Orchestrator: review `lane/ui-ai` diff against allowed paths, merge into `native-kotlin-compose`, then wire host navigation and callbacks (`onResumeSession`, `onDecadeRadio`, `onMoodJourney`, `onJoinConcert`, `onExportJson`, `onReset`, `onPlayGenre`) in the integration lane, feeding `StatsMerge.merge` output into Stats and supplying `TasteUiState.coreProfile`/`listens`/`sessions` (180-day slices) from `:core:mindbeat` for Taste export, and setting `StatsUiState.loading` during initial load and `StatsUiState.radarSharing` during share handoff.
