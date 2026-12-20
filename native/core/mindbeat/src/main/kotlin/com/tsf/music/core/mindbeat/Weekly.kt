@@ -94,7 +94,9 @@ internal fun sortUnheardForDiscovery(
 suspend fun buildWeeklyCrate(
     ctx: SurfaceCtx,
     prevWeekIds: Set<String>,
+    disabled: Boolean = false,
 ): WeeklyCrate? {
+    if (disabled) return null
     val api = ctx.api
     val profile = ctx.profile
     val now = ctx.now

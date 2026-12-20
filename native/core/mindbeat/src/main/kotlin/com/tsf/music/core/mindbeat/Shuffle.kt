@@ -51,7 +51,9 @@ suspend fun buildShuffleRecs(
     ctx: SurfaceCtx,
     upcoming: List<Track>,
     opts: ShuffleOptions = ShuffleOptions(),
+    disabled: Boolean = false,
 ): List<Track> {
+    if (disabled) return emptyList()
     val api = ctx.api
     val profile = ctx.profile
     val session = ctx.session

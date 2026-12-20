@@ -76,7 +76,9 @@ internal fun surfaceCandidate(track: Track, pool: CandidatePool): Candidate = Ca
 suspend fun buildDailyMixesV2(
     ctx: SurfaceCtx,
     yesterdayIds: Set<String>,
+    disabled: Boolean = false,
 ): List<DailyMixV2> {
+    if (disabled) return emptyList()
     val api = ctx.api
     val profile = ctx.profile
     val session = ctx.session

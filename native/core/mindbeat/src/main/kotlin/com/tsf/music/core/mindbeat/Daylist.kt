@@ -52,7 +52,12 @@ fun microgenreName(block: BlockName, moodLabel: String, language: String? = null
     return "$pick$lang ${surfaceTitleCase(moodLabel)}"
 }
 
-suspend fun buildNowSound(ctx: SurfaceCtx, count: Int = 12): NowSoundCard? {
+suspend fun buildNowSound(
+    ctx: SurfaceCtx,
+    count: Int = 12,
+    disabled: Boolean = false,
+): NowSoundCard? {
+    if (disabled) return null
     val api = ctx.api
     val profile = ctx.profile
     val session = ctx.session

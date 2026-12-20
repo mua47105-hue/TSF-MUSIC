@@ -215,7 +215,9 @@ suspend fun buildSoundAlike(
     onPoolError: (stage: String, error: Throwable) -> Unit = { _, _ -> },
     filterClean: (List<Track>) -> List<Track> = { SafetyFilter.filterClean(it) },
     reconcile: (List<Track>) -> List<Track> = { reconcileSoundAlikeRecordings(it) },
+    disabled: Boolean = false,
 ): List<Track> {
+    if (disabled) return emptyList()
     val pool = buildSoundAlikePool(seed, catalog, topArtistNames, onPoolError)
     if (pool.isEmpty()) return emptyList()
 

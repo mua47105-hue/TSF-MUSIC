@@ -26,7 +26,9 @@ suspend fun buildRadioV2(
     ctx: SurfaceCtx,
     seed: Track,
     count: Int = 12,
+    disabled: Boolean = false,
 ): List<Track> {
+    if (disabled) return emptyList()
     val api = ctx.api
     val profile = ctx.profile
     val session = ctx.session

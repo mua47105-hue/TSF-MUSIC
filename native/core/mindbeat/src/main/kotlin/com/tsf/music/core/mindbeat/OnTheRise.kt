@@ -29,7 +29,12 @@ data class OnTheRiseCard(
     val tracks: List<RisePick>,
 )
 
-suspend fun buildOnTheRise(ctx: SurfaceCtx, count: Int = 25): OnTheRiseCard? {
+suspend fun buildOnTheRise(
+    ctx: SurfaceCtx,
+    count: Int = 25,
+    disabled: Boolean = false,
+): OnTheRiseCard? {
+    if (disabled) return null
     val api = ctx.api
     val profile = ctx.profile
     val session = ctx.session

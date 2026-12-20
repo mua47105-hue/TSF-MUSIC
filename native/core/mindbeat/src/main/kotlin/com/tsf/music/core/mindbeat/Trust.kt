@@ -118,6 +118,13 @@ class MindbeatTrust(
         )
     }
 
+    /** Persist a freshly rebuilt profile snapshot and notify listeners. */
+    suspend fun updateProfile(value: TasteProfile) {
+        profile = value
+        kv.put(TRUST_KEY_SNAPSHOT, value)
+        listeners.forEach { it(value) }
+    }
+
     /** Kill switch: disable all recommendations (classic-only, §10.4). */
     suspend fun setDisabled(off: Boolean) {
         disabled = off
