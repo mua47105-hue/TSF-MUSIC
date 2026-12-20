@@ -632,6 +632,149 @@ class AudioTimersKaraokeTest {
     }
 
     @Test
+    fun `D43 production resolver wires rescue cache metadata builder and prewarm`() = runBlocking {
+        val fetchCalls = mutableListOf<String>()
+        val syncInputs = mutableListOf<String?>()
+        val freshBase = Track(
+            id = "saavn-fresh",
+            title = "Fresh Title",
+            artist = "Fresh Artist",
+            artwork = "https://art/fresh.jpg",
+            duration = 123_000.0,
+            source = TrackSource.SAAVN,
+            album = "Fresh Album",
+            saavnId = "fresh",
+            encryptedUrl = "enc-fresh",
+            has320 = true,
+            previewUrl = "https://preview/fresh",
+        )
+        fun freshFor(rawId: String): Track = freshBase.copy(
+            id = "saavn-$rawId",
+            saavnId = rawId,
+            encryptedUrl = "enc-$rawId",
+        )
+        val resolver = NetworkPlaybackResolver(
+            fetchSongById = { id ->
+                fetchCalls.add(id)
+                if (id.startsWith("dead")) null else freshFor(id)
+            },
+            resolveSyncUrl = { t ->
+                syncInputs.add(t.encryptedUrl)
+                t.saavnId?.let { raw -> "https://cdn/${raw}_320.mp4" }
+            },
+        )
+
+        // Production rescue: strips the saavn- prefix, fetches the full provider
+        // row once, resolves its URL and preserves the fresh metadata.
+        val rescued = resolver.rescueSaavn(testTrack("saavn-ok", artist = "Ledger Artist"))
+        assertNotNull(rescued)
+        assertEquals("Fresh Title", rescued.title)
+        assertEquals("Fresh Artist", rescued.artist)
+        assertEquals("https://art/fresh.jpg", rescued.artwork)
+        assertEquals("Fresh Album", rescued.album)
+        assertEquals("ok", rescued.saavnId)
+        assertEquals("enc-ok", rescued.encryptedUrl)
+        assertEquals(true, rescued.has320)
+        assertEquals("https://preview/fresh", rescued.previewUrl)
+        assertEquals("https://cdn/ok_320.mp4", rescued.streamUrl)
+        assertEquals(listOf("ok"), fetchCalls)
+        assertEquals(listOf<String?>("enc-ok"), syncInputs)
+
+        // Negative cache is session-scoped on the production resolver; non-saavn
+        // rows never touch fetch.
+        assertNull(resolver.rescueSaavn(testTrack("saavn-dead")))
+        assertNull(resolver.rescueSaavn(testTrack("other-id", saavnId = "dead")))
+        assertEquals(1, fetchCalls.count { it == "dead" })
+        assertNull(resolver.rescueSaavn(testTrack("yt-1", source = TrackSource.YOUTUBE)))
+        assertNull(resolver.rescueSaavn(testTrack("it-1", source = TrackSource.ITUNES)))
+        assertEquals(listOf("ok", "dead"), fetchCalls)
+
+        // Builder rescue keeps the original row identity and merges fresh fields.
+        val builder = PlayableBuilder(resolver)
+        val built = builder.build(listOf(testTrack("saavn-legacy", artist = "Ledger Artist")))
+        assertEquals(1, built.rows.size)
+        val rescuedRow = built.rows[0]
+        assertEquals(PlayableOrigin.RESCUE, rescuedRow.origin)
+        assertEquals("https://cdn/legacy_320.mp4", rescuedRow.url)
+        assertEquals("saavn-legacy", rescuedRow.track.id)
+        assertEquals("Title saavn-legacy", rescuedRow.track.title)
+        assertEquals("Ledger Artist", rescuedRow.track.artist)
+        assertEquals("https://art/fresh.jpg", rescuedRow.track.artwork)
+        assertEquals("Fresh Album", rescuedRow.track.album)
+        assertEquals("legacy", rescuedRow.track.saavnId)
+        assertEquals("enc-legacy", rescuedRow.track.encryptedUrl)
+        assertEquals("https://preview/fresh", rescuedRow.track.previewUrl)
+        assertEquals(true, rescuedRow.track.has320)
+        assertEquals("https://cdn/legacy_320.mp4", rescuedRow.track.streamUrl)
+        assertEquals(1, built.stats.rescueCalls)
+        assertEquals(1, fetchCalls.count { it == "legacy" })
+
+        // Repeated builder attempts for a dead id reuse the negative cache.
+        val deadBuilt1 = builder.build(listOf(testTrack("saavn-dead2")))
+        assertTrue(deadBuilt1.rows.isEmpty())
+        assertEquals(1, deadBuilt1.stats.failures)
+        val deadBuilt2 = builder.build(listOf(testTrack("saavn-dead2")))
+        assertTrue(deadBuilt2.rows.isEmpty())
+        assertEquals(1, fetchCalls.count { it == "dead2" })
+
+        // Production prewarm helper uses the same rescue cache and parks the
+        // fresh provider row alongside the resolved URL.
+        val anchor = testTrack("anchor", streamUrl = "https://cdn/anchor")
+        val pm = PrewarmManager(
+            defaultResolver = networkPrewarmResolver(resolver),
+            dataSaverActive = { false },
+            networkKind = { NetworkKind.WIFI },
+            now = { 1_000L },
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined),
+        )
+        pm.primePrewarm(listOf(anchor, testTrack("saavn-pm")), 0)
+        val parked = pm.takePrewarmed("saavn-pm")
+        assertNotNull(parked)
+        assertEquals("https://cdn/pm_320.mp4", parked.url)
+        assertEquals("saavn-pm", parked.row?.id)
+        assertEquals("Fresh Album", parked.row?.album)
+        assertEquals("enc-pm", parked.row?.encryptedUrl)
+        assertEquals(1, fetchCalls.count { it == "pm" })
+
+        val pmDead = PrewarmManager(
+            defaultResolver = networkPrewarmResolver(resolver),
+            dataSaverActive = { false },
+            networkKind = { NetworkKind.WIFI },
+            now = { 2_000L },
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined),
+        )
+        val deadRow = testTrack("saavn-dead3")
+        pmDead.primePrewarm(listOf(anchor, deadRow), 0)
+        assertNull(pmDead.takePrewarmed("saavn-dead3"))
+        assertEquals(1, fetchCalls.count { it == "dead3" })
+        pmDead.primePrewarm(listOf(testTrack("anchor2", streamUrl = "https://cdn/a2"), deadRow), 0)
+        assertNull(pmDead.takePrewarmed("saavn-dead3"))
+        assertEquals(1, fetchCalls.count { it == "dead3" })
+
+        val buildPm = PrewarmManager(
+            defaultResolver = networkPrewarmResolver(resolver),
+            dataSaverActive = { false },
+            networkKind = { NetworkKind.WIFI },
+            now = { 5_000L },
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined),
+        )
+        val queued = testTrack("saavn-pm2", artist = "Ledger PM Artist")
+        buildPm.primePrewarm(listOf(testTrack("anchor3", streamUrl = "https://cdn/a3"), queued), 0)
+        val pmBuilder = PlayableBuilder(resolver = resolver, prewarm = buildPm, now = { 6_000L })
+        val pmBuilt = pmBuilder.build(listOf(queued))
+        assertEquals(1, pmBuilt.rows.size)
+        assertEquals(PlayableOrigin.PREWARM, pmBuilt.rows[0].origin)
+        assertEquals("https://cdn/pm2_320.mp4", pmBuilt.rows[0].url)
+        assertEquals("saavn-pm2", pmBuilt.rows[0].track.id)
+        assertEquals("Ledger PM Artist", pmBuilt.rows[0].track.artist)
+        assertEquals("https://art/fresh.jpg", pmBuilt.rows[0].track.artwork)
+        assertEquals("Fresh Album", pmBuilt.rows[0].track.album)
+        assertEquals("enc-pm2", pmBuilt.rows[0].track.encryptedUrl)
+        assertEquals("pm2", pmBuilt.rows[0].track.saavnId)
+        assertEquals(1, fetchCalls.count { it == "pm2" })
+    }
+
+    @Test
     fun `D44 spread shuffle deterministic adjacency gap demand and seed bucket`() {
         assertEquals(2166136261L, hash32Unsigned(""))
         assertEquals(0xe40c292cL, hash32Unsigned("a"))

@@ -1,6 +1,6 @@
 # Lane Audio Handoff
 
-**Timestamp:** 2026-12-20T18:16:40Z
+**Timestamp:** 2026-12-20T18:33:58Z
 **Branch:** `lane/audio` · **Scope:** Wave 5 `:core:audio` (D1–D44 + coordination on A33)
 
 ## Last Completed
@@ -12,12 +12,13 @@
    - `CrossfadePlayerFacade.kt`: extracted pure `projectFacadeState(EngineState)` → `FacadeProjection` used by `getState()`, so the D21 MediaSession projection (idle/READY, repeat modes, position/volume clamp, stale active index ⇒ IDLE) is lock-tested without Android setup. Stale active index now reports IDLE consistent with engine active-track semantics.
    - `AudioDspVisualizerTest.kt`: D20 back-jump tolerance (within 0.25 s continues fade, beyond resets ramp to 1.0); D26 real `ReplayGainAudioProcessor.configure/queueInput/getOutput` for signed 16-bit PCM gain+soft-limit, +4 dB gain math, empty no-op, unsupported PCM8 pass-through, float PCM gain+limit; D28 real `FftTapAudioProcessor` byte-identical pass-through, float→PCM16 tap capture, empty/non-PCM no-op, and end-to-end processor → `VisualizerTap` → 2048-pt FFT → 24-band StateFlow.
    - `ControllerServiceTest.kt`: D19 offline/double-failure radio+legacy throw ⇒ silent stop with queue unchanged and `playCalls == 0`, then guard resets so a later queue-end retries legacy seeding and plays.
+6. **D43 production wiring fix** (this run): `NetworkPlaybackResolver` now routes `rescueSaavn` through `SaavnRescue` backed by `com.tsf.music.core.network.getSongById` (injectable `fetchSongById`/`resolveSyncUrl` seams for tests), returning the full provider row metadata (`title`, `artist`, `artwork`, `album`, `saavnId`, `encryptedUrl`, `has320`, `previewUrl`) plus the resolved stream URL; failures share the session negative cache (cap 200 FIFO) and YT/iTunes never rescue. Extracted `networkPrewarmResolver` and wired it into `PlaybackService`, so SAAVN prewarm uses the same rescue cache and parks the fresh row alongside the URL (YT/iTunes prewarm unchanged). `PlayableBuilder` now merges fresh prewarm/rescue row metadata into the original row (preserving row identity/title/artist) via shared `mergeRescuedRow`. New `D43 production resolver wires rescue cache metadata builder and prewarm` test exercises production resolver positive/negative paths, builder rescue/cache behavior and prewarm cache/row merge without network.
 
-## Verified status (this run, UTC 2026-12-20T18:16Z)
-- `cd native && ./gradlew :core:audio:testDebugUnitTest --no-daemon --stacktrace` = **EXIT 0**, BUILD SUCCESSFUL: **53 tests, 0 failures, 0 skipped** across 6 XML reports (`AudioCancellationTest` 4, `AudioDefensiveParseG8Test` 4, `AudioDspVisualizerTest` 10, `AudioTimersKaraokeTest` 10, `ControllerServiceTest` 15, `QueuePrewarmLibraryTest` 10).
-- `cd native && ./gradlew testDebugUnitTest assembleDebug --no-daemon --stacktrace` = **EXIT 0**, BUILD SUCCESSFUL in 1m 37s (328 actionable tasks; debug APK assembled).
-- `python3 .github/scripts/verify_invariants.py` (after full build): **205 / 220 verified IDs** — `A:46/47 · B:27/27 · C:50/50 · D:44/44 · E:12/12 · F:24/32 · G:2/8`; JUnit **561 passed / 561 total** (0 failed, 0 skipped across 100 XML reports); Anti-Cheat Gate **PASS** (0 stubs, 0 forbidden RNG). Lane-only XML view (audio suites only): **45 / 220**, D:44/44, G:1/8, 53/53 passed, Anti-Cheat PASS.
-- Adversarial diff audit: 0 new unguarded `catch (Throwable)`, 0 `TODO`/`FIXME`/`NotImplementedError`/empty catches in added lines; no forbidden files touched (`git status` clean after commits).
+## Verified status (this run, UTC 2026-12-20T18:33Z)
+- `cd native && ./gradlew :core:audio:testDebugUnitTest --no-daemon --stacktrace` = **EXIT 0**, BUILD SUCCESSFUL in 23s: **54 tests, 0 failures, 0 skipped** across 6 XML reports (`AudioCancellationTest` 4, `AudioDefensiveParseG8Test` 4, `AudioDspVisualizerTest` 10, `AudioTimersKaraokeTest` 11, `ControllerServiceTest` 15, `QueuePrewarmLibraryTest` 10).
+- `cd native && ./gradlew testDebugUnitTest assembleDebug --no-daemon --stacktrace` = **EXIT 0**, BUILD SUCCESSFUL in 21s (328 actionable tasks, 13 executed + 315 up-to-date after lane run; debug APK assembled). Earlier clean full run in this session was BUILD SUCCESSFUL in 2m28s.
+- `python3 .github/scripts/verify_invariants.py` (after full build): **205 / 220 verified IDs** — `A:46/47 · B:27/27 · C:50/50 · D:44/44 · E:12/12 · F:24/32 · G:2/8`; JUnit **562 passed / 562 total** (0 failed, 0 skipped across 100 XML reports); Anti-Cheat Gate **PASS** (0 stubs, 0 forbidden RNG). Lane-only XML view (audio suites only): **54/54 passed**, D:44/44, Anti-Cheat PASS.
+- Adversarial diff audit: 0 new `catch`, 0 `TODO`/`FIXME`/`NotImplementedError`/`println` in added lines; changed files are only `native/core/audio/` main/test sources + this handoff; no forbidden files touched.
 
 ## Unresolved blockers
 - **A33 (issue #5, open):** the hidden WebView PO-token host/minter lives in `:core:network` (`YtPoToken.kt`), `:app` (MainActivity/TsfApp WebView mount) and `:core:network` tests — all outside my allowed paths (`native/core/audio/`, `HANDOFF_LANE_AUDIO.md`). There is no audio-side hook; implementing it would require editing other lanes' files, which the boundary rules forbid. A33 remains the sole reverted ID (A:46/47). Commented on #5 routing it to the network/integration lane. NOT claimed as verified.

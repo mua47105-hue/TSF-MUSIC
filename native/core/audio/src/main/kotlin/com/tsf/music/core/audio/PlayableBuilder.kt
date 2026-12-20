@@ -53,6 +53,17 @@ data class BuildPlayableResult(
     val stats: BuildStats,
 )
 
+/** Rescue/prewarm row merge: provider metadata fills gaps, original identity stays. */
+private fun mergeRescuedRow(t: Track, freshRow: Track): Track = t.copy(
+    artwork = freshRow.artwork.ifBlank { t.artwork },
+    saavnId = freshRow.saavnId ?: t.saavnId,
+    encryptedUrl = freshRow.encryptedUrl ?: t.encryptedUrl,
+    previewUrl = freshRow.previewUrl ?: t.previewUrl,
+    has320 = freshRow.has320 ?: t.has320,
+    album = freshRow.album ?: t.album,
+    localUri = freshRow.localUri ?: t.localUri,
+)
+
 interface PlaybackStreamResolver {
     /** Synchronous local resolution (saavn decrypt/preview 320-upgrade, itunes preview). */
     suspend fun resolveSync(track: Track): String? = null
@@ -129,7 +140,7 @@ class PlayableBuilder(
                 }
                 if (pre != null && pre.url.isNotBlank()) {
                     prewarmHits += 1
-                    val withRow = pre.row ?: t
+                    val withRow = pre.row?.let { mergeRescuedRow(t, it) } ?: t
                     out[i] = PlayableRow(withRow.copy(streamUrl = pre.url), pre.url, PlayableOrigin.PREWARM)
                     continue
                 }
@@ -251,15 +262,7 @@ class PlayableBuilder(
                 }?.takeIf { it.isNotBlank() }
             }
             if (freshUrl != null) {
-                val merged = t.copy(
-                    artwork = freshRow.artwork.ifBlank { t.artwork },
-                    saavnId = freshRow.saavnId ?: t.saavnId,
-                    encryptedUrl = freshRow.encryptedUrl ?: t.encryptedUrl,
-                    previewUrl = freshRow.previewUrl ?: t.previewUrl,
-                    has320 = freshRow.has320 ?: t.has320,
-                    album = freshRow.album ?: t.album,
-                    localUri = freshRow.localUri ?: t.localUri,
-                )
+                val merged = mergeRescuedRow(t, freshRow)
                 out[i] = PlayableRow(merged.copy(streamUrl = freshUrl), freshUrl, PlayableOrigin.RESCUE)
             } else {
                 failures += 1

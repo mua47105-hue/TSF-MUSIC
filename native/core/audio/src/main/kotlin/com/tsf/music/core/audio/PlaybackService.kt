@@ -14,6 +14,7 @@ import com.tsf.music.core.model.Track
 import com.tsf.music.core.model.TrackSource
 import com.tsf.music.core.network.clearYtCaches
 import com.tsf.music.core.network.currentNetworkKind
+import com.tsf.music.core.network.getSongById
 import com.tsf.music.core.network.refreshStreamUrl
 import com.tsf.music.core.network.resolveStreamUrl
 import com.tsf.music.core.network.ytRefreshStream
@@ -66,9 +67,14 @@ internal fun SharedPreferences.tsfBooleanValue(key: String, fallback: Boolean): 
  * decrypt/320-upgrade, one by-id rescue, YouTube pool resolves and stale
  * URL recovery with cache invalidation.
  */
-class NetworkPlaybackResolver : PlaybackStreamResolver {
+class NetworkPlaybackResolver(
+    fetchSongById: suspend (String) -> Track? = { id -> getSongById(id) },
+    private val resolveSyncUrl: (Track) -> String? = { track -> resolveStreamUrl(track) },
+) : PlaybackStreamResolver {
+    private val saavnRescue = SaavnRescue(fetchSongById)
+
     override suspend fun resolveSync(track: Track): String? = when (track.source) {
-        TrackSource.SAAVN -> resolveStreamUrl(track)
+        TrackSource.SAAVN -> resolveSyncUrl(track)
         TrackSource.ITUNES -> track.localUri?.takeIf { it.isNotBlank() }
             ?: track.streamUrl?.takeIf { it.isNotBlank() }
             ?: track.previewUrl?.takeIf { it.isNotBlank() }
@@ -76,9 +82,9 @@ class NetworkPlaybackResolver : PlaybackStreamResolver {
     }
 
     override suspend fun rescueSaavn(track: Track): Track? {
-        val id = saavnRescueId(track) ?: return null
-        val fresh = refreshStreamUrl(track.copy(saavnId = id)) ?: return null
-        return track.copy(saavnId = id, streamUrl = fresh)
+        val fresh = saavnRescue.resolveSaavnRow(track) ?: return null
+        val url = resolveSyncUrl(fresh)?.takeIf { it.isNotBlank() } ?: return null
+        return fresh.copy(streamUrl = url)
     }
 
     override suspend fun resolveFresh(track: Track): String? = when (track.source) {
@@ -97,6 +103,22 @@ class NetworkPlaybackResolver : PlaybackStreamResolver {
 
     override suspend fun recoverSaavn(track: Track): String? =
         refreshStreamUrl(track.copy(saavnId = track.saavnId ?: saavnRescueId(track)))
+}
+
+/** Production pre-warm ladder: YT stream resolve, saavn by-id rescue + URL, iTunes sync. */
+fun networkPrewarmResolver(resolver: PlaybackStreamResolver): PrewarmResolver = PrewarmResolver { track ->
+    when (track.source) {
+        TrackSource.YOUTUBE -> resolver.resolveYoutube(track)
+            ?.takeIf { it.isNotBlank() }
+            ?.let { PrewarmResult(it) }
+        TrackSource.SAAVN -> resolver.rescueSaavn(track)
+            ?.let { fresh ->
+                fresh.streamUrl?.takeIf { it.isNotBlank() }?.let { PrewarmResult(it, fresh) }
+            }
+        TrackSource.ITUNES -> resolver.resolveSync(track)
+            ?.takeIf { it.isNotBlank() }
+            ?.let { PrewarmResult(it) }
+    }
 }
 
 /** Download index read from the persisted `tsf.downloads.v1` store. */
@@ -198,14 +220,7 @@ class PlaybackService : MediaSessionService() {
         val downloadIndex = PrefsDownloadIndex(prefs)
 
         prewarm = PrewarmManager(
-            defaultResolver = PrewarmResolver { track ->
-                val url = when (track.source) {
-                    TrackSource.YOUTUBE -> resolver.resolveYoutube(track)
-                    TrackSource.SAAVN -> resolver.resolveSync(track) ?: resolver.resolveFresh(track)
-                    TrackSource.ITUNES -> resolver.resolveSync(track)
-                }
-                url?.takeIf { it.isNotBlank() }?.let { PrewarmResult(it, null) }
-            },
+            defaultResolver = networkPrewarmResolver(resolver),
             dataSaverActive = { prefs.tsfBooleanValue("tsf.dataSaver.v1", false) },
             networkKind = { NetworkKind.fromWire(currentNetworkKind()) },
             rangeFetcher = HttpRangeFetcher,
