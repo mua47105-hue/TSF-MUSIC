@@ -456,6 +456,10 @@ fun PulseApp(
     controller: PlayerController? = null,
     wireContent: (@Composable () -> Unit)? = null,
     searchBackend: PulseSearchBackend? = null,
+    overlayStorage: PulseOverlayStorage? = null,
+    overlayLedger: PulseOverlayStorage? = overlayStorage,
+    mindbeatReady: (suspend () -> Unit)? = null,
+    overlayArtists: List<OnboardingArtist> = OnboardingSpec.ARTIST_SEEDS,
 ) {
     val fallbackController = remember { InMemoryPlayerController() }
     val playerController = controller ?: fallbackController
@@ -1117,6 +1121,16 @@ fun PulseApp(
                 .align(Alignment.BottomCenter)
                 .padding(bottom = if (top == null) MiniSpec.TOAST_BOTTOM_DP.dp else 28.dp),
         )
+
+        if (overlayStorage != null) {
+            PulseOverlayHost(
+                storage = overlayStorage,
+                ledger = overlayLedger ?: overlayStorage,
+                ready = mindbeatReady,
+                catalog = overlayArtists,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
     }
 }
 
