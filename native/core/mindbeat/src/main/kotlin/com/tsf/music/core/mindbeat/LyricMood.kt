@@ -1,0 +1,248 @@
+package com.tsf.music.core.mindbeat
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.Locale
+
+/**
+ * LYRIC MOOD READER (Phase 5) — ported from `src/ai/core/lyricMood.ts`.
+ *
+ * A pure, tiny sentiment read over fetched lyrics: VADER (MIT) carries
+ * English; the hand-curated romanized table carries the catalog's mother
+ * tongue at weight 1.0; the lazy IITB expansion carries HSWN words at
+ * weight 0.6. LRC timestamps + section tags are stripped, repeated lines
+ * are deduped, only valence moves, and the delta is bounded at ±0.25.
+ */
+
+private val LRC_TIMESTAMP = Regex("""\[\d{1,2}:\d{1,2}(?:[.:]\d{1,3})?\]""")
+private val SECTION_TAG = Regex("""\[[^\]]{0,40}\]""")
+private val WORD_SYNC_TAG = Regex("""<\d{1,2}:\d{1,2}(?:[.:]\d{1,3})?>""")
+private val CREDIT_LINE = Regex(
+    """^\s*(作词|作曲|lyrics?\s*[:：]|composer\s*[:：])""",
+    RegexOption.IGNORE_CASE,
+)
+private val LINE_BREAK = Regex("""\r?\n""")
+private val TOKEN_SPLIT = Regex("""[^a-z0-9'\u0900-\u097f]+""")
+private val WHITESPACE = Regex("""\s+""")
+
+data class LyricMood(
+    /** Mean lexicon valence in −1..1. */
+    val score: Double,
+    /** Tokens with a lexicon hit. */
+    val hits: Int,
+    /** Total word tokens read (post-dedup). */
+    val words: Int,
+    /** Lines that survived dedup. */
+    val lines: Int,
+)
+
+/** Strip LRC timestamps and [bracketed] section tags; drop credit lines. */
+fun stripLyricMarkup(raw: String?): List<String> {
+    val out = mutableListOf<String>()
+    for (rawLine in (raw ?: "").split(LINE_BREAK)) {
+        var line = rawLine
+        line = LRC_TIMESTAMP.replace(line, " ")
+        line = SECTION_TAG.replace(line, " ")
+        line = WORD_SYNC_TAG.replace(line, " ")
+        line = line.trim()
+        if (line.isNotEmpty() && !CREDIT_LINE.containsMatchIn(line)) out.add(line)
+    }
+    return out
+}
+
+private fun tokenize(line: String): List<String> {
+    return line.lowercase(Locale.ROOT)
+        .split(TOKEN_SPLIT)
+        .filter { it.length > 1 }
+}
+
+/**
+ * Lexicon score for one token in −1..1. Three tiers, most-trusted first:
+ * hand-curated romanized (1.0) → IITB HSWN (0.6) → VADER English (/4).
+ */
+fun tokenScore(token: String): Double? {
+    val rom = ROMANIZED_MOOD[token]
+    if (rom != null) return rom
+    val iitb = iitbScore(token)
+    if (iitb != null) return clamp(iitb, -1.0, 1.0)
+    val v = VaderLexicon.score(token)
+    if (v != null) return clamp(v / 4.0, -1.0, 1.0)
+    return null
+}
+
+/**
+ * Score the lyrics. Chorus dedup: identical lines count once (first
+ * occurrence keeps order; every repeat after is dropped).
+ */
+fun scoreLyrics(raw: String?): LyricMood? {
+    val lines = stripLyricMarkup(raw)
+    if (lines.isEmpty()) return null
+    val seen = HashSet<String>()
+    var scoreSum = 0.0
+    var hits = 0
+    var words = 0
+    var uniqueLines = 0
+    for (line in lines) {
+        val key = WHITESPACE.replace(line.lowercase(Locale.ROOT), " ").trim()
+        if (!seen.add(key)) continue
+        uniqueLines += 1
+        for (tok in tokenize(line)) {
+            words += 1
+            val s = tokenScore(tok)
+            if (s != null) {
+                hits += 1
+                scoreSum += s
+            }
+        }
+    }
+    if (hits == 0 || words == 0) return LyricMood(0.0, 0, words, uniqueLines)
+    val mean = clamp(scoreSum / hits, -1.0, 1.0)
+    return LyricMood(mean, hits, words, uniqueLines)
+}
+
+/** Lyric read → bounded valence delta; below minHits the read is noise. */
+fun moodToValenceDelta(mood: LyricMood?): Double? {
+    if (mood == null || mood.hits < LyricMoodConfig.MIN_HITS) return null
+    return clamp(mood.score, -1.0, 1.0) * LyricMoodConfig.MAX_DELTA
+}
+
+/**
+ * Blend the lyric delta into a feature estimate. Only valence moves;
+ * energy is byte-identical. Dataset rows keep their ground-truth-ish
+ * carrier source; heuristic bases become 'lyric' at confidence ≥0.6.
+ */
+fun blendLyricValence(base: TrackFeatures, delta: Double): TrackFeatures {
+    if (delta == 0.0) return base
+    return TrackFeatures(
+        energy = base.energy,
+        valence = clamp(base.valence + delta, 0.0, 1.0),
+        tempoClass = base.tempoClass,
+        confidence = maxOf(base.confidence, LyricMoodConfig.CONFIDENCE),
+        source = if (base.source == FeatureSource.DATASET) FeatureSource.DATASET else FeatureSource.LYRIC,
+    )
+}
+
+interface LyricMoodKV {
+    suspend fun get(key: String): Map<String, Double>?
+    suspend fun set(key: String, value: Map<String, Double>)
+}
+
+class MemoryLyricMoodKV : LyricMoodKV {
+    private val lock = Mutex()
+    private val values = LinkedHashMap<String, Map<String, Double>>()
+
+    override suspend fun get(key: String): Map<String, Double>? = lock.withLock {
+        values[key]?.toMap()
+    }
+
+    override suspend fun set(key: String, value: Map<String, Double>) = lock.withLock {
+        values[key] = value.toMap()
+    }
+}
+
+private const val LYRIC_MOOD_KV_KEY = "lyricMoodCache"
+
+/**
+ * Per-recordingKey lyric-delta cache: LRU-1000 with touch-on-write
+ * semantics (re-inserting moves a key to the tail; reads are plain gets
+ * and do not refresh), persisted under kv 'lyricMoodCache' rounded to
+ * three decimals.
+ */
+class LyricMoodCache(
+    private val kv: LyricMoodKV? = null,
+    private val capacity: Int = LyricMoodConfig.CACHE_CAP,
+) {
+    private val entries = LinkedHashMap<String, Double>()
+    private var hydrated = false
+
+    @Volatile
+    private var loadError: Throwable? = null
+
+    @Volatile
+    private var persistError: Throwable? = null
+
+    val size: Int get() = entries.size
+
+    fun get(recordingKey: String): Double? = entries[recordingKey]
+
+    fun snapshot(): Map<String, Double> = LinkedHashMap(entries)
+
+    suspend fun hydrate() {
+        if (hydrated) return
+        hydrated = true
+        val store = kv ?: return
+        try {
+            val stored = store.get(LYRIC_MOOD_KV_KEY)
+            if (stored != null) {
+                for ((key, value) in stored) {
+                    if (value.isFinite()) entries[key] = value
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            loadError = e
+        }
+    }
+
+    /** Cache one delta; returns false when the key/delta is invalid. */
+    fun put(recordingKey: String, delta: Double): Boolean {
+        if (recordingKey.isEmpty() || !delta.isFinite()) return false
+        entries.remove(recordingKey)
+        entries[recordingKey] = delta
+        trim()
+        return true
+    }
+
+    /**
+     * Score fetched lyrics and cache the bounded valence delta. Returns
+     * the delta (or null when below minHits / invalid input).
+     */
+    suspend fun noteLyricsFetched(
+        title: String?,
+        artist: String?,
+        lyricsText: String?,
+    ): Double? {
+        if (title.isNullOrEmpty() || artist.isNullOrEmpty() || lyricsText.isNullOrEmpty()) return null
+        val primaryArtist = artist.split(Regex(""",|&"""))[0].trim()
+        val key = recordingKeyOf(title, primaryArtist)
+        if (key.isEmpty()) return null
+        val delta = moodToValenceDelta(scoreLyrics(lyricsText)) ?: return null
+        put(key, delta)
+        // Persist a full rewrite of the capped map (≤1000 floats), rounded.
+        val store = kv ?: return delta
+        val out = LinkedHashMap<String, Double>(entries.size)
+        for ((k, v) in entries) {
+            out[k] = Math.round(v * 1000.0) / 1000.0
+        }
+        try {
+            store.set(LYRIC_MOOD_KV_KEY, out)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            persistError = e
+        }
+        return delta
+    }
+
+    private fun trim() {
+        while (entries.size > capacity) {
+            val oldest = entries.keys.iterator()
+            if (!oldest.hasNext()) break
+            oldest.next()
+            oldest.remove()
+        }
+    }
+
+    fun loadFailure(): Throwable? = loadError
+
+    fun persistFailure(): Throwable? = persistError
+
+    fun resetForTests() {
+        entries.clear()
+        hydrated = false
+        loadError = null
+        persistError = null
+    }
+}
