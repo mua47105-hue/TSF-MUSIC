@@ -65,6 +65,7 @@ class AbortSignal {
             try {
                 fn()
             } catch (t: Throwable) {
+                if (t is CancellationException) throw t
                 // Abort listeners are best-effort, but never silently swallowed (G8).
                 NetworkRuntime.bestEffortFailure("fetch.abortListener", t)
             }
@@ -184,16 +185,19 @@ suspend fun fetchWithTimeout(
         try {
             timer?.cancel(false)
         } catch (t: Throwable) {
+            if (t is CancellationException) throw t
             NetworkRuntime.bestEffortFailure("fetch.cleanup.timerCancel", t)
         }
         try {
             fetchScope.cancel()
         } catch (t: Throwable) {
+            if (t is CancellationException) throw t
             NetworkRuntime.bestEffortFailure("fetch.cleanup.scopeCancel", t)
         }
         try {
             removeOuter?.invoke()
         } catch (t: Throwable) {
+            if (t is CancellationException) throw t
             NetworkRuntime.bestEffortFailure("fetch.cleanup.abortHandler", t)
         }
     }
@@ -204,6 +208,7 @@ suspend fun fetchWithTimeout(
             try {
                 onSettle?.invoke()
             } catch (t: Throwable) {
+                if (t is CancellationException) throw t
                 NetworkRuntime.bestEffortFailure("fetch.settle.onSettle", t)
             }
             if (cont.isActive) cont.resumeWithException(error)
@@ -259,6 +264,7 @@ suspend fun fetchWithTimeout(
             }
             throw ce
         } catch (t: Throwable) {
+            if (t is CancellationException) throw t
             fail(t)
         }
     }

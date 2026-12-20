@@ -1,5 +1,7 @@
 package com.tsf.music.core.network
 
+import kotlinx.coroutines.CancellationException
+
 import com.tsf.music.core.model.Track
 import com.tsf.music.core.model.TrackSource
 import kotlinx.serialization.json.JsonArray
@@ -23,7 +25,7 @@ suspend fun searchItunes(
         FetchInit(method = "GET", signal = signal),
     )
     if (!res.ok) return emptyList()
-    val root = (runCatching { res.json() }.getOrNull() as? JsonObject) ?: return emptyList()
+    val root = (runCatchingCancellable { res.json() }.getOrNull() as? JsonObject) ?: return emptyList()
     val results = (root["results"] as? JsonArray) ?: return emptyList()
     return results.mapNotNull { e ->
         val r = e as? JsonObject ?: return@mapNotNull null

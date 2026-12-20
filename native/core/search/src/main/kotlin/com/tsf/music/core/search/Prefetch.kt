@@ -1,5 +1,7 @@
 package com.tsf.music.core.search
 
+import kotlinx.coroutines.CancellationException
+
 import com.tsf.music.core.network.AbortController
 import com.tsf.music.core.network.NetworkRuntime
 import kotlinx.coroutines.CoroutineScope
@@ -84,6 +86,7 @@ fun prefetchSearch(query: String, realDeps: EngineDeps? = null) {
             try {
                 engine(q, SearchV2Options(signal = myCtrl.signal, deps = deps))
             } catch (t: Throwable) {
+                if (t is CancellationException) throw t
                 NetworkRuntime.bestEffortFailure("search.prefetch", t)
             } finally {
                 synchronized(prefetchLock) {

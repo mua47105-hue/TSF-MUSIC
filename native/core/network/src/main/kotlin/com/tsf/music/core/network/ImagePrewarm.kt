@@ -120,6 +120,7 @@ fun primeImagePrewarm(queue: List<Track>, activeIndex: Int, now: Long = NetworkR
             try {
                 kotlinx.coroutines.runBlocking { refreshNetworkKind(false) }
             } catch (t: Throwable) {
+                if (t is CancellationException) throw t
                 NetworkRuntime.bestEffortFailure("network.kind.refresh", t)
             }
         }
@@ -137,6 +138,7 @@ fun primeImagePrewarm(queue: List<Track>, activeIndex: Int, now: Long = NetworkR
         try {
             prefetch.prefetch(uri)
         } catch (t: Throwable) {
+            if (t is CancellationException) throw t
             NetworkRuntime.bestEffortFailure("image.prewarm", t)
         }
     }

@@ -1,5 +1,7 @@
 package com.tsf.music.core.mindbeat
 
+import kotlinx.coroutines.CancellationException
+
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -89,6 +91,7 @@ fun loadFeatureTable(): FeatureTable? {
         val loaded = try {
             parseBakedAsset(readClasspathResource(FEATURE_TABLE_RESOURCE))
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             tableLoadError = e
             null
         }

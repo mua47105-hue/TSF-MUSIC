@@ -1,5 +1,7 @@
 package com.tsf.music.core.mindbeat
 
+import kotlinx.coroutines.CancellationException
+
 import com.tsf.music.core.model.EventType
 import com.tsf.music.core.model.ListenGrade
 import com.tsf.music.core.model.ReasonCode
@@ -110,6 +112,7 @@ class EventLedger(
                 }
             }
         } catch (t: Throwable) {
+            if (t is CancellationException) throw t
             onFailure("ledger.init.replayCache", t) // cache is an optimization
         }
     }
@@ -171,6 +174,7 @@ class EventLedger(
             // Close the reconstructed start so the next boot never re-appends it.
             store.appendEvents(listOf(syntheticClose(start)))
         } catch (t: Throwable) {
+            if (t is CancellationException) throw t
             onFailure("ledger.recoverPartialListen", t) // recovery is best-effort — never block boot
         }
     }
@@ -216,10 +220,12 @@ class EventLedger(
                 try {
                     store.deleteHistoricalDaysBefore(now - History.RETENTION_DAYS * DAY_MS)
                 } catch (t: Throwable) {
+                    if (t is CancellationException) throw t
                     onFailure("ledger.historyRetention", t)
                 }
             }
         } catch (t: Throwable) {
+            if (t is CancellationException) throw t
             onFailure("ledger.maybeCompact", t) // compaction failures are non-fatal
         }
     }
@@ -252,6 +258,7 @@ class EventLedger(
                     if (cur.title.isNullOrEmpty() && !l.title.isNullOrEmpty()) cur.title = l.title
                 }
             } catch (t: Throwable) {
+                if (t is CancellationException) throw t
                 // a listen-join failure degrades to the honest Unknown, never blocks
                 onFailure("ledger.fold.listenJoin", t)
             }
@@ -274,6 +281,7 @@ class EventLedger(
                     try {
                         hstore.upsertHistoricalDay(day)
                     } catch (t: Throwable) {
+                        if (t is CancellationException) throw t
                         upsertFailures += 1
                         onFailure("ledger.fold.upsert", t)
                     }
@@ -284,6 +292,7 @@ class EventLedger(
             hstore.setKV(HISTORICAL_WATERMARK, newWatermark)
             return true
         } catch (t: Throwable) {
+            if (t is CancellationException) throw t
             onFailure("ledger.fold", t)
             return false // any fold-setup failure retains the raw events too
         }

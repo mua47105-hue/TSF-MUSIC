@@ -1,5 +1,7 @@
 package com.tsf.music.core.search
 
+import kotlinx.coroutines.CancellationException
+
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -124,6 +126,7 @@ fun restoreLexicon(json: String): Boolean {
         }
         true
     } catch (t: Throwable) {
+        if (t is CancellationException) throw t
         false
     }
 }

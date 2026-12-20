@@ -1,5 +1,7 @@
 package com.tsf.music.core.mindbeat
 
+import kotlinx.coroutines.CancellationException
+
 import com.tsf.music.core.model.SourceSurface
 import com.tsf.music.core.model.Track
 import kotlin.math.ceil
@@ -124,7 +126,7 @@ suspend fun buildDailyMixesV2(
         val freshCandidates = mutableListOf<Candidate>()
         val leadArtist = axis.clusterArtists.firstOrNull()
         if (!leadArtist.isNullOrEmpty()) {
-            val tracks = runCatching { api.search("$leadArtist songs", 10) }.getOrNull()
+            val tracks = runCatchingCancellable { api.search("$leadArtist songs", 10) }.getOrNull()
             if (tracks != null) {
                 tracks.forEach { trackById[it.id] = it }
                 val unheard = tracks.filter { !serveRecency.containsKey(it.id) }
@@ -279,6 +281,7 @@ class DailyMixesCache(
             }
             mixes
         } catch (t: Throwable) {
+            if (t is CancellationException) throw t
             entry?.mixes ?: emptyList()
         }
     }

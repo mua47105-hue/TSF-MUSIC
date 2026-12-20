@@ -53,6 +53,7 @@ suspend fun initSearchEngine(
         val snap = try {
             deps.kvGet<String>(SNAPSHOT_KEY)
         } catch (t: Throwable) {
+            if (t is CancellationException) throw t
             NetworkRuntime.bestEffortFailure("search.engine.initSnapshot", t)
             null
         }
@@ -69,6 +70,7 @@ private fun persistLexicon(deps: LearnDeps) {
         try {
             deps.kvSet(SNAPSHOT_KEY, snapshotLexicon())
         } catch (t: Throwable) {
+            if (t is CancellationException) throw t
             NetworkRuntime.bestEffortFailure("search.engine.persistLexicon", t)
         }
     }
@@ -115,18 +117,21 @@ suspend fun searchMusicV2(
                 val engagement = try {
                     engagementForQuery(deps, plan.normalized)
                 } catch (t: Throwable) {
+                    if (t is CancellationException) throw t
                     NetworkRuntime.bestEffortFailure("search.engine.engagement", t)
                     emptyMap()
                 }
                 val muted = try {
                     deps.mutedArtists()
                 } catch (t: Throwable) {
+                    if (t is CancellationException) throw t
                     NetworkRuntime.bestEffortFailure("search.engine.muted", t)
                     emptySet()
                 }
                 val resolved = try {
                     recallResolve(deps, plan.normalized)
                 } catch (t: Throwable) {
+                    if (t is CancellationException) throw t
                     NetworkRuntime.bestEffortFailure("search.engine.recall", t)
                     null
                 }
@@ -225,6 +230,7 @@ suspend fun searchMusicV2(
                     val v = try {
                         deps.artistAffinity(key)
                     } catch (t: Throwable) {
+                        if (t is CancellationException) throw t
                         NetworkRuntime.bestEffortFailure("search.engine.affinity", t)
                         0.0
                     }

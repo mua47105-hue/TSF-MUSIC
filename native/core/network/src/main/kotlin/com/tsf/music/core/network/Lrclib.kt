@@ -70,7 +70,8 @@ private fun enc(s: String): String = URLEncoder.encode(s, "UTF-8")
 private fun parseRows(root: String): List<JsonObject>? {
     val parsed = try {
         kotlinx.serialization.json.Json.parseToJsonElement(root)
-    } catch (_: Exception) {
+    } catch (caught: Exception) {
+        if (caught is CancellationException) throw caught
         return null
     }
     val arr = parsed as? JsonArray ?: return null

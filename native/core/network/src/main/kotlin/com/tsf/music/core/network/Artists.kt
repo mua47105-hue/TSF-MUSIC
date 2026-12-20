@@ -1,5 +1,7 @@
 package com.tsf.music.core.network
 
+import kotlinx.coroutines.CancellationException
+
 import com.tsf.music.core.model.BoundedLruMap
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -140,6 +142,7 @@ suspend fun searchSaavnArtists(query: String, limit: Int = 24): List<ArtistInfo>
             if (out.size >= limit) break
         }
     } catch (t: Throwable) {
+        if (t is CancellationException) throw t
         NetworkRuntime.bestEffortFailure("artist.searchAutocomplete", t)
     }
     return out
@@ -158,6 +161,7 @@ suspend fun getArtistPhoto(artistId: String?): String {
         ) as? JsonObject
         url = sanitizeArtistImage(data?.str("image"))
     } catch (t: Throwable) {
+        if (t is CancellationException) throw t
         NetworkRuntime.bestEffortFailure("artist.photo", t)
     }
     photoCache.set(artistId, url)
@@ -192,6 +196,7 @@ private suspend fun deepScanArtist(name: String): DeepScan {
             }
         }
     } catch (t: Throwable) {
+        if (t is CancellationException) throw t
         NetworkRuntime.bestEffortFailure("artist.deepScan", t)
     }
     return DeepScan(image, id)
@@ -203,7 +208,8 @@ private suspend fun autocompleteArtistImage(name: String): String {
         val list = (data?.obj("artists")?.get("data") as? JsonArray)?.mapNotNull { it as? JsonObject } ?: emptyList()
         val hit = list.firstOrNull { norm(it.str("title") ?: "") == norm(name) }
         if (hit != null) sanitizeArtistImage(hit.str("image")) else ""
-    } catch (_: Throwable) {
+    } catch (caught: Throwable) {
+        if (caught is CancellationException) throw caught
         ""
     }
 }

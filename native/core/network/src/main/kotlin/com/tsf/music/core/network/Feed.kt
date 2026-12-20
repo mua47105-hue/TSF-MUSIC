@@ -1,5 +1,7 @@
 package com.tsf.music.core.network
 
+import kotlinx.coroutines.CancellationException
+
 import com.tsf.music.core.model.Collection
 import com.tsf.music.core.model.SafetyFilter
 import com.tsf.music.core.model.Track
@@ -129,7 +131,8 @@ class EndlessFeedPager(
             if (current == null || current.first != songCursor.queryIdx) {
                 val dyn = try {
                     gen()
-                } catch (_: Throwable) {
+                } catch (caught: Throwable) {
+                    if (caught is CancellationException) throw caught
                     emptyList()
                 }
                 val ladder = if (dyn.isNotEmpty()) dyn else songLadder
@@ -187,7 +190,8 @@ class EndlessFeedPager(
             val q = activeLadder[songCursor.queryIdx % activeLadder.size]
             val page = try {
                 fetchers.searchSongs(q, songCursor.page, signal)
-            } catch (_: Throwable) {
+            } catch (caught: Throwable) {
+                if (caught is CancellationException) throw caught
                 return PullOutcome.Error
             }
             val rows = SafetyFilter.filterClean(page)
@@ -220,7 +224,8 @@ class EndlessFeedPager(
             val q = albumLadder[albumCursor.queryIdx % albumLadder.size]
             val page = try {
                 fetchers.searchAlbums(q, albumCursor.page, signal)
-            } catch (_: Throwable) {
+            } catch (caught: Throwable) {
+                if (caught is CancellationException) throw caught
                 return PullOutcome.Error
             }
             val freshRows = ArrayList<Collection>()

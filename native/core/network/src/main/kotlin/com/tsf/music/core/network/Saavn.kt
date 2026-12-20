@@ -72,6 +72,7 @@ suspend fun saavnGet(
     try {
         return Json.parseToJsonElement(text.substring(from))
     } catch (e: Throwable) {
+        if (e is CancellationException) throw e
         throw FetchException("saavn: invalid json")
     }
 }
@@ -85,7 +86,8 @@ fun decryptMediaUrl(encrypted: String?): String? {
         val bytes = cipher.doFinal(java.util.Base64.getDecoder().decode(encrypted))
         val url = String(bytes, Charsets.UTF_8)
         if (url.startsWith("http")) url else null
-    } catch (_: Throwable) {
+    } catch (caught: Throwable) {
+        if (caught is CancellationException) throw caught
         null
     }
 }
@@ -120,7 +122,8 @@ suspend fun refreshStreamUrl(track: Track): String? {
         val has320 = moreInfo.str("320kbps") == "true" || song.str("320kbps") == "true"
         if (!has320 || dataSaverActive()) fresh
         else fresh.replace("_96.mp4", "_320.mp4").replace("_160.mp4", "_320.mp4")
-    } catch (_: Throwable) {
+    } catch (caught: Throwable) {
+        if (caught is CancellationException) throw caught
         null
     }
 }
@@ -366,7 +369,8 @@ suspend fun searchAlbumResults(
             val id = r["id"]?.strOrNull() ?: return@mapNotNull null
             AlbumSearchRow(id, r.str("title") ?: "", r["music"]?.strOrNull())
         }
-    } catch (_: Throwable) {
+    } catch (caught: Throwable) {
+        if (caught is CancellationException) throw caught
         emptyList()
     }
 }
@@ -396,7 +400,8 @@ suspend fun searchAlbumCollections(
                 kind = CollectionKind.ALBUM,
             )
         }.filter { collectionIsClean(it) }
-    } catch (_: Throwable) {
+    } catch (caught: Throwable) {
+        if (caught is CancellationException) throw caught
         emptyList()
     }
 }
@@ -421,7 +426,8 @@ suspend fun getAlbumTracks(albumId: String, title: String? = null): List<Track> 
                 val t = (it as? JsonObject)?.str("title") ?: ""
                 !SAMPLE_TRAILER_RE.containsMatchIn(t)
             }.mapNotNull { mapSaavnElem(it) }
-        } catch (_: Throwable) {
+        } catch (caught: Throwable) {
+            if (caught is CancellationException) throw caught
             emptyList()
         }
     }
@@ -432,7 +438,8 @@ suspend fun getAlbumTracks(albumId: String, title: String? = null): List<Track> 
     if (!title.isNullOrBlank()) {
         val candidates = try {
             searchAlbumResults(title, 5)
-        } catch (_: Throwable) {
+        } catch (caught: Throwable) {
+            if (caught is CancellationException) throw caught
             emptyList()
         }
         candidates.take(3).forEach { cand ->
@@ -506,13 +513,15 @@ suspend fun getArtistCatalog(rawName: String, limit: Int = 60): ArtistCatalog {
         rawRows = ((data as? JsonObject)?.get("results") as? JsonArray)?.mapNotNull { it as? JsonObject } ?: emptyList()
         seed = dedupeRecordings(rawRows.mapNotNull(::mapSaavnSong)).toMutableList()
     } catch (t: Throwable) {
+        if (t is CancellationException) throw t
         NetworkRuntime.bestEffortFailure("saavn.artistCatalog.seed", t)
     }
     var matched = seed.filter { artistNameMatches(it.artist, needle) }
     if (matched.isEmpty() && primary != rawName.trim()) {
         val alt = try {
             searchSaavn(rawName.trim(), 40)
-        } catch (_: Throwable) {
+        } catch (caught: Throwable) {
+            if (caught is CancellationException) throw caught
             emptyList()
         }
         seed.addAll(alt)
@@ -537,6 +546,7 @@ suspend fun getArtistCatalog(rawName: String, limit: Int = 60): ArtistCatalog {
             if (artistId != null) break
         }
     } catch (t: Throwable) {
+        if (t is CancellationException) throw t
         NetworkRuntime.bestEffortFailure("saavn.artistCatalog.idLookup", t)
     }
 
@@ -552,7 +562,8 @@ suspend fun getArtistCatalog(rawName: String, limit: Int = 60): ArtistCatalog {
 
     val page = try {
         saavnGet(mapOf("__call" to "artist.getArtistPageDetails", "artistId" to artistId)) as? JsonObject
-    } catch (_: Throwable) {
+    } catch (caught: Throwable) {
+        if (caught is CancellationException) throw caught
         null
     }
     val topRaw = (page?.get("topSongs") as? JsonArray)?.mapNotNull { it as? JsonObject } ?: emptyList()
@@ -589,7 +600,8 @@ suspend fun getArtistCatalog(rawName: String, limit: Int = 60): ArtistCatalog {
             val lists = dedicatedIds.map { id ->
                 try {
                     getCollectionTracks(id)
-                } catch (_: Throwable) {
+                } catch (caught: Throwable) {
+                    if (caught is CancellationException) throw caught
                     emptyList()
                 }
             }.flatten()
@@ -609,7 +621,8 @@ suspend fun getArtistCatalog(rawName: String, limit: Int = 60): ArtistCatalog {
 suspend fun getTrending(limit: Int = 14): List<Track> {
     val charts = try {
         getCharts()
-    } catch (_: Throwable) {
+    } catch (caught: Throwable) {
+        if (caught is CancellationException) throw caught
         emptyList()
     }
     for (chart in charts) {
@@ -618,6 +631,7 @@ suspend fun getTrending(limit: Int = 14): List<Track> {
             val clean = dedupeRecordings(SafetyFilter.filterClean(tracks))
             if (clean.size >= 5) return clean.take(limit)
         } catch (t: Throwable) {
+            if (t is CancellationException) throw t
             NetworkRuntime.bestEffortFailure("saavn.trending.chart", t)
         }
     }
@@ -682,7 +696,8 @@ suspend fun getSongById(songId: String, signal: AbortSignal? = null): Track? {
             else -> emptyList()
         }
         songs.firstOrNull()?.let { mapSaavnElem(it) }
-    } catch (_: Throwable) {
+    } catch (caught: Throwable) {
+        if (caught is CancellationException) throw caught
         null
     }
 }

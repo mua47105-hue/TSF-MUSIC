@@ -1,5 +1,7 @@
 package com.tsf.music.core.network
 
+import kotlinx.coroutines.CancellationException
+
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -66,13 +68,15 @@ suspend fun loadCipherCache(
 ): CipherCacheEntry? {
     val raw = try {
         deps.getRaw(cipherCacheKey(jsPath))
-    } catch (_: Throwable) {
+    } catch (caught: Throwable) {
+        if (caught is CancellationException) throw caught
         return null
     }
     if (raw.isNullOrEmpty()) return null
     val parsed = try {
         Json.parseToJsonElement(raw) as? JsonObject
-    } catch (_: Throwable) {
+    } catch (caught: Throwable) {
+        if (caught is CancellationException) throw caught
         return null
     } ?: return null
     val bodyEl = parsed["body"] as? JsonPrimitive ?: return null

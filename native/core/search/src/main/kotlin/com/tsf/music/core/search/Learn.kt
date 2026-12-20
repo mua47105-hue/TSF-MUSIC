@@ -1,5 +1,7 @@
 package com.tsf.music.core.search
 
+import kotlinx.coroutines.CancellationException
+
 import com.tsf.music.core.model.Track
 import com.tsf.music.core.network.NetworkRuntime
 import kotlin.math.exp
@@ -74,6 +76,7 @@ suspend fun rememberResolve(
         }
         deps.kvSet(FRAGMENT_KEY, map)
     } catch (t: Throwable) {
+        if (t is CancellationException) throw t
         NetworkRuntime.bestEffortFailure("search.learn.rememberResolve", t)
     }
 }
@@ -87,6 +90,7 @@ suspend fun recallResolve(
         val map = deps.kvGet<Map<String, ResolvedFragment>>(FRAGMENT_KEY) ?: emptyMap()
         map[normalizedQuery]
     } catch (t: Throwable) {
+        if (t is CancellationException) throw t
         NetworkRuntime.bestEffortFailure("search.learn.recallResolve", t)
         null
     }
@@ -118,6 +122,7 @@ suspend fun engagementForQuery(
         }
         out
     } catch (t: Throwable) {
+        if (t is CancellationException) throw t
         NetworkRuntime.bestEffortFailure("search.learn.engagementForQuery", t)
         emptyMap()
     }

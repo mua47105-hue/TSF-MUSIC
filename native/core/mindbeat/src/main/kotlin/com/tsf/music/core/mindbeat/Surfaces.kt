@@ -1,5 +1,7 @@
 package com.tsf.music.core.mindbeat
 
+import kotlinx.coroutines.CancellationException
+
 import com.tsf.music.core.model.SourceSurface
 import com.tsf.music.core.model.Track
 
@@ -55,6 +57,7 @@ suspend fun searchCandidates(
     return try {
         api.search(query, limit).map { toCandidate(it, pool) }
     } catch (t: Throwable) {
+        if (t is CancellationException) throw t
         emptyList()
     }
 }
@@ -68,6 +71,7 @@ suspend fun artistCandidates(
     return try {
         api.artistTracks(artist, limit).map { toCandidate(it, pool) }
     } catch (t: Throwable) {
+        if (t is CancellationException) throw t
         emptyList()
     }
 }

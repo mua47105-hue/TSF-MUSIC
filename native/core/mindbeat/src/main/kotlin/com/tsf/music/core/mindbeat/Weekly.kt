@@ -1,5 +1,7 @@
 package com.tsf.music.core.mindbeat
 
+import kotlinx.coroutines.CancellationException
+
 import com.tsf.music.core.model.SafetyFilter
 import com.tsf.music.core.model.SourceSurface
 import com.tsf.music.core.model.Track
@@ -128,7 +130,7 @@ suspend fun buildWeeklyCrate(
     // Core pool (35%): the anchors' own catalogs.
     val coreCandidates = mutableListOf<Candidate>()
     for (a in anchors.take(4)) {
-        runCatching { api.artistTracks(a, 10) }.getOrNull()?.let { tracks ->
+        runCatchingCancellable { api.artistTracks(a, 10) }.getOrNull()?.let { tracks ->
             tracks.forEach { trackById[it.id] = it }
             coreCandidates.addAll(tracks.map { surfaceCandidate(it, CandidatePool.AFFINITY) })
         }
@@ -147,7 +149,7 @@ suspend fun buildWeeklyCrate(
         }
     }
     for (a in neighborArtists.take(5)) {
-        runCatching { api.artistTracks(a, 8) }.getOrNull()?.let { tracks ->
+        runCatchingCancellable { api.artistTracks(a, 8) }.getOrNull()?.let { tracks ->
             tracks.forEach { trackById[it.id] = it }
             bridgeCandidates.addAll(tracks.map { surfaceCandidate(it, CandidatePool.NEIGHBORHOOD) })
         }
@@ -157,7 +159,7 @@ suspend fun buildWeeklyCrate(
     val freshCandidates = mutableListOf<Candidate>()
     val knownArtists = profile.artists.keys.map { it.lowercase() }.toSet()
     for (a in anchors.take(2)) {
-        runCatching { api.search("$a songs", 12) }.getOrNull()?.let { tracks ->
+        runCatchingCancellable { api.search("$a songs", 12) }.getOrNull()?.let { tracks ->
             tracks.forEach { trackById[it.id] = it }
             val unheard = tracks.filter {
                 !heardIds.contains(it.id) && !serveRecency.containsKey(it.id)

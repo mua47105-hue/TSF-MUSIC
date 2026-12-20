@@ -1,5 +1,7 @@
 package com.tsf.music.core.search
 
+import kotlinx.coroutines.CancellationException
+
 import com.tsf.music.core.model.RescueRung
 import com.tsf.music.core.model.Track
 import com.tsf.music.core.model.reconcileRecordings
@@ -161,6 +163,7 @@ suspend fun verifyLyrics(
                 val lyrics = try {
                     fetchPlainLyrics(row.title, artist, signal)
                 } catch (t: Throwable) {
+                    if (t is CancellationException) throw t
                     NetworkRuntime.bestEffortFailure("search.verify.lyrics", t)
                     null
                 }

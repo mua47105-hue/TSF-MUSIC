@@ -1,5 +1,7 @@
 package com.tsf.music.core.mindbeat
 
+import kotlinx.coroutines.CancellationException
+
 import com.tsf.music.core.model.ReasonCode
 import com.tsf.music.core.model.SourceSurface
 import com.tsf.music.core.model.Track
@@ -142,6 +144,7 @@ class OnTheRiseCache(
             entry = Entry(now, card)
             card
         } catch (t: Throwable) {
+            if (t is CancellationException) throw t
             entry?.card
         }
     }

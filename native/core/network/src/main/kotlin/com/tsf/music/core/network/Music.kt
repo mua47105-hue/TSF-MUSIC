@@ -117,7 +117,8 @@ suspend fun recallResolve(deps: SearchLearnDeps, normalizedQuery: String): Resol
             artist = artist,
             at = o["at"]?.longOrNullLenient() ?: 0L,
         )
-    } catch (_: Throwable) {
+    } catch (caught: Throwable) {
+        if (caught is CancellationException) throw caught
         null
     }
 }
@@ -142,7 +143,8 @@ suspend fun engagementForQuery(
             out[e.trackId] = minOf(1.2, (out[e.trackId] ?: 0.0) + 0.6 * decay)
         }
         out
-    } catch (_: Throwable) {
+    } catch (caught: Throwable) {
+        if (caught is CancellationException) throw caught
         emptyMap()
     }
 }
@@ -211,7 +213,8 @@ private suspend fun retrieve(
     if (existing != null) {
         val tracks = try {
             existing.await().flatten()
-        } catch (_: Throwable) {
+        } catch (caught: Throwable) {
+            if (caught is CancellationException) throw caught
             emptyList()
         }
         return RetrievalResult(pools = listOf(Pool("cache", tracks)), cacheHit = true)
@@ -650,7 +653,8 @@ private suspend fun rungYoutube(plan: SearchPlan, deadline: Long, signal: AbortS
     if (q.isEmpty()) return emptyList()
     val res = try {
         ytSearchMusic(q, 10, signal)
-    } catch (_: Throwable) {
+    } catch (caught: Throwable) {
+        if (caught is CancellationException) throw caught
         return emptyList()
     }
     val verified = bestFirst(
@@ -662,7 +666,8 @@ private suspend fun rungYoutube(plan: SearchPlan, deadline: Long, signal: AbortS
         val out = try {
             val id = t.youtubeId ?: if (t.id.startsWith("yt-")) t.id.substring(3) else ""
             ytResolveStream(id, signal)
-        } catch (_: Throwable) {
+        } catch (caught: Throwable) {
+            if (caught is CancellationException) throw caught
             ResolveOutcome(false, reason = "network")
         }
         if (out.ok && !out.audio?.url.isNullOrEmpty()) {
@@ -682,7 +687,8 @@ private suspend fun rungItunes(plan: SearchPlan, deadline: Long, signal: AbortSi
     if (q.isEmpty()) return emptyList()
     val rows = try {
         searchItunes(q, 10, signal)
-    } catch (_: Throwable) {
+    } catch (caught: Throwable) {
+        if (caught is CancellationException) throw caught
         return emptyList()
     }
     return rows.filter { verifyRescueRow(plan, it) }.map { markRescue(it, RescueRung.ITUNES) }
@@ -694,7 +700,8 @@ private suspend fun rungVariant(plan: SearchPlan, deadline: Long, signal: AbortS
         val q = if (plan.artistTokens.isNotEmpty()) "$v ${plan.artistTokens.joinToString(" ")}" else v
         val rows = try {
             searchSaavn(q, 15, signal)
-        } catch (_: Throwable) {
+        } catch (caught: Throwable) {
+            if (caught is CancellationException) throw caught
             emptyList()
         }
         val verified = rows.filter { verifyRescueRow(plan, it) && rescueRowAuthoritative(plan, it) }
@@ -708,14 +715,16 @@ private suspend fun rungAlbum(plan: SearchPlan, deadline: Long, signal: AbortSig
     val q = if (plan.artistTokens.isNotEmpty()) plan.artistTokens.joinToString(" ") else plan.titleTokens.joinToString(" ")
     val albums = try {
         searchAlbumResults(q, 3, signal)
-    } catch (_: Throwable) {
+    } catch (caught: Throwable) {
+        if (caught is CancellationException) throw caught
         emptyList()
     }
     for (alb in albums.take(3)) {
         if (NetworkRuntime.nowMs() >= deadline) break
         val tracks = try {
             getAlbumTracks(alb.id)
-        } catch (_: Throwable) {
+        } catch (caught: Throwable) {
+            if (caught is CancellationException) throw caught
             emptyList()
         }
         val verified = tracks.filter { verifyRescueRow(plan, it) && rescueRowAuthoritative(plan, it) }
@@ -816,7 +825,8 @@ suspend fun searchMusicV2(query: String, opts: SearchV2Options = SearchV2Options
             val eng = engagementForQuery(deps, plan.normalized)
             val muted = try {
                 deps.mutedArtists()
-            } catch (_: Throwable) {
+            } catch (caught: Throwable) {
+                if (caught is CancellationException) throw caught
                 emptySet()
             }
             val resolved = recallResolve(deps, plan.normalized)
@@ -884,7 +894,8 @@ suspend fun searchMusicV2(query: String, opts: SearchV2Options = SearchV2Options
                 if (!affinity.containsKey(key)) {
                     val v = try {
                         deps.artistAffinity(key)
-                    } catch (_: Throwable) {
+                    } catch (caught: Throwable) {
+                        if (caught is CancellationException) throw caught
                         0.0
                     }
                     if (v > 0) affinity[key] = v
@@ -1125,14 +1136,16 @@ suspend fun searchMusic(query: String): SearchResult {
 
     val saavn = try {
         searchSaavn(trimmed)
-    } catch (_: Throwable) {
+    } catch (caught: Throwable) {
+        if (caught is CancellationException) throw caught
         emptyList()
     }
     if (saavn.size >= 8) return SearchResult(saavn, false)
 
     val itunes = try {
         searchItunes(trimmed)
-    } catch (_: Throwable) {
+    } catch (caught: Throwable) {
+        if (caught is CancellationException) throw caught
         emptyList()
     }
     val seen = saavn.map(::dedupeKey).toMutableSet()

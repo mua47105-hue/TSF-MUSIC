@@ -1,5 +1,7 @@
 package com.tsf.music.core.mindbeat
 
+import kotlinx.coroutines.CancellationException
+
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -45,6 +47,7 @@ object VaderLexicon {
             table = try {
                 parseNumberLexiconResource("vader_lexicon.json")
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 loadError = e
                 null
             }
@@ -93,6 +96,7 @@ object HindiLexicon {
             table = try {
                 parseNumberLexiconResource("hindi_lexicon_iitb.json")
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 loadError = e
                 null
             }
