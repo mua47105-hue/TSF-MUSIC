@@ -6,9 +6,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertWidthIsEqualTo
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -821,6 +823,42 @@ class AiScreensRobolectricTest {
         compose.onNodeWithTag("genre-bollywood").assertExists().performClick()
         assertEquals(listOf("bollywood"), played)
         compose.onNodeWithTag("genre-metal").assertExists()
+    }
+
+    @Test
+    @DisplayName("F26: Genre Explorer back control is the shipped bare 34dp square")
+    fun F26GenreBackControlIsBare34Square() {
+        var backs = 0
+        compose.setContent {
+            GenreExplorerScreen(onBack = { backs += 1 })
+        }
+        compose.onNodeWithTag("genre-back")
+            .assertWidthIsEqualTo(34.dp)
+            .assertHeightIsEqualTo(34.dp)
+            .performClick()
+        assertEquals(1, backs)
+    }
+
+    @Test
+    @DisplayName("F21: Stats topBar Taste DNA control is the shipped 38dp brutal square")
+    fun F21StatsTasteDnaTopBarControlIs38Square() {
+        var tasteOpened = 0
+        compose.setContent {
+            StatsScreen(
+                state = StatsUiState(
+                    stats = statsFixture(),
+                    rewind = RewindUiState.Empty,
+                    radar = null,
+                ),
+                onBack = {},
+                onOpenTaste = { tasteOpened += 1 },
+            )
+        }
+        compose.onNodeWithTag("stats-taste-btn")
+            .assertWidthIsEqualTo(38.dp)
+            .assertHeightIsEqualTo(38.dp)
+            .performClick()
+        assertEquals(1, tasteOpened)
     }
 
     @Test

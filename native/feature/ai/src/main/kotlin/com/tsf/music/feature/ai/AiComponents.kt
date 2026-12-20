@@ -127,12 +127,19 @@ internal fun AiScreenSurface(
     }
 }
 
-/** 38×38 brutal back square (shadow 0, pressOffset 1) — PULSE stack chrome. */
+/**
+ * Brutal back square (shadow 0, pressOffset 1) — PULSE stack chrome.
+ *
+ * TS uses a 38×38 bordered square on Stats/AI/Premium, but Genre Explorer
+ * wraps a bare 34×34 chevron in Brutal with no border or paper fill.
+ */
 @Composable
 internal fun AiBackButton(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     tag: String = "ai-back",
+    size: Dp = 38.dp,
+    bordered: Boolean = true,
 ) {
     Brutal(
         onClick = onBack,
@@ -143,9 +150,16 @@ internal fun AiBackButton(
     ) {
         Box(
             modifier = Modifier
-                .size(38.dp)
-                .border(2.dp, PulseColors.ink)
-                .background(PulseColors.paper)
+                .size(size)
+                .then(
+                    if (bordered) {
+                        Modifier
+                            .border(2.dp, PulseColors.ink)
+                            .background(PulseColors.paper)
+                    } else {
+                        Modifier
+                    },
+                )
                 .semantics { contentDescription = AiSpec.BACK_LABEL },
             contentAlignment = Alignment.Center,
         ) {

@@ -78,7 +78,13 @@ fun GenreExplorerScreen(
                 .padding(horizontal = 18.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            AiBackButton(onBack = onBack, tag = "genre-back")
+            // TS `styles.chevBtn`: a bare 34×34 Brutal chevron (no border/fill).
+            AiBackButton(
+                onBack = onBack,
+                tag = "genre-back",
+                size = 34.dp,
+                bordered = false,
+            )
             Column(modifier = Modifier.padding(start = 12.dp)) {
                 Text(
                     text = GenreExplorerSpec.MAP_HEADER.uppercase(Locale.ROOT),

@@ -84,12 +84,32 @@ fun StatsScreen(
                 bold = true,
                 letterSpacing = 2.sp,
             )
-            AiButton(
-                text = "DNA",
+            // TS `styles.chevBtn`: a 38×38 bordered brutal square with the
+            // fingerprint entry into Taste DNA (the native label is DNA).
+            Brutal(
                 onClick = onOpenTaste,
-                testTag = "stats-taste-btn",
+                modifier = Modifier.testTag("stats-taste-btn"),
                 shadow = 0.dp,
-            )
+                pressOffset = 1.dp,
+                haptic = true,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .border(2.dp, PulseColors.ink)
+                        .background(PulseColors.paper)
+                        .semantics { contentDescription = StatsSpec.DNA_ENTRY_TITLE },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    MonoText(
+                        text = "DNA",
+                        size = 9.sp,
+                        color = PulseColors.ink,
+                        bold = true,
+                        letterSpacing = 1.sp,
+                    )
+                }
+            }
         }
 
         if (state.loading) {
