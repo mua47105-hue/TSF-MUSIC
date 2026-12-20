@@ -1,5 +1,7 @@
 package com.tsf.music.feature.ai
 
+import com.tsf.music.core.model.Track
+import kotlinx.coroutines.CancellationException
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
@@ -62,6 +64,43 @@ fun genrePlayToast(outcome: GenrePlayOutcome): String = when (outcome) {
     is GenrePlayOutcome.NoRows -> GenreExplorerSpec.noRowsMessage(outcome.genre)
     is GenrePlayOutcome.QueueFailed -> GenreExplorerSpec.queueFailedMessage(outcome.genre)
     GenrePlayOutcome.Caught -> GenreExplorerSpec.MAP_QUIET
+}
+
+/**
+ * Host-side async surface for a genre tap, mirroring the shipped
+ * `src/screens/GenreExplorer.tsx` `playGenre` call graph:
+ * `searchSaavnClean("${genre} songs", rowsPerGenre)` then `playQueue(rows, 0)`
+ * returning the RESOLVED row count. The screen owns the busy guard and the
+ * exact per-outcome toast; the host owns the catalog search and queue.
+ */
+interface GenrePlaybackHost {
+    suspend fun searchRows(query: String, limit: Int): List<Track>
+    suspend fun playQueue(tracks: List<Track>, startIndex: Int): Int
+}
+
+/**
+ * Exact genre-tap lifecycle (F26): clean search → empty rows = [GenrePlayOutcome.NoRows];
+ * zero resolved queue entries = [GenrePlayOutcome.QueueFailed]; positive resolved count =
+ * [GenrePlayOutcome.Queued]; any other failure = [GenrePlayOutcome.Caught].
+ * [CancellationException] is never swallowed.
+ */
+suspend fun playGenreOutcome(
+    genre: String,
+    host: GenrePlaybackHost,
+): GenrePlayOutcome {
+    return try {
+        val rows = host.searchRows("$genre songs", GenreExplorerSpec.ROWS_PER_GENRE)
+        if (rows.isEmpty()) {
+            GenrePlayOutcome.NoRows(genre)
+        } else {
+            val queued = host.playQueue(rows, 0)
+            if (queued <= 0) GenrePlayOutcome.QueueFailed(genre) else GenrePlayOutcome.Queued(genre, queued)
+        }
+    } catch (c: CancellationException) {
+        throw c
+    } catch (_: Throwable) {
+        GenrePlayOutcome.Caught
+    }
 }
 
 data class GenrePrior(val energy: Double, val valence: Double)

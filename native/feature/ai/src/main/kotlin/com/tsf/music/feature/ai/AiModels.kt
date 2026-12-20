@@ -9,6 +9,7 @@ import com.tsf.music.core.model.PlayCountEntry
 import com.tsf.music.core.model.ReasonCode
 import com.tsf.music.core.model.TopArtist
 import com.tsf.music.core.model.Track
+import kotlinx.coroutines.CancellationException
 import kotlin.math.PI
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -743,6 +744,93 @@ sealed interface DecadeRadioOutcome {
         val undated: Int = 0,
     ) : DecadeRadioOutcome
     data object Caught : DecadeRadioOutcome
+}
+
+/** Deterministic decade radio resolution returned by the host catalog ladder. */
+data class DecadeRadioMix(
+    val decadeStart: Int,
+    val exact: String,
+    val thin: Boolean,
+    val tracks: List<Track>,
+)
+
+/**
+ * Host-side async surface for the F21 session-resume and decade-radio flows,
+ * mirroring the shipped `src/screens/StatsScreen.tsx` call graph. The screen
+ * owns the busy guard, playQueue(rows, 0) resolution count, undated-row count
+ * and exact per-outcome toast; the host owns session brain + catalog lookups.
+ */
+interface StatsPlaybackHost {
+    suspend fun resumeSession(sessionId: String): List<Track>?
+    suspend fun playQueue(tracks: List<Track>, startIndex: Int): Int
+    suspend fun isBrainDisabled(): Boolean
+    suspend fun decadeRadio(year: Int): DecadeRadioMix
+}
+
+/**
+ * Exact session-resume lifecycle (F21): null mix = lost spine; zero resolved
+ * entries = playback failed; positive resolved count = resumed. Any other
+ * failure maps to the honest caught toast; [CancellationException] propagates.
+ */
+suspend fun resolveSessionResumeOutcome(
+    sessionId: String,
+    host: StatsPlaybackHost,
+): SessionResumeOutcome {
+    return try {
+        val mix = host.resumeSession(sessionId)
+        if (mix == null) {
+            SessionResumeOutcome.LostSpine
+        } else {
+            val queued = host.playQueue(mix, 0)
+            if (queued <= 0) SessionResumeOutcome.PlaybackFailed else SessionResumeOutcome.Resumed(queued)
+        }
+    } catch (c: CancellationException) {
+        throw c
+    } catch (_: Throwable) {
+        SessionResumeOutcome.Caught
+    }
+}
+
+/**
+ * Exact decade-radio lifecycle (F21): the kill switch is checked fresh before
+ * dialing; empty tracks = too-thin ladder; zero resolved queue entries = playback
+ * failed; otherwise the success copy carries the resolved count, thin flag and
+ * undated-track count. [CancellationException] propagates.
+ */
+suspend fun resolveDecadeRadioOutcome(
+    year: Int,
+    host: StatsPlaybackHost,
+): DecadeRadioOutcome {
+    return try {
+        if (host.isBrainDisabled()) {
+            DecadeRadioOutcome.BrainOff
+        } else {
+            val mix = host.decadeRadio(year)
+            if (mix.tracks.isEmpty()) {
+                DecadeRadioOutcome.Thin(mix.exact)
+            } else {
+                val queued = host.playQueue(mix.tracks, 0)
+                if (queued <= 0) {
+                    DecadeRadioOutcome.PlaybackFailed
+                } else {
+                    val undated = mix.tracks.count { track ->
+                        val yearOfTrack = track.year
+                        yearOfTrack == null || yearOfTrack <= 0
+                    }
+                    DecadeRadioOutcome.Queued(
+                        decadeStart = mix.decadeStart,
+                        queued = queued,
+                        thin = mix.thin,
+                        undated = undated,
+                    )
+                }
+            }
+        }
+    } catch (c: CancellationException) {
+        throw c
+    } catch (_: Throwable) {
+        DecadeRadioOutcome.Caught
+    }
 }
 
 // ── Taste DNA screen (F22) ──────────────────────────────────────────────

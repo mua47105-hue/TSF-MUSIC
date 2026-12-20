@@ -6,6 +6,8 @@ import com.tsf.music.core.model.ReasonCode
 import com.tsf.music.core.model.TopArtist
 import com.tsf.music.core.model.Track
 import com.tsf.music.core.model.TrackSource
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -467,6 +469,149 @@ class ScreenSpecsTest {
             StatsSpec.decadeRadioToast(DecadeRadioOutcome.Caught),
         )
         assertEquals(3, StatsSpec.SESSION_MAX_SNAPSHOTS)
+    }
+
+    private fun statsTrack(id: String, year: Int?): Track = Track(
+        id = id,
+        title = "Track $id",
+        artist = "Artist",
+        artwork = "",
+        duration = 180.0,
+        source = TrackSource.SAAVN,
+        year = year,
+    )
+
+    @Test
+    @DisplayName("F21: session resume lifecycle resolves queue count and propagates cancellation")
+    fun statsSessionResumeLifecycle() {
+        val rows = listOf(statsTrack("a", 2000), statsTrack("b", 0))
+        var resumeResult: List<Track>? = rows
+        var queued = 2
+        var fail = false
+        val calls = mutableListOf<String>()
+        val host = object : StatsPlaybackHost {
+            override suspend fun resumeSession(sessionId: String): List<Track>? {
+                calls.add("resume:$sessionId")
+                if (fail) throw IllegalStateException("offline")
+                return resumeResult
+            }
+
+            override suspend fun playQueue(tracks: List<Track>, startIndex: Int): Int {
+                calls.add("queue:${tracks.size}:$startIndex")
+                return queued
+            }
+
+            override suspend fun isBrainDisabled(): Boolean = false
+            override suspend fun decadeRadio(year: Int): DecadeRadioMix = error("not used")
+        }
+        assertEquals(
+            SessionResumeOutcome.Resumed(2),
+            runBlocking { resolveSessionResumeOutcome("s1", host) },
+        )
+        assertEquals(listOf("resume:s1", "queue:2:0"), calls)
+        resumeResult = null
+        assertEquals(
+            SessionResumeOutcome.LostSpine,
+            runBlocking { resolveSessionResumeOutcome("s1", host) },
+        )
+        resumeResult = rows
+        queued = 0
+        assertEquals(
+            SessionResumeOutcome.PlaybackFailed,
+            runBlocking { resolveSessionResumeOutcome("s1", host) },
+        )
+        fail = true
+        assertEquals(
+            SessionResumeOutcome.Caught,
+            runBlocking { resolveSessionResumeOutcome("s1", host) },
+        )
+        val cancelledHost = object : StatsPlaybackHost {
+            override suspend fun resumeSession(sessionId: String): List<Track>? =
+                throw CancellationException("leaving")
+            override suspend fun playQueue(tracks: List<Track>, startIndex: Int): Int = 0
+            override suspend fun isBrainDisabled(): Boolean = false
+            override suspend fun decadeRadio(year: Int): DecadeRadioMix = error("not used")
+        }
+        var cancelled = false
+        try {
+            runBlocking { resolveSessionResumeOutcome("s1", cancelledHost) }
+        } catch (_: CancellationException) {
+            cancelled = true
+        }
+        assertTrue(cancelled, "CancellationException must propagate from session resume")
+    }
+
+    @Test
+    @DisplayName("F21: decade radio checks kill switch fresh, counts undated rows, and propagates cancellation")
+    fun statsDecadeRadioLifecycle() {
+        val rows = listOf(statsTrack("a", null), statsTrack("b", 1999), statsTrack("c", 0))
+        var disabled = false
+        var mix = DecadeRadioMix(1990, "1990s", thin = true, tracks = rows)
+        var queued = 3
+        var fail = false
+        val calls = mutableListOf<String>()
+        val host = object : StatsPlaybackHost {
+            override suspend fun resumeSession(sessionId: String): List<Track>? = error("not used")
+            override suspend fun playQueue(tracks: List<Track>, startIndex: Int): Int {
+                calls.add("queue:${tracks.size}:$startIndex")
+                return queued
+            }
+            override suspend fun isBrainDisabled(): Boolean {
+                calls.add("disabled")
+                return disabled
+            }
+            override suspend fun decadeRadio(year: Int): DecadeRadioMix {
+                calls.add("radio:$year")
+                if (fail) throw IllegalStateException("offline")
+                return mix
+            }
+        }
+        assertEquals(
+            DecadeRadioOutcome.Queued(1990, 3, thin = true, undated = 2),
+            runBlocking { resolveDecadeRadioOutcome(2021, host) },
+        )
+        assertEquals(listOf("disabled", "radio:2021", "queue:3:0"), calls)
+        calls.clear()
+        disabled = true
+        assertEquals(
+            DecadeRadioOutcome.BrainOff,
+            runBlocking { resolveDecadeRadioOutcome(2021, host) },
+        )
+        assertEquals(listOf("disabled"), calls)
+        calls.clear()
+        disabled = false
+        mix = DecadeRadioMix(1990, "1990s", thin = true, tracks = emptyList())
+        assertEquals(
+            DecadeRadioOutcome.Thin("1990s"),
+            runBlocking { resolveDecadeRadioOutcome(2021, host) },
+        )
+        assertEquals(listOf("disabled", "radio:2021"), calls)
+        mix = DecadeRadioMix(1990, "1990s", thin = false, tracks = rows)
+        queued = 0
+        assertEquals(
+            DecadeRadioOutcome.PlaybackFailed,
+            runBlocking { resolveDecadeRadioOutcome(2021, host) },
+        )
+        queued = 3
+        fail = true
+        assertEquals(
+            DecadeRadioOutcome.Caught,
+            runBlocking { resolveDecadeRadioOutcome(2021, host) },
+        )
+        val cancelledHost = object : StatsPlaybackHost {
+            override suspend fun resumeSession(sessionId: String): List<Track>? = error("not used")
+            override suspend fun playQueue(tracks: List<Track>, startIndex: Int): Int = 0
+            override suspend fun isBrainDisabled(): Boolean =
+                throw CancellationException("leaving")
+            override suspend fun decadeRadio(year: Int): DecadeRadioMix = error("not used")
+        }
+        var cancelled = false
+        try {
+            runBlocking { resolveDecadeRadioOutcome(2021, cancelledHost) }
+        } catch (_: CancellationException) {
+            cancelled = true
+        }
+        assertTrue(cancelled, "CancellationException must propagate from decade radio")
     }
 
     @Test

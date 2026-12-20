@@ -31,6 +31,7 @@ import com.tsf.music.core.model.SourceSurface
 import com.tsf.music.core.model.TopArtist
 import com.tsf.music.core.model.Track
 import com.tsf.music.core.model.TrackSource
+import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -859,6 +860,107 @@ class AiScreensRobolectricTest {
         assertEquals(listOf(2021), decades)
     }
 
+    private fun statsHostTrack(id: String, year: Int?): Track = Track(
+        id = id,
+        title = "Host Track $id",
+        artist = "Artist",
+        artwork = "",
+        duration = 180.0,
+        source = TrackSource.SAAVN,
+        year = year,
+    )
+
+    @Test
+    @DisplayName("F21: Stats playback host owns busy state, queued counts, undated copy, and fresh kill-switch check")
+    fun F21StatsPlaybackHostOwnsResumeAndDecadeFlow() {
+        val resumeStarted = CompletableDeferred<Unit>()
+        val resumeRelease = CompletableDeferred<List<Track>>()
+        val calls = mutableListOf<String>()
+        val toasts = mutableListOf<String>()
+        var brainDisabled = false
+        val sessionRows = listOf(statsHostTrack("s1", 1999), statsHostTrack("s2", 2000))
+        val decadeRows = listOf(
+            statsHostTrack("d1", 1999),
+            statsHostTrack("d2", null),
+            statsHostTrack("d3", 0),
+        )
+        val host = object : StatsPlaybackHost {
+            override suspend fun resumeSession(sessionId: String): List<Track>? {
+                calls.add("resume:$sessionId")
+                if (sessionId == "s1") {
+                    resumeStarted.complete(Unit)
+                    return resumeRelease.await()
+                }
+                return null
+            }
+
+            override suspend fun playQueue(tracks: List<Track>, startIndex: Int): Int {
+                calls.add("queue:${tracks.size}:$startIndex")
+                return tracks.size
+            }
+
+            override suspend fun isBrainDisabled(): Boolean {
+                calls.add("disabled")
+                return brainDisabled
+            }
+
+            override suspend fun decadeRadio(year: Int): DecadeRadioMix {
+                calls.add("radio:$year")
+                return DecadeRadioMix(1990, "1990s", thin = true, tracks = decadeRows)
+            }
+        }
+        val sessions = listOf(
+            SessionSnapshotUi("s1", "Late night", listOf("a", "b"), 1_700_000_000_000L),
+            SessionSnapshotUi("s2", "Commute", listOf("c"), 1_700_000_100_000L),
+        )
+        compose.setContent {
+            StatsScreen(
+                state = StatsUiState(
+                    stats = statsFixture(),
+                    rewind = RewindUiState.Empty,
+                    radar = null,
+                    sessions = sessions,
+                    timeMachine = TimeMachineUi(
+                        dayStartTs = 1_623_715_200_000L,
+                        minutes = 30,
+                        streams = 12,
+                        topTracks = emptyList(),
+                    ),
+                ),
+                onBack = {},
+                onToast = { toasts.add(it) },
+                playbackHost = host,
+            )
+        }
+        compose.onNodeWithTag("resume-session-s1").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertTrue("resume should start on tap", resumeStarted.isCompleted)
+        compose.onNodeWithText(StatsSpec.SESSION_RESUMING).assertExists()
+        compose.onNodeWithTag("resume-session-s2").assertIsNotEnabled()
+        resumeRelease.complete(sessionRows)
+        compose.waitForIdle()
+        compose.onNodeWithText(StatsSpec.SESSION_RESUMING).assertDoesNotExist()
+        assertEquals("RESUMED · 2 SONGS · MOSTLY YOUR SESSION", toasts.last())
+        assertEquals(listOf("resume:s1", "queue:2:0"), calls)
+
+        compose.onNodeWithTag("resume-session-s2").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertEquals(StatsSpec.SESSION_EMPTY, toasts.last())
+
+        calls.clear()
+        compose.onNodeWithTag("decade-radio-btn").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertEquals(listOf("disabled", "radio:2021", "queue:3:0"), calls)
+        assertEquals("THE SOUND OF 1990s · THIN CATALOG · 3 SONGS · 2 UNDATED", toasts.last())
+
+        compose.runOnIdle { brainDisabled = true }
+        calls.clear()
+        compose.onNodeWithTag("decade-radio-btn").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertEquals(listOf("disabled"), calls)
+        assertEquals(StatsSpec.DECADE_BRAIN_OFF, toasts.last())
+    }
+
     @Test
     fun genreExplorerBubblesAreClickable() {
         val played = mutableListOf<String>()
@@ -909,6 +1011,123 @@ class AiScreensRobolectricTest {
             .assertHeightIsEqualTo(38.dp)
             .performClick()
         assertEquals(1, tasteOpened)
+    }
+
+    @Test
+    @DisplayName("F26: genre tap runs clean search + queue, guards repeats, and toasts the resolved count")
+    fun F26GenreTapOwnsSearchQueueToastsAndBusyGuard() {
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<List<Track>>()
+        val calls = mutableListOf<String>()
+        val toasts = mutableListOf<String>()
+        val rows = (1..4).map { index ->
+            Track(
+                id = "g$index",
+                title = "Genre Song $index",
+                artist = "Artist",
+                artwork = "",
+                duration = 180.0,
+                source = TrackSource.SAAVN,
+            )
+        }
+        var searches = 0
+        val host = object : GenrePlaybackHost {
+            override suspend fun searchRows(query: String, limit: Int): List<Track> {
+                searches += 1
+                calls.add("search:$query:$limit")
+                if (searches == 1) {
+                    started.complete(Unit)
+                    return release.await()
+                }
+                return rows
+            }
+
+            override suspend fun playQueue(tracks: List<Track>, startIndex: Int): Int {
+                calls.add("queue:${tracks.size}:$startIndex")
+                return tracks.size
+            }
+        }
+        compose.setContent {
+            GenreExplorerScreen(
+                onBack = {},
+                playbackHost = host,
+                onToast = { toasts.add(it) },
+            )
+        }
+        compose.onNodeWithTag("genre-bollywood").performClick()
+        compose.waitForIdle()
+        assertTrue("search should start on tap", started.isCompleted)
+        compose.onNodeWithTag("genre-loading-bollywood").assertExists()
+        compose.onNodeWithTag("genre-metal").performClick()
+        compose.waitForIdle()
+        assertEquals(1, searches)
+        release.complete(rows)
+        compose.waitForIdle()
+        assertEquals(listOf("search:bollywood songs:16", "queue:4:0"), calls)
+        assertEquals(listOf("BOLLYWOOD · 4 SONGS"), toasts)
+        compose.onNodeWithTag("genre-loading-bollywood").assertDoesNotExist()
+    }
+
+    @Test
+    @DisplayName("F26: genre tap emits exact empty/queue-failed/caught toasts and clears busy for retry")
+    fun F26GenreTapHonestOutcomes() {
+        var mode = "empty"
+        val toasts = mutableListOf<String>()
+        val rows = listOf(
+            Track(
+                id = "g1",
+                title = "Genre Song",
+                artist = "Artist",
+                artwork = "",
+                duration = 180.0,
+                source = TrackSource.SAAVN,
+            ),
+            Track(
+                id = "g2",
+                title = "Genre Song 2",
+                artist = "Artist",
+                artwork = "",
+                duration = 180.0,
+                source = TrackSource.SAAVN,
+            ),
+        )
+        val host = object : GenrePlaybackHost {
+            override suspend fun searchRows(query: String, limit: Int): List<Track> {
+                if (mode == "throw") throw IllegalStateException("offline")
+                return if (mode == "empty") emptyList() else rows
+            }
+
+            override suspend fun playQueue(tracks: List<Track>, startIndex: Int): Int =
+                if (mode == "zero") 0 else tracks.size
+        }
+        compose.setContent {
+            GenreExplorerScreen(
+                onBack = {},
+                playbackHost = host,
+                onToast = { toasts.add(it) },
+            )
+        }
+        compose.onNodeWithTag("genre-bollywood").performClick()
+        compose.waitForIdle()
+        compose.runOnIdle { mode = "zero" }
+        compose.onNodeWithTag("genre-bollywood").performClick()
+        compose.waitForIdle()
+        compose.runOnIdle { mode = "throw" }
+        compose.onNodeWithTag("genre-bollywood").performClick()
+        compose.waitForIdle()
+        compose.runOnIdle { mode = "ok" }
+        compose.onNodeWithTag("genre-bollywood").performClick()
+        compose.waitForIdle()
+        assertEquals(
+            listOf(
+                "NO BOLLYWOOD ROWS IN THE CATALOG YET",
+                "COULD NOT START BOLLYWOOD — NOTHING RESOLVED",
+                "THE MAP IS QUIET RIGHT NOW — TRY AGAIN",
+                "BOLLYWOOD · 2 SONGS",
+            ),
+            toasts,
+        )
+        compose.onNodeWithTag("genre-loading-bollywood").assertDoesNotExist()
     }
 
     @Test

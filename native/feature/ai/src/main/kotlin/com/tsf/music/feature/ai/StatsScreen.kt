@@ -21,7 +21,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -44,8 +49,10 @@ import com.tsf.music.core.designsystem.PulseColors
 import com.tsf.music.core.designsystem.PulseFonts
 import com.tsf.music.core.designsystem.PulseTypeStyles
 import com.tsf.music.core.designsystem.hardShadow
+import kotlinx.coroutines.launch
 import java.util.Calendar
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Stats — "The Audit" (F21).
@@ -68,9 +75,19 @@ fun StatsScreen(
     onDecadeRadio: (Int) -> Unit = {},
     onPlayTrack: (Int) -> Unit = {},
     onToast: (String) -> Unit = {},
+    playbackHost: StatsPlaybackHost? = null,
     modifier: Modifier = Modifier,
 ) {
     AiScreenSurface(modifier = modifier) {
+        var localResumeBusyId by remember { mutableStateOf<String?>(null) }
+        var localDecadeBusy by remember { mutableStateOf(false) }
+        val resumeGuard = remember { AtomicBoolean(false) }
+        val decadeGuard = remember { AtomicBoolean(false) }
+        val scope = rememberCoroutineScope()
+        val currentPlaybackHost = rememberUpdatedState(playbackHost)
+        val currentOnToast = rememberUpdatedState(onToast)
+        val activeResumeBusyId = state.resumeBusyId ?: localResumeBusyId
+        val activeDecadeBusy = state.decadeBusy || localDecadeBusy
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -404,13 +421,27 @@ fun StatsScreen(
                         letterSpacing = 2.sp,
                     )
                     state.sessions.take(StatsSpec.SESSION_MAX_SNAPSHOTS).forEach { session ->
-                        val resuming = state.resumeBusyId == session.id
+                        val resuming = activeResumeBusyId == session.id
                         Row(
                             modifier = Modifier
                                 .padding(top = 10.dp)
                                 .border(2.dp, PulseColors.ink)
-                                .clickable(enabled = state.resumeBusyId == null) {
-                                    onResumeSession(session.id)
+                                .clickable(enabled = activeResumeBusyId == null) {
+                                    val host = currentPlaybackHost.value
+                                    if (host == null) {
+                                        onResumeSession(session.id)
+                                    } else if (resumeGuard.compareAndSet(false, true)) {
+                                        localResumeBusyId = session.id
+                                        scope.launch {
+                                            try {
+                                                val outcome = resolveSessionResumeOutcome(session.id, host)
+                                                currentOnToast.value(StatsSpec.sessionResumeToast(outcome))
+                                            } finally {
+                                                localResumeBusyId = null
+                                                resumeGuard.set(false)
+                                            }
+                                        }
+                                    }
                                 }
                                 .padding(horizontal = 10.dp, vertical = 6.dp)
                                 .testTag("resume-session-${session.id}")
@@ -491,7 +522,23 @@ fun StatsScreen(
                             modifier = Modifier
                                 .padding(top = 10.dp)
                                 .border(2.dp, PulseColors.ink)
-                                .clickable(enabled = !state.decadeBusy) { onDecadeRadio(year) }
+                                .clickable(enabled = !activeDecadeBusy) {
+                                    val host = currentPlaybackHost.value
+                                    if (host == null) {
+                                        onDecadeRadio(year)
+                                    } else if (decadeGuard.compareAndSet(false, true)) {
+                                        localDecadeBusy = true
+                                        scope.launch {
+                                            try {
+                                                val outcome = resolveDecadeRadioOutcome(year, host)
+                                                currentOnToast.value(StatsSpec.decadeRadioToast(outcome))
+                                            } finally {
+                                                localDecadeBusy = false
+                                                decadeGuard.set(false)
+                                            }
+                                        }
+                                    }
+                                }
                                 .padding(horizontal = 10.dp, vertical = 6.dp)
                                 .testTag("decade-radio-btn")
                                 .semantics {
@@ -503,7 +550,7 @@ fun StatsScreen(
                         ) {
                             MonoText(text = "◉", size = 11.sp, color = PulseColors.ink, bold = true)
                             MonoText(
-                                text = if (state.decadeBusy) StatsSpec.DECADE_BUSY else "PLAY THE SOUND OF $year",
+                                text = if (activeDecadeBusy) StatsSpec.DECADE_BUSY else "PLAY THE SOUND OF $year",
                                 size = 9.sp,
                                 color = PulseColors.ink,
                                 bold = true,
