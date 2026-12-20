@@ -1,0 +1,305 @@
+package com.tsf.music.core.audio
+
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.SharedPreferences
+import android.os.Handler
+import android.os.Looper
+import androidx.media3.common.ForwardingPlayer
+import androidx.media3.common.Player
+import androidx.media3.session.MediaSession
+import androidx.media3.session.MediaSessionService
+import com.tsf.music.core.model.Track
+import com.tsf.music.core.model.TrackSource
+import com.tsf.music.core.network.clearYtCaches
+import com.tsf.music.core.network.refreshStreamUrl
+import com.tsf.music.core.network.resolveStreamUrl
+import com.tsf.music.core.network.ytRefreshStream
+import com.tsf.music.core.network.ytStreamUrlForTrack
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
+import java.net.HttpURLConnection
+import java.net.URL
+
+/** SharedPreferences-backed raw KV for the audio service. */
+class PrefsRawKeyValueStore(private val prefs: SharedPreferences) : RawKeyValueStore {
+    override suspend fun getRaw(key: String): String? = prefs.getString(key, null)
+
+    override suspend fun setRaw(key: String, value: String) {
+        prefs.edit().putString(key, value).apply()
+    }
+}
+
+/**
+ * Real network ladder adapter over `:core:network` (D5/D18): Saavn sync
+ * decrypt/320-upgrade, one by-id rescue, YouTube pool resolves and stale
+ * URL recovery with cache invalidation.
+ */
+class NetworkPlaybackResolver : PlaybackStreamResolver {
+    override suspend fun resolveSync(track: Track): String? = when (track.source) {
+        TrackSource.SAAVN -> resolveStreamUrl(track)
+        TrackSource.ITUNES -> track.localUri?.takeIf { it.isNotBlank() }
+            ?: track.streamUrl?.takeIf { it.isNotBlank() }
+            ?: track.previewUrl?.takeIf { it.isNotBlank() }
+        TrackSource.YOUTUBE -> null
+    }
+
+    override suspend fun rescueSaavn(track: Track): Track? {
+        val id = saavnRescueId(track) ?: return null
+        val fresh = refreshStreamUrl(track.copy(saavnId = id)) ?: return null
+        return track.copy(saavnId = id, streamUrl = fresh)
+    }
+
+    override suspend fun resolveFresh(track: Track): String? = when (track.source) {
+        TrackSource.SAAVN -> refreshStreamUrl(track.copy(saavnId = track.saavnId ?: saavnRescueId(track)))
+        TrackSource.ITUNES -> track.previewUrl?.takeIf { it.isNotBlank() }
+        TrackSource.YOUTUBE -> null
+    }
+
+    override suspend fun resolveYoutube(track: Track): String? = ytStreamUrlForTrack(track)
+
+    override fun invalidateYoutubeCache() {
+        clearYtCaches()
+    }
+
+    override suspend fun recoverYoutube(track: Track): String? = ytRefreshStream(track)
+
+    override suspend fun recoverSaavn(track: Track): String? =
+        refreshStreamUrl(track.copy(saavnId = track.saavnId ?: saavnRescueId(track)))
+}
+
+/** Download index read from the persisted `tsf.downloads.v1` store. */
+class PrefsDownloadIndex(private val prefs: SharedPreferences) : DownloadIndex {
+    private val json = Json { ignoreUnknownKeys = true }
+
+    private fun decode(): List<Track> {
+        val raw = prefs.getString("tsf.downloads.v1", null) ?: return emptyList()
+        return try {
+            json.decodeFromString(kotlinx.serialization.builtins.ListSerializer(Track.serializer()), raw)
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    override suspend fun localUriFor(id: String): String? =
+        decode().firstOrNull { it.id == id }?.localUri?.takeIf { it.isNotBlank() }
+}
+
+/** Real image prefetch: opens the artwork URI and closes it without buffering a body. */
+object HttpImagePrefetcher : ImagePrefetcher {
+    override suspend fun prefetch(uri: String): Boolean {
+        if (!uri.startsWith("http://") && !uri.startsWith("https://")) return false
+        val conn = URL(uri).openConnection() as? HttpURLConnection ?: return false
+        return try {
+            conn.requestMethod = "GET"
+            conn.connectTimeout = 5_000
+            conn.readTimeout = 5_000
+            conn.responseCode in 200..399
+        } catch (_: Throwable) {
+            false
+        } finally {
+            runCatching { conn.disconnect() }
+        }
+    }
+}
+
+private class LogicPlayer(
+    player: Player,
+    private val logic: PlaybackServiceLogic,
+    private val scope: CoroutineScope,
+) : ForwardingPlayer(player) {
+    private fun launch(block: suspend () -> Unit) {
+        scope.launch {
+            try {
+                block()
+            } catch (_: Throwable) {
+                Unit
+            }
+        }
+    }
+
+    override fun play() = launch { logic.onRemotePlay() }
+    override fun pause() = launch { logic.onRemotePause() }
+    override fun seekToNext() = launch { logic.onRemoteNext() }
+    override fun seekToPrevious() = launch { logic.onRemotePrevious() }
+    override fun seekTo(positionMs: Long) = launch { logic.onRemoteSeek(positionMs) }
+    override fun setPlayWhenReady(playWhenReady: Boolean) {
+        if (playWhenReady) play() else pause()
+    }
+}
+
+/**
+ * Production Media3 background service (D16–D19, D21): owns the dual
+ * ExoPlayer engine, the stable MediaSession facade and the exact
+ * PlaybackServiceLogic port. Remote transport commands route through the
+ * logic (user-skip marking, headless prefs restore); the 1s tick loop
+ * drives listen ratios, crossfade feed and MINDBEAT heartbeat.
+ */
+class PlaybackService : MediaSessionService() {
+    private lateinit var engine: Media3PlaybackEngine
+    private lateinit var facade: CrossfadePlayerFacade
+    private lateinit var session: MediaSession
+    private lateinit var logic: PlaybackServiceLogic
+    private lateinit var scope: CoroutineScope
+    private lateinit var rawKv: RawKeyValueStore
+    private lateinit var prewarm: PrewarmManager
+    private lateinit var imagePrewarm: ImagePrewarmManager
+    private lateinit var bus: VolumeBus
+
+    /** Overridable intelligence seam; defaults to the null facade until app wiring injects Mindbeat. */
+    var mindbeatProvider: (Context) -> PlaybackMindbeat = { NullPlaybackMindbeat }
+
+    override fun onCreate() {
+        super.onCreate()
+        val app = applicationContext
+        val mainHandler = Handler(Looper.getMainLooper())
+        scope = CoroutineScope(SupervisorJob() + HandlerDispatcher(mainHandler))
+        engine = Media3PlaybackEngine(app)
+        facade = CrossfadePlayerFacade(engine)
+
+        val prefs = app.getSharedPreferences("tsf.store.v1", Context.MODE_PRIVATE)
+        rawKv = PrefsRawKeyValueStore(prefs)
+        val library = KvPlaybackLibraryStore(rawKv)
+        val resolver = NetworkPlaybackResolver()
+        val downloadIndex = PrefsDownloadIndex(prefs)
+
+        prewarm = PrewarmManager(
+            defaultResolver = PrewarmResolver { track ->
+                val url = when (track.source) {
+                    TrackSource.YOUTUBE -> resolver.resolveYoutube(track)
+                    TrackSource.SAAVN -> resolver.resolveSync(track) ?: resolver.resolveFresh(track)
+                    TrackSource.ITUNES -> resolver.resolveSync(track)
+                }
+                url?.takeIf { it.isNotBlank() }?.let { PrewarmResult(it, null) }
+            },
+            dataSaverActive = { prefs.getBoolean("tsf.dataSaver.v1", false) },
+            networkKind = { NetworkKind.fromWire(prefs.getString("tsf.networkKind.v1", null)) },
+            rangeFetcher = HttpRangeFetcher,
+        )
+        val networkState = NetworkKindState(
+            fetch = { NetworkKind.fromWire(prefs.getString("tsf.networkKind.v1", null)) },
+        )
+        imagePrewarm = ImagePrewarmManager(
+            dataSaverActive = { prefs.getBoolean("tsf.dataSaver.v1", false) },
+            networkState = networkState,
+            prefetcher = HttpImagePrefetcher,
+        )
+        bus = VolumeBus { volume -> engine.applyBusVolume(volume) }
+        val smartVolume = SmartVolumeController(
+            bus = bus,
+            getPersisted = { prefs.getBoolean("tsf.smartVolume.v1", true) },
+            persist = { on -> prefs.edit().putBoolean("tsf.smartVolume.v1", on).apply() },
+        )
+        val crossfade = CrossfadeEngine(
+            bus = bus,
+            persist = { seconds -> rawKv.setRaw(CROSSFADE_KEY, seconds.toString()) },
+        )
+        val rate = PlaybackRateController(
+            store = rawKv,
+            applyRate = { r -> engine.setRate(r) },
+        )
+        val builder = PlayableBuilder(resolver, prewarm, downloadIndex)
+        logic = PlaybackServiceLogic(
+            engine = engine,
+            builder = builder,
+            resolver = resolver,
+            prewarm = prewarm,
+            imagePrewarm = imagePrewarm,
+            smartVolume = smartVolume,
+            bus = bus,
+            crossfade = crossfade,
+            rate = rate,
+            mindbeat = mindbeatProvider(app),
+            library = library,
+            kv = rawKv,
+            replayGainDsp = engine,
+            crossfadeSurface = engine,
+            appState = { "background" },
+        )
+
+        engine.events = object : Media3EngineEvents {
+            override fun onPlaybackError(error: androidx.media3.common.PlaybackException) {
+                scope.launch {
+                    try {
+                        logic.onPlaybackError()
+                    } catch (_: Throwable) {
+                        Unit
+                    }
+                }
+            }
+
+            override fun onQueueEnded() {
+                scope.launch {
+                    try {
+                        logic.onQueueEnded()
+                    } catch (_: Throwable) {
+                        Unit
+                    }
+                }
+            }
+
+            override fun onActiveTrackChanged(track: Track?) {
+                scope.launch {
+                    try {
+                        logic.onPlaybackActiveTrackChanged()
+                    } catch (_: Throwable) {
+                        Unit
+                    }
+                }
+            }
+
+            override fun onProgress(positionMs: Long, durationMs: Long) {
+                // Progress is consumed by the 1s tick loop.
+            }
+        }
+
+        val sessionPlayer = LogicPlayer(facade, logic, scope)
+        val builderSession = MediaSession.Builder(app, sessionPlayer)
+        val launch = app.packageManager.getLaunchIntentForPackage(app.packageName)
+        if (launch != null) {
+            val pi = PendingIntent.getActivity(
+                app,
+                0,
+                launch,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            builderSession.setSessionActivity(pi)
+        }
+        session = builderSession.build()
+        addSession(session)
+
+        scope.launch {
+            try {
+                logic.initHeadless()
+            } catch (_: Throwable) {
+                Unit
+            }
+            while (isActive) {
+                delay(1_000L)
+                try {
+                    if (engine.state.value.isPlaying) {
+                        val (pos, dur) = engine.pollProgress()
+                        logic.onTick(pos, dur)
+                    }
+                } catch (_: Throwable) {
+                    Unit
+                }
+            }
+        }
+    }
+
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession = session
+
+    override fun onDestroy() {
+        if (::scope.isInitialized) scope.cancel()
+        if (::session.isInitialized) session.release()
+        if (::engine.isInitialized) engine.release()
+        super.onDestroy()
+    }
+}

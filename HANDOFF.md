@@ -19,3 +19,44 @@
   4. Every slice: `cd native && ./gradlew testDebugUnitTest assembleDebug --no-daemon` + `python3 .github/scripts/verify_invariants.py`; update both tracker docs with exact numbers/UTC timestamp; commit cleanly on `native-kotlin-compose` (no force-push), never touch `.github/workflows/*` or the RN app.
 - **Audit references:** `AUDIT_LOG.md`, GitHub issues #3–#13, audited commit `2f31996`; Wave 2/3/4 milestone commits listed above.
 - **Last Updated (UTC):** 2026-12-20T13:13:47Z
+
+### Auto-Checkpoint Continuity (run 50628025957, oc=1, rate_limited=1)
+
+UTC timestamp: 2026-12-20 14:21:00 UTC
+
+Files modified/created in this run (top 25 lines):
+```text
+ HANDOFF.md                                         |  20 +-
+ WHATS_NOT_BUILT.md                                 |  25 +-
+ native/app/build.gradle.kts                        |   1 +
+ native/app/src/main/AndroidManifest.xml            |   9 +
+ native/core/audio/build.gradle.kts                 |  47 ++
+ .../com/tsf/music/core/audio/AudioConstants.kt     | 182 +++++
+ .../kotlin/com/tsf/music/core/audio/AudioKv.kt     |  21 +
+ .../kotlin/com/tsf/music/core/audio/Bookmarks.kt   | 175 +++++
+ .../main/kotlin/com/tsf/music/core/audio/Cinema.kt |  91 +++
+ .../kotlin/com/tsf/music/core/audio/Crossfade.kt   | 172 +++++
+ .../tsf/music/core/audio/CrossfadePlayerFacade.kt  | 161 ++++
+ .../main/kotlin/com/tsf/music/core/audio/Dsp.kt    | 143 ++++
+ .../kotlin/com/tsf/music/core/audio/FocusMode.kt   | 202 +++++
+ .../kotlin/com/tsf/music/core/audio/Haptics.kt     | 189 +++++
+ .../com/tsf/music/core/audio/ImagePrewarm.kt       | 182 +++++
+ .../com/tsf/music/core/audio/LibraryStore.kt       | 222 ++++++
+ .../tsf/music/core/audio/Media3PlaybackEngine.kt   | 673 ++++++++++++++++
+ .../com/tsf/music/core/audio/MindbeatPlayback.kt   | 192 +++++
+ .../com/tsf/music/core/audio/PlayableBuilder.kt    | 281 +++++++
+ .../com/tsf/music/core/audio/PlaybackController.kt | 858 +++++++++++++++++++++
+ .../com/tsf/music/core/audio/PlaybackRate.kt       |  93 +++
+ .../com/tsf/music/core/audio/PlaybackService.kt    | 305 ++++++++
+ .../tsf/music/core/audio/PlaybackServiceLogic.kt   | 351 +++++++++
+ .../com/tsf/music/core/audio/PlaybackSupport.kt    | 235 ++++++
+ .../com/tsf/music/core/audio/PlayerEngine.kt       |  66 ++
+```
+
+Invariant telemetry:
+- **Verified Invariants (from real JUnit XML):** `143 / 220` [████████░░░░] 65%
+- **Slice Coverage:** `A:46/47` · `B:27/27` · `C:50/50` · `D:0/44` · `E:12/12` · `F:7/32` · `G:1/8`
+- **JUnit Suite:** `383 passed` / `383 total` (`0 failed`, `0 skipped` across 71 XML reports)
+- **Anti-Cheat Gate:** `PASS (0 stubs, 0 forbidden RNG)`
+
+Next run: inspect the files listed above and continue the active wave without redoing completed work.

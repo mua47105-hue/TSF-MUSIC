@@ -50,6 +50,7 @@ dependencies {
     // P0 #3: the shipped APK now contains real network + persistence code.
     implementation(project(":core:network"))
     implementation(project(":core:database"))
+    implementation(project(":core:audio"))
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui)
     implementation(libs.compose.foundation)
