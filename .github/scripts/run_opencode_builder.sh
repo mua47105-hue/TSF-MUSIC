@@ -5,7 +5,9 @@ set -uo pipefail
 #   - Cross-model self-healing on Strike 1 (DeepSeek V4.1 Flash -> HY4 Flash 1M)
 #   - Deterministic anti-cheat & JUnit XML invariant verifier (verify_invariants.py)
 #   - Auto-Critic QA mode every Nth chained run
-#   - Gzip + auto-prune artifacts (latest 3 runs) + 6 hard safety brakes
+#   - Pre-flight 429 quota probe on the runner IP (failover only when empirically healthy)
+#   - Quota-aware, job-budget-capped chain backoff (uses provider retryAfterMs)
+#   - Gzip + auto-prune artifacts (latest 3 runs) + hard safety brakes
 # NOTE: Intentionally NO `set -e` so non-zero OpenCode exits NEVER skip gates or pushes.
 
 BRANCH="native-kotlin-compose"
@@ -22,6 +24,9 @@ CRITIC_EVERY_N="${CRITIC_EVERY_N_VAR:-4}"
 BUILDER_PAUSED="${BUILDER_PAUSED_VAR:-false}"
 MODE_INPUT="${RUN_MODE_INPUT:-auto}"
 COOLDOWN_SECONDS="${CHAIN_COOLDOWN_SECONDS:-180}"
+# Total wall-clock the job may use (workflow timeout-minutes minus setup/post margin).
+# Used to cap chain-dispatch backoff sleeps so the job is never killed mid-sleep.
+JOB_BUDGET_MINUTES="${JOB_BUDGET_MINUTES:-150}"
 RUN_ID="${GITHUB_RUN_ID:-local-$(date +%s)}"
 REPO="${GITHUB_REPOSITORY:-mua47105-hue/TSF-MUSIC}"
 REPO_URL="${GITHUB_SERVER_URL:-https://github.com}/${REPO}"
@@ -33,6 +38,141 @@ INITIAL_HEAD="$(git rev-parse HEAD 2>/dev/null || echo '')"
 [[ "$CRITIC_EVERY_N" =~ ^[0-9]+$ ]] || CRITIC_EVERY_N=4
 [[ "$BUDGET_MINUTES" =~ ^[0-9]+$ ]] || BUDGET_MINUTES=110
 [[ "$COOLDOWN_SECONDS" =~ ^[0-9]+$ ]] || COOLDOWN_SECONDS=180
+[[ "$JOB_BUDGET_MINUTES" =~ ^[0-9]+$ ]] || JOB_BUDGET_MINUTES=150
+
+SECONDS=0  # job-elapsed clock for backoff budgeting
+
+# ---------------------------------------------------------------------------
+# Testable helper library (sourced with BUILDER_LIB_ONLY=1 by unit tests).
+# ---------------------------------------------------------------------------
+
+file_is_rate_limited() {
+  # true (0) if an events/stderr file shows an OpenCode provider free-limit 429.
+  local f="$1"
+  [ -f "$f" ] || return 1
+  grep -qiE 'provider\.free-limit|Free usage limit reached|"status"[[:space:]]*:[[:space:]]*429|status\.: 429' "$f" 2>/dev/null
+}
+
+quota_retry_ms_from_file() {
+  # Last retryAfterMs (ms) advertised by the provider in an events/stderr file.
+  local f="$1" v
+  [ -f "$f" ] || { echo 0; return; }
+  v="$(grep -oE '"retryAfterMs"[[:space:]]*:[[:space:]]*[0-9]+' "$f" 2>/dev/null | tail -n 1 | grep -oE '[0-9]+' || true)"
+  echo "${v:-0}"
+}
+
+compute_wait_seconds() {
+  # Pure quota-aware backoff. Args: zero_streak rate_limited quota_retry_ms remaining_job_seconds
+  # NEVER waits inside the provider retryAfter window; NEVER exceeds the job budget.
+  local streak="$1" rate_limited="$2" quota_ms="$3" remaining="$4"
+  local wait="$COOLDOWN_SECONDS"
+  # Already at/over the job budget: dispatch immediately, never sleep.
+  if [ "$remaining" -le 0 ]; then
+    echo 0
+    return
+  fi
+  case "$streak" in
+    0) wait="$COOLDOWN_SECONDS" ;;
+    1) wait=900 ;;
+    2) wait=1500 ;;
+    *) wait=2100 ;;
+  esac
+  if [ "$rate_limited" = "1" ]; then
+    local quota_wait
+    if [ "$quota_ms" -gt 0 ]; then
+      quota_wait=$(( quota_ms / 1000 + 60 ))
+    else
+      quota_wait=900
+    fi
+    [ "$quota_wait" -gt "$wait" ] && wait="$quota_wait"
+  fi
+  if [ "$remaining" -gt 0 ] && [ "$wait" -gt "$remaining" ]; then
+    wait="$remaining"
+  fi
+  # Too little room left to sleep safely: dispatch immediately instead.
+  [ "$wait" -lt 60 ] && wait=0
+  echo "$wait"
+}
+
+probe_model() {
+  # 1-turn health probe of a free model on THIS runner IP.
+  # Returns: 0 healthy | 4 rate-limited (free-limit 429) | 5 slow/timeout | 3 other error
+  local model="$1" out_events="$2" timeout_s="${3:-90}"
+  : > "$out_events"; : > "${out_events%.jsonl}-stderr.log" 2>/dev/null || true
+  timeout --signal=TERM --kill-after=15s "${timeout_s}s" \
+    opencode run --standalone --auto --archived --format json --model "$model" \
+    'Reply with exactly PROBE_OK and nothing else.' \
+    > "$out_events" 2> "${out_events%.jsonl}-stderr.log"
+  local rc=$?
+  if file_is_rate_limited "$out_events" || file_is_rate_limited "${out_events%.jsonl}-stderr.log"; then
+    return 4
+  fi
+  [ "$rc" -eq 0 ] && return 0
+  [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ] && return 5
+  return 3
+}
+
+prune_handoff_blocks() {
+  # Keep HANDOFF.md bounded: retain at most the last N "Auto-Checkpoint Continuity" blocks.
+  local file="$1" keep="${2:-3}"
+  [ -f "$file" ] || return 0
+  local blocks
+  blocks="$(grep -c '^### Auto-Checkpoint Continuity' "$file" 2>/dev/null || echo 0)"
+  [ "$blocks" -le "$keep" ] && return 0
+  python3 - "$file" "$keep" <<'PYEOF'
+import sys
+path, keep = sys.argv[1], int(sys.argv[2])
+marker = '### Auto-Checkpoint Continuity'
+text = open(path, encoding='utf-8').read()
+chunks = text.split(marker)
+if len(chunks) <= keep:
+    sys.exit(0)
+head = chunks[0]
+blocks = [marker + c for c in chunks[1:]]
+pruned = len(blocks) - keep
+new = head + ''.join(blocks[-keep:])
+new += f"\n_(history pruned: removed {pruned} older auto-checkpoint block(s) to keep this handoff bounded)_\n"
+open(path, 'w', encoding='utf-8').write(new)
+PYEOF
+}
+
+append_continuity_block() {
+  # Zero-context-loss handoff append. REQUIRES `git add -A` to have already run
+  # so brand-new untracked files appear in the --cached diffstat.
+  local base="$1" run_id="$2" oc_rc="$3" rate_limited="$4"
+  {
+    printf '\n### Auto-Checkpoint Continuity (run %s, oc=%s, rate_limited=%s)\n' "$run_id" "$oc_rc" "$rate_limited"
+    printf '\nUTC timestamp: %s\n\n' "$(date -u '+%Y-%m-%d %H:%M:%S UTC')"
+    printf 'Files modified/created in this run (top 25 lines):\n```text\n'
+    git diff --cached --stat "$base" | head -n 25
+    printf '```\n'
+    if [ -f /tmp/invariant-summary.md ]; then
+      printf '\nInvariant telemetry:\n'
+      grep '^- ' /tmp/invariant-summary.md | head -n 4
+    fi
+    printf '\nNext run: inspect the files listed above and continue the active wave without redoing completed work.\n'
+  } >> HANDOFF.md
+  prune_handoff_blocks HANDOFF.md 3
+}
+
+strip_workflow_edits() {
+  # BASE_COMMIT strip guard: restore .github/workflows/* to base, recommit the rest.
+  local base="$1" touched
+  touched="$(git diff --name-only "${base}..HEAD" -- .github/workflows/ 2>/dev/null || true)"
+  [ -z "$touched" ] && { echo ""; return 0; }
+  echo "::warning::Stripping .github/workflows/* edits so GITHUB_TOKEN push succeeds: ${touched}"
+  git reset --soft "$base"
+  git reset HEAD -- .github/workflows/ 2>/dev/null || true
+  git checkout "$base" -- .github/workflows/ 2>/dev/null || true
+  git clean -fd -- .github/workflows/ 2>/dev/null || true
+  git add -A
+  if ! git diff --cached --quiet; then
+    git commit -m "feat(native-port): opencode ${RUN_MODE} run ${RUN_ID} (workflow files preserved)" || true
+  fi
+  echo "$touched"
+}
+
+if [ "${BUILDER_LIB_ONLY:-0}" = "1" ]; then return 0; fi
 
 RUN_MODE="build"
 if [ "$MODE_INPUT" = "critic" ]; then
@@ -97,6 +237,42 @@ else
 fi
 echo "Selected OpenCode model: ${ACTIVE_MODEL} (cross-model-healing=${HEALING_ACTIVE})"
 
+# 4b. Pre-flight quota probe on THIS runner IP.
+# Failover to the healing model only when it is EMPIRICALLY healthy here and now;
+# skip the whole session (and go quota-aware-backoff) only when BOTH models are 429.
+SESSION_SKIPPED=0
+QUOTA_RETRY_MS=0
+PROBE_STATUS="not-run (opencode unavailable)"
+if command -v opencode >/dev/null 2>&1; then
+  echo "=== Pre-flight model probe (primary: ${ACTIVE_MODEL}) ==="
+  probe_model "$ACTIVE_MODEL" /tmp/probe-events.jsonl 90
+  PROBE_RC=$?
+  if [ "$PROBE_RC" -eq 4 ]; then
+    QUOTA_RETRY_MS="$(quota_retry_ms_from_file /tmp/probe-events.jsonl)"
+    PROBE_STATUS="rate-limited (429, retryAfterMs=${QUOTA_RETRY_MS})"
+    echo "::warning::Primary model is free-limit throttled on this runner IP. Probing healing model ${HEALING_MODEL}..."
+    probe_model "$HEALING_MODEL" /tmp/probe-heal-events.jsonl 90
+    HEAL_RC=$?
+    if [ "$HEAL_RC" -eq 0 ]; then
+      ACTIVE_MODEL="$HEALING_MODEL"
+      HEALING_ACTIVE="true"
+      PROBE_STATUS="failed-over to ${HEALING_MODEL} (primary 429, healing healthy on this IP)"
+      echo "::notice::Empirical failover proven on this runner IP: using ${HEALING_MODEL} for this run."
+    else
+      HEAL_QUOTA_MS="$(quota_retry_ms_from_file /tmp/probe-heal-events.jsonl)"
+      [ "$HEAL_QUOTA_MS" -gt "$QUOTA_RETRY_MS" ] && QUOTA_RETRY_MS="$HEAL_QUOTA_MS"
+      SESSION_SKIPPED=1
+      PROBE_STATUS="session-skipped (primary + healing both throttled; retryAfterMs=${QUOTA_RETRY_MS})"
+      echo "::notice::Both free models are throttled on this runner IP. Skipping OpenCode session; chaining with quota-aware backoff."
+    fi
+  elif [ "$PROBE_RC" -eq 0 ]; then
+    PROBE_STATUS="healthy"
+  else
+    PROBE_STATUS="unknown (probe rc=${PROBE_RC}); proceeding with main session"
+  fi
+fi
+echo "Probe result: ${PROBE_STATUS}"
+
 # 5. Assemble prompt (builder vs critic)
 PROMPT_FILE="/tmp/run-prompt.md"
 if [ "$RUN_MODE" = "critic" ]; then
@@ -147,40 +323,38 @@ for line in sys.stdin:
 : > /tmp/opencode-stderr.log
 
 START_TS="$(date +%s)"
-run_opencode_live "$ACTIVE_MODEL" "$BUDGET_MINUTES"
-OC_RC=$?
-ELAPSED=$(( $(date +%s) - START_TS ))
-
-# Fast-fail (<60s) variant fallback
-if [ "$OC_RC" -ne 0 ] && [ "$ELAPSED" -lt 60 ] && echo "$ACTIVE_MODEL" | grep -q '#'; then
-  FALLBACK_MODEL="${ACTIVE_MODEL%%#*}"
-  echo "Variant run failed quickly (${ELAPSED}s, exit ${OC_RC}); retrying with ${FALLBACK_MODEL}" >&2
-  START_TS="$(date +%s)"
-  run_opencode_live "$FALLBACK_MODEL" "$BUDGET_MINUTES"
+if [ "$SESSION_SKIPPED" -eq 1 ]; then
+  OC_RC=0
+  ELAPSED=$(( $(date +%s) - START_TS ))
+  echo "=== OpenCode session SKIPPED (dead quota on this runner IP; elapsed=${ELAPSED}s) ==="
+else
+  run_opencode_live "$ACTIVE_MODEL" "$BUDGET_MINUTES"
   OC_RC=$?
   ELAPSED=$(( $(date +%s) - START_TS ))
+
+  # Fast-fail (<60s) variant fallback
+  if [ "$OC_RC" -ne 0 ] && [ "$ELAPSED" -lt 60 ] && echo "$ACTIVE_MODEL" | grep -q '#'; then
+    FALLBACK_MODEL="${ACTIVE_MODEL%%#*}"
+    echo "Variant run failed quickly (${ELAPSED}s, exit ${OC_RC}); retrying with ${FALLBACK_MODEL}" >&2
+    START_TS="$(date +%s)"
+    run_opencode_live "$FALLBACK_MODEL" "$BUDGET_MINUTES"
+    OC_RC=$?
+    ELAPSED=$(( $(date +%s) - START_TS ))
+  fi
+  echo "=== OpenCode finished (mode=${RUN_MODE}, exit=${OC_RC}, elapsed=${ELAPSED}s) ==="
 fi
-echo "=== OpenCode finished (mode=${RUN_MODE}, exit=${OC_RC}, elapsed=${ELAPSED}s) ==="
 
 RATE_LIMITED=0
-if grep -qiE 'provider\.free-limit|Free usage limit reached|"status":\s*429|status.: 429' /tmp/opencode-events.jsonl /tmp/opencode-stderr.log 2>/dev/null; then
-  RATE_LIMITED=1
-fi
-
-# 6. Independent Gradle gate
-GRC=0
-: > /tmp/gradle-gate.log
-if [ -f "native/gradlew" ]; then
-  chmod +x native/gradlew
-  echo "=== Running independent Gradle gate (testDebugUnitTest assembleDebug) ==="
-  (cd native && ./gradlew testDebugUnitTest assembleDebug --no-daemon --stacktrace) 2>&1 | tee /tmp/gradle-gate.log
-  GRC="${PIPESTATUS[0]}"
-  echo "=== Gradle gate exit=${GRC} ==="
-else
-  echo "native/gradlew not yet present — skipping Gradle gate."
+for _rlf in /tmp/opencode-events.jsonl /tmp/opencode-stderr.log /tmp/probe-events.jsonl /tmp/probe-heal-events.jsonl; do
+  if file_is_rate_limited "$_rlf"; then RATE_LIMITED=1; break; fi
+done
+if [ "$RATE_LIMITED" -eq 1 ]; then
+  _qm="$(quota_retry_ms_from_file /tmp/opencode-events.jsonl)"
+  [ "$_qm" -gt "$QUOTA_RETRY_MS" ] && QUOTA_RETRY_MS="$_qm"
 fi
 
 # Check for source progress independently of telemetry dashboard edits.
+# (Computed BEFORE the gates so a quota-skipped clean run can skip them safely.)
 git fetch origin "$BRANCH" || true
 BASE_COMMIT="$(git merge-base HEAD "origin/${BRANCH}" 2>/dev/null || echo "$INITIAL_HEAD")"
 AGENT_COMMITS="$(git rev-list --count "${BASE_COMMIT}..HEAD" 2>/dev/null || echo 0)"
@@ -190,9 +364,26 @@ if [ "$AGENT_COMMITS" -gt 0 ] || [ -n "$AGENT_DIRTY" ]; then
   REAL_PROGRESS=1
 fi
 
+# 6. Independent Gradle gate (skipped when the quota was dead AND nothing changed)
+GRC=0
+: > /tmp/gradle-gate.log
+if [ "$SESSION_SKIPPED" -eq 1 ] && [ "$REAL_PROGRESS" -eq 0 ]; then
+  echo "=== Gradle gate skipped (session skipped by dead quota; tree clean at $(git rev-parse --short HEAD)) ==="
+elif [ -f "native/gradlew" ]; then
+  chmod +x native/gradlew
+  echo "=== Running independent Gradle gate (testDebugUnitTest assembleDebug) ==="
+  (cd native && ./gradlew testDebugUnitTest assembleDebug --no-daemon --stacktrace) 2>&1 | tee /tmp/gradle-gate.log
+  GRC="${PIPESTATUS[0]}"
+  echo "=== Gradle gate exit=${GRC} ==="
+else
+  echo "native/gradlew not yet present — skipping Gradle gate."
+fi
+
 # 6b. Deterministic Anti-Cheat & JUnit XML Invariant Telemetry Gate
 VRC=0
-if [ -f ".github/scripts/verify_invariants.py" ]; then
+if [ "$SESSION_SKIPPED" -eq 1 ] && [ "$REAL_PROGRESS" -eq 0 ]; then
+  echo "=== Anti-cheat verifier skipped (no session, no changes) ==="
+elif [ -f ".github/scripts/verify_invariants.py" ]; then
   echo "=== Running deterministic anti-cheat & invariant verifier ==="
   if [ "$REAL_PROGRESS" -eq 1 ]; then
     python3 .github/scripts/verify_invariants.py --update-dashboard 2>&1 | tee /tmp/verify-gate.log
@@ -205,37 +396,18 @@ fi
 
 # 7. Auto-checkpoint uncommitted files (including updated telemetry dashboard)
 if [ "$REAL_PROGRESS" -eq 1 ] && { [ -n "$(git status --porcelain)" ] || [ "$OC_RC" -ne 0 ]; }; then
-  if [ "$OC_RC" -ne 0 ]; then
-    {
-      printf '\n### Auto-Checkpoint Continuity (run %s, oc=%s, rate_limited=%s)\n' "$RUN_ID" "$OC_RC" "$RATE_LIMITED"
-      printf '\nUTC timestamp: %s\n\n' "$(date -u '+%Y-%m-%d %H:%M:%S UTC')"
-      printf 'Files modified/created in this run (top 25 lines):\n```text\n'
-      git diff --stat "$BASE_COMMIT" | head -n 25
-      printf '```\n'
-      if [ -f /tmp/invariant-summary.md ]; then
-        printf '\nInvariant telemetry:\n'
-        grep '^- ' /tmp/invariant-summary.md | head -n 4
-      fi
-      printf '\nNext run: inspect the files listed above and continue the active wave without redoing completed work.\n'
-    } >> HANDOFF.md
-  fi
+  # `git add -A` FIRST so brand-new untracked files show up in the --cached
+  # diffstat written into HANDOFF.md (zero-context-loss fix for 429 mid-run cutoffs).
   git add -A
+  if [ "$OC_RC" -ne 0 ]; then
+    append_continuity_block "$BASE_COMMIT" "$RUN_ID" "$OC_RC" "$RATE_LIMITED"
+    git add -A   # include the HANDOFF.md append itself in the checkpoint commit
+  fi
   git commit -m "chore(opencode-${RUN_MODE}): auto-checkpoint run ${RUN_ID} (oc=${OC_RC}, gradle=${GRC}, cheat=${VRC}) [skip ci]" || true
 fi
 
 # 7b. Strip any accidental .github/workflows/* edits (GITHUB_TOKEN cannot push workflow files)
-WF_TOUCHED="$(git diff --name-only "${BASE_COMMIT}..HEAD" -- .github/workflows/ 2>/dev/null || true)"
-if [ -n "$WF_TOUCHED" ]; then
-  echo "::warning::Stripping .github/workflows/* edits so GITHUB_TOKEN push succeeds: ${WF_TOUCHED}"
-  git reset --soft "$BASE_COMMIT"
-  git reset HEAD -- .github/workflows/ 2>/dev/null || true
-  git checkout "$BASE_COMMIT" -- .github/workflows/ 2>/dev/null || true
-  git clean -fd -- .github/workflows/ 2>/dev/null || true
-  git add -A
-  if ! git diff --cached --quiet; then
-    git commit -m "feat(native-port): opencode ${RUN_MODE} run ${RUN_ID} (workflow files preserved)" || true
-  fi
-fi
+strip_workflow_edits "$BASE_COMMIT"
 
 # 8. Rebase-safe push
 AHEAD="$(git rev-list --count "origin/${BRANCH}..HEAD" 2>/dev/null || echo 0)"
@@ -318,7 +490,9 @@ fi
 # 9. Compress logs (~1-2 MB) + auto-prune old artifacts (keep latest 3)
 mkdir -p /tmp/artifact-bundle
 tar -czf "/tmp/artifact-bundle/logs-${RUN_ID}.tar.gz" \
-  /tmp/opencode-events.jsonl /tmp/opencode-stderr.log /tmp/gradle-gate.log /tmp/verify-gate.log /tmp/invariant-report.json 2>/dev/null || true
+  /tmp/opencode-events.jsonl /tmp/opencode-stderr.log /tmp/gradle-gate.log /tmp/verify-gate.log /tmp/invariant-report.json \
+  /tmp/probe-events.jsonl /tmp/probe-events-stderr.log /tmp/probe-heal-events.jsonl /tmp/probe-heal-events-stderr.log \
+  2>/dev/null || true
 cp HANDOFF.md WHATS_NOT_BUILT.md /tmp/artifact-bundle/ 2>/dev/null || true
 
 echo "=== Auto-pruning old opencode-run-* artifacts (keeping latest 3) ==="
@@ -336,15 +510,18 @@ done < <(gh api --paginate "repos/${REPO}/actions/artifacts?per_page=100" \
 echo "Pruned ${PRUNED} old artifact(s)."
 
 # 10. Decide whether to immediately chain the next run (24/7 loop with all safety brakes)
-NEXT_ACTION="waiting-for-hourly-cron"
+# The chain dispatch is the PRIMARY heartbeat: GitHub-hosted cron is observed to drop
+# most scheduled slots (only 2 of ~16 hourly slots created runs on 2026-12-19/20), so
+# this loop must never hard-stop on a zero-progress streak — it degrades to a
+# quota-aware long cadence (provider retryAfterMs-informed) instead of waiting on cron.
+NEXT_ACTION="no-dispatch"
 REMAINING_WAVES_AFTER="$(grep -c '^- \[ \] \*\*Wave ' WHATS_NOT_BUILT.md 2>/dev/null || echo 1)"
 NEXT_DEPTH=$((CHAIN_DEPTH + 1))
 NEXT_ZERO_STREAK="$ZERO_STREAK"
 DISPATCH_DEPTH="$NEXT_DEPTH"
-WAIT_SECONDS="$COOLDOWN_SECONDS"
 
 if [ -z "${CHAIN_DISPATCH_TOKEN:-}" ]; then
-  NEXT_ACTION="no-chain-token (add CHAIN_DISPATCH_TOKEN secret; hourly cron active)"
+  NEXT_ACTION="no-chain-token (add CHAIN_DISPATCH_TOKEN secret; hourly :17 cron backup active)"
 elif [ "$BUILDER_PAUSED" = "true" ]; then
   NEXT_ACTION="halted (BUILDER_PAUSED=true)"
 elif [ "$REMAINING_WAVES_AFTER" -eq 0 ]; then
@@ -355,44 +532,43 @@ else
   OPEN_BREAKERS_AFTER="$(gh issue list --state open --label "P0-blocker" --label "opencode-builder" --json number --limit 20 2>/dev/null || echo '[]')"
   BREAKER_AFTER="$(python3 -c 'import sys,json; print(len(json.loads(sys.stdin.read())))' <<< "$OPEN_BREAKERS_AFTER" 2>/dev/null || echo 0)"
   if [ "$BREAKER_AFTER" -ge 2 ]; then
-    NEXT_ACTION="circuit-breaker-tripped (${BREAKER_AFTER} open P0-blockers)"
+    NEXT_ACTION="circuit-breaker-tripped (${BREAKER_AFTER} open P0-blockers; hourly :17 cron + manual force_run remain)"
   else
     if [ "$RUN_MODE" = "build" ] && { [ "$REAL_PROGRESS" -eq 0 ] || [ "$ELAPSED" -lt 180 ]; }; then
       NEXT_ZERO_STREAK=$((ZERO_STREAK + 1))
-      if [ "$NEXT_ZERO_STREAK" -gt "$MAX_ZERO_STREAK" ]; then
-        NEXT_ACTION="zero-progress-backoff-exhausted (${NEXT_ZERO_STREAK}/${MAX_ZERO_STREAK}; waiting for hourly :17 cron)"
-      else
-        DISPATCH_DEPTH="$CHAIN_DEPTH"
-        case "$NEXT_ZERO_STREAK" in
-          1) WAIT_SECONDS=900 ;;
-          2) WAIT_SECONDS=1500 ;;
-          *) WAIT_SECONDS=2100 ;;
-        esac
-      fi
+      DISPATCH_DEPTH="$CHAIN_DEPTH"
     else
       NEXT_ZERO_STREAK=0
       DISPATCH_DEPTH="$NEXT_DEPTH"
-      if [ "$RATE_LIMITED" -eq 1 ]; then
-        WAIT_SECONDS=900
-      fi
     fi
+    STREAK_OUT="$NEXT_ZERO_STREAK"
+    [ "$STREAK_OUT" -gt 99 ] && STREAK_OUT=99
 
-    if [ "$NEXT_ACTION" = "waiting-for-hourly-cron" ]; then
-      echo "=== Cooldown (${WAIT_SECONDS}s) before dispatching chained run ${DISPATCH_DEPTH}/${MAX_CHAIN} (zero streak ${NEXT_ZERO_STREAK}/${MAX_ZERO_STREAK}) ==="
+    # Quota-aware, job-budget-capped backoff (NEVER sleeps inside the provider
+    # retryAfter window; NEVER sleeps past the job's own timeout-minutes).
+    REMAINING_JOB_S=$(( JOB_BUDGET_MINUTES * 60 - SECONDS ))
+    WAIT_SECONDS="$(compute_wait_seconds "$NEXT_ZERO_STREAK" "$RATE_LIMITED" "$QUOTA_RETRY_MS" "$REMAINING_JOB_S")"
+    if [ "$NEXT_ZERO_STREAK" -gt "$MAX_ZERO_STREAK" ]; then
+      NEXT_ACTION="zero-progress-long-cycle (streak ${NEXT_ZERO_STREAK}; quota-aware cadence continues)"
+    fi
+    if [ "$WAIT_SECONDS" -gt 0 ]; then
+      echo "=== Quota-aware cooldown (${WAIT_SECONDS}s) before dispatching chained run ${DISPATCH_DEPTH}/${MAX_CHAIN} (streak ${NEXT_ZERO_STREAK}/${MAX_ZERO_STREAK}, rate_limited=${RATE_LIMITED}, retryAfterMs=${QUOTA_RETRY_MS}, job-remaining ${REMAINING_JOB_S}s) ==="
       sleep "$WAIT_SECONDS"
-      DISPATCH_CODE="$(curl -s -o /tmp/chain-dispatch.out -w "%{http_code}" \
-        -X POST \
-        -H "Accept: application/vnd.github+json" \
-        -H "Authorization: Bearer ${CHAIN_DISPATCH_TOKEN}" \
-        "https://api.github.com/repos/${REPO}/actions/workflows/opencode-builder.yml/dispatches" \
-        -d "{\"ref\":\"${BRANCH}\",\"inputs\":{\"model\":\"${REQUESTED_MODEL}\",\"budget_minutes\":\"${BUDGET_MINUTES}\",\"chain_depth\":\"${DISPATCH_DEPTH}\",\"zero_streak\":\"${NEXT_ZERO_STREAK}\",\"mode\":\"auto\"}}")"
-      if [ "$DISPATCH_CODE" = "204" ]; then
-        NEXT_ACTION="chained-run-${DISPATCH_DEPTH}-dispatched"
-        echo "=== Dispatched next chained run (depth=${DISPATCH_DEPTH}/${MAX_CHAIN}, zero streak ${NEXT_ZERO_STREAK}/${MAX_ZERO_STREAK}) ==="
-      else
-        NEXT_ACTION="chain-dispatch-failed (HTTP ${DISPATCH_CODE}; hourly :17 cron fallback)"
-        echo "::warning::Chain dispatch returned HTTP ${DISPATCH_CODE}: $(cat /tmp/chain-dispatch.out)"
-      fi
+    else
+      echo "=== Job budget nearly exhausted (${REMAINING_JOB_S}s left) — dispatching chained run ${DISPATCH_DEPTH}/${MAX_CHAIN} immediately ==="
+    fi
+    DISPATCH_CODE="$(curl -s -o /tmp/chain-dispatch.out -w "%{http_code}" \
+      -X POST \
+      -H "Accept: application/vnd.github+json" \
+      -H "Authorization: Bearer ${CHAIN_DISPATCH_TOKEN}" \
+      "https://api.github.com/repos/${REPO}/actions/workflows/opencode-builder.yml/dispatches" \
+      -d "{\"ref\":\"${BRANCH}\",\"inputs\":{\"model\":\"${REQUESTED_MODEL}\",\"budget_minutes\":\"${BUDGET_MINUTES}\",\"chain_depth\":\"${DISPATCH_DEPTH}\",\"zero_streak\":\"${STREAK_OUT}\",\"mode\":\"auto\"}}")"
+    if [ "$DISPATCH_CODE" = "204" ]; then
+      NEXT_ACTION="chained-run-${DISPATCH_DEPTH}-dispatched (waited ${WAIT_SECONDS}s, streak ${NEXT_ZERO_STREAK}/${MAX_ZERO_STREAK})"
+      echo "=== Dispatched next chained run (depth=${DISPATCH_DEPTH}/${MAX_CHAIN}, streak ${NEXT_ZERO_STREAK}/${MAX_ZERO_STREAK}) ==="
+    else
+      NEXT_ACTION="chain-dispatch-failed (HTTP ${DISPATCH_CODE}; hourly :17 cron fallback)"
+      echo "::warning::Chain dispatch returned HTTP ${DISPATCH_CODE}: $(cat /tmp/chain-dispatch.out)"
     fi
   fi
 fi
@@ -406,7 +582,9 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     echo "| Mode | \`${RUN_MODE}\` |"
     echo "| Model | \`${ACTIVE_MODEL}\` (cross-model-healing: \`${HEALING_ACTIVE}\`) |"
     echo "| Chain Depth | \`${CHAIN_DEPTH} / ${MAX_CHAIN}\` (Critic every ${CRITIC_EVERY_N}) |"
-    echo "| Rate Limited | \`$([ "$RATE_LIMITED" -eq 1 ] && echo yes || echo no)\` |"
+    echo "| Rate Limited | \`$([ "$RATE_LIMITED" -eq 1 ] && echo yes || echo no)\` (retryAfterMs \`${QUOTA_RETRY_MS}\`) |"
+    echo "| Pre-Flight Probe | \`${PROBE_STATUS}\` |"
+    echo "| Session Skipped | \`$([ "$SESSION_SKIPPED" -eq 1 ] && echo yes || echo no)\` |"
     echo "| Zero Streak | \`${ZERO_STREAK}/${MAX_ZERO_STREAK}\` |"
     echo "| Elapsed | \`${ELAPSED}s\` (OpenCode exit \`${OC_RC}\`) |"
     echo "| Gates | Gradle \`exit ${GRC}\` · Anti-Cheat \`exit ${VRC}\` |"

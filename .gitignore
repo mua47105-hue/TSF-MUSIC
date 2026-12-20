@@ -27,3 +27,4 @@ skills/
 tool-results/
 upload/
 .mutation-backups/v530/
+__pycache__/
