@@ -7,7 +7,7 @@ name: OpenCode Autonomous Kotlin Builder
 # Optional Repo Secrets (Settings -> Secrets and variables -> Actions -> Secrets):
 #   - CHAIN_DISPATCH_TOKEN : Fine-grained PAT (Actions: Read & Write on this repo)
 #                            enables immediate 24/7 run-to-run chaining.
-#                            If omitted, gracefully falls back to the 3-hour cron.
+#                            If omitted, gracefully falls back to the hourly :17 watchdog cron.
 #
 # Optional Repo Variables (Settings -> Secrets and variables -> Actions -> Variables):
 #   - MAX_CHAIN            : Max consecutive chained runs (default: 10)
@@ -67,7 +67,10 @@ permissions:
 jobs:
   build-wave:
     runs-on: ubuntu-latest
-    timeout-minutes: 135
+    # 165m: OpenCode budget 110m + Gradle/verify gates (~6m) + up to ~45m of
+    # quota-aware chain backoff sleep, with a safety margin. The builder script
+    # caps its own sleep to JOB_BUDGET_MINUTES so it can never be killed mid-sleep.
+    timeout-minutes: 165
 
     steps:
       - name: Checkout native-kotlin-compose
