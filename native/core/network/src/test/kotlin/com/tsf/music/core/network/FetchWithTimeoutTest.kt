@@ -1,9 +1,12 @@
 package com.tsf.music.core.network
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
@@ -107,5 +110,30 @@ class FetchWithTimeoutTest {
         assertEquals(200, res.status)
         assertEquals("{\"ok\":true}", res.body)
         assertEquals(true, res.ok)
+    }
+
+    @Test
+    @DisplayName("P2 #12: caller cancellation cancels the structured fetch child (no leaked job)")
+    fun callerCancellationCancelsFetchChild() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val childCancelled = CompletableDeferred<Unit>()
+        val fetch = FetchFn { _, _, _ ->
+            started.complete(Unit)
+            try {
+                awaitCancellation()
+            } finally {
+                childCancelled.complete(Unit)
+            }
+        }
+        val job = launch {
+            fetchWithTimeout(
+                "https://example.invalid",
+                FetchInit(),
+                FetchWithTimeoutOptions(timeoutMs = 5_000, fetchImpl = fetch),
+            )
+        }
+        withTimeout(2_000) { started.await() }
+        job.cancelAndJoin()
+        withTimeout(2_000) { childCancelled.await() }
     }
 }

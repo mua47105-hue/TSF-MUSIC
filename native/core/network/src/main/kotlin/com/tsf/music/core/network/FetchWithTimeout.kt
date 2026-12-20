@@ -1,7 +1,11 @@
 package com.tsf.music.core.network
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.Json
@@ -169,6 +173,10 @@ suspend fun fetchWithTimeout(
     val doFetch = options.fetchImpl ?: effectiveFetch()
     val ctrl = AbortController()
     val settled = AtomicBoolean(false)
+    // Tie the fetch job to the caller's structured concurrency: cancelling
+    // the caller, aborting, or timing out cancels this child scope, so the
+    // in-flight fetch can never outlive the call.
+    val fetchScope = CoroutineScope(SupervisorJob(cont.context[Job]) + Dispatchers.IO)
     var timer: ScheduledFuture<*>? = null
     var removeOuter: (() -> Unit)? = null
 
@@ -177,6 +185,11 @@ suspend fun fetchWithTimeout(
             timer?.cancel(false)
         } catch (t: Throwable) {
             NetworkRuntime.bestEffortFailure("fetch.cleanup.timerCancel", t)
+        }
+        try {
+            fetchScope.cancel()
+        } catch (t: Throwable) {
+            NetworkRuntime.bestEffortFailure("fetch.cleanup.scopeCancel", t)
         }
         try {
             removeOuter?.invoke()
@@ -233,10 +246,18 @@ suspend fun fetchWithTimeout(
         ctrl.abort()
     }
 
-    CoroutineScope(Dispatchers.IO).launch {
+    fetchScope.launch {
         try {
             val response = doFetch.fetch(url, init.copy(signal = null), ctrl.signal)
             succeed(response)
+        } catch (ce: CancellationException) {
+            // Cancellation is control flow, never an injected fetch error.
+            // If the child was cancelled independently while the caller is
+            // still suspended, settle it honestly instead of hanging.
+            if (!settled.get() && cont.isActive) {
+                fail(FetchException("fetch cancelled"))
+            }
+            throw ce
         } catch (t: Throwable) {
             fail(t)
         }
