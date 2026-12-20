@@ -185,9 +185,14 @@ suspend fun fetchWithTimeout(
         }
     }
 
-    fun fail(error: Throwable) {
+    fun fail(error: Throwable, onSettle: (() -> Unit)? = null) {
         if (settled.compareAndSet(false, true)) {
             cleanup()
+            try {
+                onSettle?.invoke()
+            } catch (t: Throwable) {
+                NetworkRuntime.bestEffortFailure("fetch.settle.onSettle", t)
+            }
             if (cont.isActive) cont.resumeWithException(error)
         }
     }
@@ -204,8 +209,9 @@ suspend fun fetchWithTimeout(
         // fetch. Reversing this order let the fetch's own abort error win the
         // settle-once latch (a real race: callers saw 'injected-abort' instead
         // of the contract's 'aborted'). The latch still guards late completions.
-        fail(FetchException("aborted"))
-        ctrl.abort()
+        // Abort before resuming the continuation so observers see the abort
+        // deterministically the moment the call returns.
+        fail(FetchException("aborted")) { ctrl.abort() }
     }
     if (settled.get()) return@suspendCancellableCoroutine
 
@@ -213,9 +219,9 @@ suspend fun fetchWithTimeout(
         {
             // Same settle-first ordering as outer abort: the timeout message is
             // the contract, so the caller must be settled before the in-flight
-            // fetch is cancelled and can report its own error.
-            fail(FetchException("provider fetch timeout after ${timeoutMs}ms"))
-            ctrl.abort()
+            // fetch is cancelled and can report its own error. The abort runs
+            // before the continuation resumes so the hung fetch observes it.
+            fail(FetchException("provider fetch timeout after ${timeoutMs}ms")) { ctrl.abort() }
         },
         timeoutMs.toLong(),
         TimeUnit.MILLISECONDS,
