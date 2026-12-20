@@ -228,8 +228,16 @@ class TasteDnaTest {
         val ready = TasteDnaActions.createBlend(mine, (share as DnaShareResult.Code).code)
         assertTrue(ready is DnaBlendResult.Ready)
         ready as DnaBlendResult.Ready
-        assertTrue(ready.message.startsWith("BLEND READY · "))
         assertTrue(ready.blend.shared.isNotEmpty())
+        assertEquals(mine.artists.size, ready.blend.shared.size)
+        assertEquals(
+            "BLEND CREATED · 4 SONGS · 4 SHARED",
+            TasteDnaActions.blendToastMessage(
+                DnaBlendStatus.OK,
+                added = 4,
+                shared = ready.blend.shared.size,
+            ),
+        )
     }
 
     @Test

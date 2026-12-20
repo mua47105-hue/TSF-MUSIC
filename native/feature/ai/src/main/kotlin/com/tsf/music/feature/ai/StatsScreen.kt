@@ -301,13 +301,16 @@ fun StatsScreen(
                         bold = true,
                         letterSpacing = 2.sp,
                     )
-                    state.sessions.forEach { session ->
+                    state.sessions.take(StatsSpec.SESSION_MAX_SNAPSHOTS).forEach { session ->
+                        val resuming = state.resumeBusyId == session.id
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(top = 10.dp)
                                 .border(1.5.dp, PulseColors.ink)
-                                .clickable { onResumeSession(session.id) }
+                                .clickable(enabled = state.resumeBusyId == null) {
+                                    onResumeSession(session.id)
+                                }
                                 .padding(horizontal = 10.dp, vertical = 9.dp)
                                 .testTag("resume-session-${session.id}")
                                 .semantics {
@@ -318,13 +321,18 @@ fun StatsScreen(
                         ) {
                             MonoText(text = "▶", size = 10.sp, color = PulseColors.ink, bold = true)
                             MonoText(
-                                text = "${session.vibeLabel} · ${session.seedTrackIds.size} TRACKS · " +
-                                    StatsSpec.shortDate(session.endedAt),
+                                text = if (resuming) {
+                                    StatsSpec.SESSION_RESUMING
+                                } else {
+                                    "${session.vibeLabel} · ${session.seedTrackIds.size} TRACKS · " +
+                                        StatsSpec.shortDate(session.endedAt)
+                                },
                                 modifier = Modifier.padding(start = 8.dp),
                                 size = 9.sp,
                                 color = PulseColors.ink,
                                 bold = true,
                                 letterSpacing = 1.2.sp,
+                                maxLines = 1,
                             )
                         }
                     }
@@ -379,7 +387,7 @@ fun StatsScreen(
                                 .fillMaxWidth()
                                 .padding(top = 10.dp)
                                 .border(1.5.dp, PulseColors.ink)
-                                .clickable { onDecadeRadio(year) }
+                                .clickable(enabled = !state.decadeBusy) { onDecadeRadio(year) }
                                 .padding(horizontal = 10.dp, vertical = 9.dp)
                                 .testTag("decade-radio-btn")
                                 .semantics {
@@ -389,7 +397,7 @@ fun StatsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             MonoText(
-                                text = "PLAY THE SOUND OF $year",
+                                text = if (state.decadeBusy) StatsSpec.DECADE_BUSY else "PLAY THE SOUND OF $year",
                                 size = 9.sp,
                                 color = PulseColors.ink,
                                 bold = true,

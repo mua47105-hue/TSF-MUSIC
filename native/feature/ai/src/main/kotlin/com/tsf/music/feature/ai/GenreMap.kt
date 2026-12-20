@@ -32,12 +32,36 @@ object GenreExplorerSpec {
     const val ROWS_PER_GENRE = 16
     const val ART_MIN_SIZE = 44.0
     const val ART_PROBE_SEED = 7919
-    const val BUBBLE_OPACITY_BASE = 0.62
-    const val BUBBLE_OPACITY_SPAN = 0.38
+    const val ART_PROBE_ROWS_MIN = 3
+    const val ART_PROBE_ROWS_JITTER = 2
+    const val BUBBLE_OPACITY_BASE = 0.55
+    const val BUBBLE_OPACITY_SPAN = 0.4
 
     const val MAP_HEADER = "Genre Explorer"
     const val MAP_HINT = "DRAG TO PAN · PINCH TO ZOOM · TAP A BUBBLE TO PLAY"
     const val MAP_FOOT = "SAME SEED, SAME MAP — THE TAXONOMY IS THE APP\u2019S GENRE TRUTH (GENRE PRIORS)"
+
+    const val MAP_QUIET = "THE MAP IS QUIET RIGHT NOW — TRY AGAIN"
+
+    fun upper(genre: String): String = genre.uppercase(java.util.Locale.ROOT)
+    fun noRowsMessage(genre: String): String = "NO ${upper(genre)} ROWS IN THE CATALOG YET"
+    fun queueFailedMessage(genre: String): String = "COULD NOT START ${upper(genre)} — NOTHING RESOLVED"
+    fun queuedMessage(genre: String, queued: Int): String = "${upper(genre)} · $queued SONGS"
+}
+
+/** Honest per-outcome copy for a genre tap (pure, shared by host + tests). */
+sealed interface GenrePlayOutcome {
+    data class Queued(val genre: String, val queued: Int) : GenrePlayOutcome
+    data class NoRows(val genre: String) : GenrePlayOutcome
+    data class QueueFailed(val genre: String) : GenrePlayOutcome
+    data object Caught : GenrePlayOutcome
+}
+
+fun genrePlayToast(outcome: GenrePlayOutcome): String = when (outcome) {
+    is GenrePlayOutcome.Queued -> GenreExplorerSpec.queuedMessage(outcome.genre, outcome.queued)
+    is GenrePlayOutcome.NoRows -> GenreExplorerSpec.noRowsMessage(outcome.genre)
+    is GenrePlayOutcome.QueueFailed -> GenreExplorerSpec.queueFailedMessage(outcome.genre)
+    GenrePlayOutcome.Caught -> GenreExplorerSpec.MAP_QUIET
 }
 
 data class GenrePrior(val energy: Double, val valence: Double)
@@ -232,13 +256,14 @@ fun genreProbeSeed(genre: String): Int = genre.length * GenreExplorerSpec.ART_PR
 
 fun genreProbeRowCount(genre: String): Int {
     val rand = mulberry32(genreProbeSeed(genre))
-    return 1 + floor(rand() * 3).toInt()
+    return GenreExplorerSpec.ART_PROBE_ROWS_MIN +
+        floor(rand() * GenreExplorerSpec.ART_PROBE_ROWS_JITTER).toInt()
 }
 
-/** Adaptive viewport: 340 fixed on normal widths, shrinks only on very narrow. */
+/** The shipped map viewport is a fixed 340 square (never width-clamped). */
 fun genreViewportFor(widthDp: Double): Double {
-    if (!widthDp.isFinite() || widthDp <= 0.0) return GenreExplorerSpec.VIEWPORT
-    return min(GenreExplorerSpec.VIEWPORT, max(200.0, widthDp - 28.0))
+    if (!widthDp.isFinite()) return GenreExplorerSpec.VIEWPORT
+    return GenreExplorerSpec.VIEWPORT
 }
 
 fun genreBubbleOpacity(energy: Double): Float =

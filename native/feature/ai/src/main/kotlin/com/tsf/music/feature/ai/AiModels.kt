@@ -1,8 +1,11 @@
 package com.tsf.music.feature.ai
 
 import com.tsf.music.core.model.ListeningStats
+import com.tsf.music.core.model.PlayCountEntry
 import com.tsf.music.core.model.ReasonCode
+import com.tsf.music.core.model.TopArtist
 import com.tsf.music.core.model.Track
+import kotlin.math.floor
 import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -104,16 +107,21 @@ object WireSpec {
         "The wire desk reads your ledger — every play, skip and save — then files a narrated 25-track dispatch. Computed locally in under 35 ms."
     const val INPUT_PLACEHOLDER = "E.G. PUNJABI GYM BANGERS"
     const val EMPTY_PROMPT_TOAST = "FILE A VIBE FIRST"
+    const val NO_SONGS_MATCHED = "NO SONGS MATCHED — TRY DIFFERENT WORDS"
+    const val NETWORK_HICCUP = "NETWORK HICCUP — TRY AGAIN"
+    const val SAVE_FAILED = "COULD NOT SAVE"
     const val DISPATCH_KICKER = "MINDBEAT DISPATCH · GENERATED ON DEVICE"
     const val DISPATCH_TRACKS_FMT = "%d of %d tracks"
     const val SHUFFLE_LABEL = "SHUFFLE ▸"
     const val SAVE_LABEL = "SAVE TO CRATES"
     const val CONCERT_TITLE = "JOIN A CONCERT"
     const val CONCERT_INPUT_PLACEHOLDER = "PASTE THE CONCERT CODE…"
-    const val CONCERT_JOIN_LABEL = "JOIN"
-    const val CONCERT_DRIFT_MS = 500
-    const val CONCERT_FOOT =
-        "NO SERVER — THE CODE IS THE ROOM · EACH PHONE STARTS ON ITS OWN CLOCK (±$CONCERT_DRIFT_MS MS IS REAL)"
+    val CONCERT_JOIN_LABEL: String = ConcertMessages.joinLabel()
+    const val CONCERT_BUSY = ConcertMessages.READING_ROOM
+    const val CONCERT_PARSE_FAILED = ConcertMessages.PARSE_FAILED
+    const val CONCERT_RESOLVE_FAILED = ConcertMessages.RESOLVE_FAILED
+    val CONCERT_DRIFT_MS: Int = ConcertSpec.CLOCK_DRIFT_MS.toInt()
+    val CONCERT_FOOT: String = ConcertMessages.foot()
     const val MOOD_JOURNEY_TITLE = "MOOD JOURNEY"
     const val MOOD_JOURNEY_SUB = "A BOUNDED DRIFT · ±15% A SONG"
     const val MOOD_JOURNEY_FOOT = "A SLOT THE CATALOG CANNOT FILL IS SKIPPED — NEVER FAKE-FILLED"
@@ -121,6 +129,7 @@ object WireSpec {
     const val MOOD_JOURNEY_BRAIN_OFF = "THE BRAIN IS SWITCHED OFF — JOURNEYS NEED IT ON"
     const val MOOD_JOURNEY_EMPTY = "THE CATALOG CANNOT FILL THIS JOURNEY YET"
     const val MOOD_JOURNEY_FAILED = "COULD NOT START PLAYBACK — THE JOURNEY DID NOT RESOLVE"
+    const val MOOD_JOURNEY_FELL_THROUGH = "THE JOURNEY FELL THROUGH — TRY AGAIN"
     const val YOUR_SOUND_TITLE = "YOUR SOUND"
     const val YOUR_SOUND_WARMING = "LEDGER WARMING UP"
     const val YOUR_SOUND_WARMING_LONG = "LEDGER WARMING UP — PLAY SOMETHING TO FILE DATA"
@@ -130,7 +139,7 @@ object WireSpec {
     const val YOUR_SOUND_SKIP_RATE = "SKIP RATE"
     const val YOUR_SOUND_FULL_AUDIT = "plays · full audit inside"
 
-    /** First 5 prompt ideas, exact strings from `PROMPT_IDEAS`. */
+    /** All 10 prompt ideas, exact strings from `PROMPT_IDEAS` (screen shows first 5). */
     val PROMPT_IDEAS: List<String> = listOf(
         "Arijit Singh heartbreak hits",
         "Punjabi gym bangers",
@@ -158,6 +167,18 @@ object WireSpec {
         } else {
             "JOURNEY · $queued SONGS · ALL SLOTS FILLED"
         }
+
+    fun dispatchFiledMessage(name: String): String =
+        "DISPATCH FILED — ${name.uppercase(Locale.ROOT)}"
+
+    fun savedMessage(name: String): String =
+        "SAVED — ${name.uppercase(Locale.ROOT)}"
+
+    fun concertJoinedMessage(queued: Int, late: Boolean): String =
+        ConcertMessages.joinedMessage(queued, late)
+
+    fun concertStartsInMessage(delayMs: Long): String =
+        ConcertMessages.startsInMessage(delayMs)
 
     fun stageDone(stage: Int, index: Int): Boolean = stage > index
     fun stageActive(stage: Int, index: Int): Boolean = stage == index
@@ -202,6 +223,70 @@ data class RadarAxesUi(
 
 private fun formatJsNumber(v: Double): String =
     if (v.isFinite() && v == v.toLong().toDouble()) v.toLong().toString() else v.toString()
+
+// ── Taste Radar (F21) pure computation, ported from src/ai/radar.ts ─────
+
+data class RadarListenUi(
+    val trackId: String,
+    val artist: String,
+    val energy: Double,
+    val valence: Double,
+    val listenedMs: Long,
+    val year: Int? = null,
+)
+
+object RadarSpec {
+    const val ARTIST_SATURATION = 25.0
+    const val LOYALTY_SATURATION = 0.5
+    const val ERA_SATURATION = 6.0
+    const val MIN_STREAM_MS = 30_000L
+    const val WINDOW_DAYS = 180
+    const val CHART_SIZE = 240
+
+    private fun clamp01(value: Double): Double =
+        if (value.isFinite()) value.coerceIn(0.0, 1.0) else 0.0
+
+    /** 30-second gate inclusive, clamp01 per axis, cold listens stay zero. */
+    fun compute(listens: List<RadarListenUi>, now: Long = 0L): RadarAxesUi {
+        val counted = listens.filter { it.listenedMs >= MIN_STREAM_MS }
+        if (counted.isEmpty()) return RadarAxesUi(0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+        val energy = counted.sumOf { it.energy } / counted.size
+        val valence = counted.sumOf { it.valence } / counted.size
+        val artistSet = counted.map { it.artist.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+        val diversity = artistSet.size / ARTIST_SATURATION
+        val trackPlays = LinkedHashMap<String, Int>()
+        collectedTrackPlays(counted, trackPlays)
+        val distinct = trackPlays.size
+        val singlePlay = trackPlays.values.count { it == 1 }
+        val discovery = if (distinct > 0) singlePlay.toDouble() / distinct else 0.0
+        val artistPlays = LinkedHashMap<String, Int>()
+        for (listen in counted) {
+            val key = listen.artist.trim().lowercase()
+            if (key.isNotEmpty()) artistPlays[key] = (artistPlays[key] ?: 0) + 1
+        }
+        var topShare = 0.0
+        for (plays in artistPlays.values) topShare = max(topShare, plays.toDouble() / counted.size)
+        val loyalty = topShare / LOYALTY_SATURATION
+        val decades = HashSet<Int>()
+        for (listen in counted) {
+            val year = listen.year
+            if (year != null && year > 1900) decades.add((floor(year / 10.0) * 10).toInt())
+        }
+        val eraSpread = decades.size / ERA_SATURATION
+        return RadarAxesUi(
+            energy = clamp01(energy),
+            valence = clamp01(valence),
+            diversity = clamp01(diversity),
+            discovery = clamp01(discovery),
+            loyalty = clamp01(loyalty),
+            eraSpread = clamp01(eraSpread),
+        )
+    }
+
+    private fun collectedTrackPlays(listens: List<RadarListenUi>, out: MutableMap<String, Int>) {
+        for (listen in listens) out[listen.trackId] = (out[listen.trackId] ?: 0) + 1
+    }
+}
 
 data class RewindPersonUi(val name: String, val plays: Int)
 data class RewindTrackUi(val title: String, val artist: String, val plays: Int)
@@ -262,7 +347,83 @@ data class StatsUiState(
     val streakDays: Int? = null,
     val skipRate: Double? = null,
     val sessionCount: Int? = null,
+    val resumeBusyId: String? = null,
+    val decadeBusy: Boolean = false,
 )
+
+// ── F21 "never emptier than before" legacy merge ───────────────────────
+
+data class LedgerStatsUi(
+    val minutes: Int,
+    val streams: Int,
+    val topArtists: List<TopArtist> = emptyList(),
+    val topTracks: List<PlayCountEntry> = emptyList(),
+    val byHour: List<Int> = emptyList(),
+    val streakDays: Int = 0,
+    val skipRate: Double = 0.0,
+    val sessions: Int = 0,
+)
+
+data class MergedStatsUi(
+    val minutes: Double,
+    val streams: Int,
+    val songs: Int,
+    val topArtists: List<TopArtist>,
+    val topTracks: List<PlayCountEntry>,
+    val byHour: List<Int>?,
+    val streakDays: Int?,
+    val skipRate: Double?,
+    val sessions: Int?,
+) {
+    /** Project the merged numbers back into the core ListeningStats shape. */
+    fun listeningStats(): ListeningStats = ListeningStats(
+        totalPlays = streams,
+        distinctTracks = songs,
+        topArtists = topArtists,
+        topTracks = topTracks,
+        minutesEstimate = minutes,
+    )
+}
+
+object StatsMerge {
+    /**
+     * Exact TS ladder rule (§10.4 — never emptier than before): a resolved
+     * but empty ledger (fresh install/upgrade) NEVER zeroes out numbers the
+     * legacy play-count stats can still provide. Maturity is explicit:
+     * ledger streams > 0.
+     */
+    fun merge(ledger: LedgerStatsUi?, legacy: ListeningStats?): MergedStatsUi {
+        // The ledger is authoritative only once it has real streams; a resolved
+        // but young ledger must never empty stats the legacy path still has.
+        val usableLedger = ledger?.takeIf { it.streams > 0 }
+        val minutes = usableLedger?.minutes?.toDouble()
+            ?: legacy?.minutesEstimate
+            ?: ledger?.minutes?.toDouble()
+            ?: 0.0
+        val streams = usableLedger?.streams ?: legacy?.totalPlays ?: ledger?.streams ?: 0
+        val songs = usableLedger?.topTracks?.size
+            ?: legacy?.distinctTracks
+            ?: ledger?.topTracks?.size
+            ?: 0
+        val topArtists = ledger?.topArtists?.takeIf { it.isNotEmpty() }
+            ?: legacy?.topArtists
+            ?: emptyList()
+        val topTracks = ledger?.topTracks?.takeIf { it.isNotEmpty() }
+            ?: legacy?.topTracks
+            ?: emptyList()
+        return MergedStatsUi(
+            minutes = minutes,
+            streams = streams,
+            songs = songs,
+            topArtists = topArtists,
+            topTracks = topTracks,
+            byHour = usableLedger?.byHour,
+            streakDays = usableLedger?.streakDays,
+            skipRate = usableLedger?.skipRate,
+            sessions = usableLedger?.sessions,
+        )
+    }
+}
 
 object StatsSpec {
     const val REWIND_MIN_STREAMS = 10
@@ -290,11 +451,16 @@ object StatsSpec {
     const val RADAR_SHARING = "SHARING…"
     const val RADAR_FOOT_FMT = "ENERGY · VIBE · RANGE · FINDS · LOYALTY · ERAS — FROM %d COUNTED STREAMS"
     const val SESSION_CARD_TITLE = "RESUME A SESSION"
+    const val SESSION_MAX_SNAPSHOTS = 3
     const val SESSION_EMPTY = "THAT SESSION LOST ITS SPINE — CANNOT RESUME HONESTLY"
     const val SESSION_FAILED = "COULD NOT START PLAYBACK — THE SESSION DID NOT RESOLVE"
+    const val SESSION_RESUME_FAILED = "COULD NOT RESUME — TRY AGAIN"
+    const val SESSION_RESUMING = "RESUMING…"
     const val TIME_MACHINE_TITLE = "TIME MACHINE"
     const val TIME_MACHINE_EMPTY = "NOT ENOUGH HISTORY YET — THIS CARD FILLS AS THE DAYS STACK UP"
     const val DECADE_BRAIN_OFF = "THE BRAIN IS SWITCHED OFF — DECADE RADIO NEEDS IT ON"
+    const val DECADE_PLAYBACK_FAILED = "COULD NOT START PLAYBACK — THE DECADE DID NOT RESOLVE"
+    const val DECADE_BUSY = "DIALING THE DECADE…"
     const val DECADE_FAILED = "THE TIME MACHINE SPUTTERED — TRY AGAIN"
     const val DNA_ENTRY_TITLE = "Taste DNA"
     const val DNA_ENTRY_SUB = "See what MINDBEAT believes — and change it"
@@ -318,6 +484,45 @@ object StatsSpec {
         val skipPct = Math.round((skipRate ?: 0.0) * 100)
         val base = "$streakDays-DAY STREAK · $skipPct% SKIP RATE"
         return if (sessions != null && sessions > 0) "$base · $sessions SESSIONS" else base
+    }
+
+    fun sessionResumedMessage(queued: Int): String =
+        "RESUMED · $queued SONGS · MOSTLY YOUR SESSION"
+
+    fun decadeThinMessage(exact: String): String =
+        "NO RADIO SURVIVED FROM ${exact.uppercase(Locale.ROOT)} — TOO THIN"
+
+    fun decadeSuccessMessage(
+        decadeStart: Int,
+        queued: Int,
+        thin: Boolean,
+        undated: Int = 0,
+    ): String {
+        val bit = if (thin) " · THIN CATALOG" else ""
+        val undatedBit = if (undated > 0) " · $undated UNDATED" else ""
+        return "THE SOUND OF ${decadeStart}s$bit · $queued SONGS$undatedBit"
+    }
+
+    /** Exact per-outcome copy for the session resume flow. */
+    fun sessionResumeToast(outcome: SessionResumeOutcome): String = when (outcome) {
+        SessionResumeOutcome.LostSpine -> SESSION_EMPTY
+        SessionResumeOutcome.PlaybackFailed -> SESSION_FAILED
+        is SessionResumeOutcome.Resumed -> sessionResumedMessage(outcome.queued)
+        SessionResumeOutcome.Caught -> SESSION_RESUME_FAILED
+    }
+
+    /** Exact per-outcome copy for the decade-radio flow. */
+    fun decadeRadioToast(outcome: DecadeRadioOutcome): String = when (outcome) {
+        DecadeRadioOutcome.BrainOff -> DECADE_BRAIN_OFF
+        is DecadeRadioOutcome.Thin -> decadeThinMessage(outcome.exact)
+        DecadeRadioOutcome.PlaybackFailed -> DECADE_PLAYBACK_FAILED
+        is DecadeRadioOutcome.Queued -> decadeSuccessMessage(
+            decadeStart = outcome.decadeStart,
+            queued = outcome.queued,
+            thin = outcome.thin,
+            undated = outcome.undated,
+        )
+        DecadeRadioOutcome.Caught -> DECADE_FAILED
     }
 
     /** Exact `wrappedCardLines` port (5 cards). */
@@ -391,6 +596,28 @@ object StatsSpec {
     fun totalStreams(s: ListeningStats): Int = s.totalPlays
 }
 
+/** Per-outcome sessions resume status (host resolves queue count honestly). */
+sealed interface SessionResumeOutcome {
+    data object LostSpine : SessionResumeOutcome
+    data object PlaybackFailed : SessionResumeOutcome
+    data class Resumed(val queued: Int) : SessionResumeOutcome
+    data object Caught : SessionResumeOutcome
+}
+
+/** Per-outcome decade-radio status (exact thin/brain-off/undated copy). */
+sealed interface DecadeRadioOutcome {
+    data object BrainOff : DecadeRadioOutcome
+    data class Thin(val exact: String) : DecadeRadioOutcome
+    data object PlaybackFailed : DecadeRadioOutcome
+    data class Queued(
+        val decadeStart: Int,
+        val queued: Int,
+        val thin: Boolean,
+        val undated: Int = 0,
+    ) : DecadeRadioOutcome
+    data object Caught : DecadeRadioOutcome
+}
+
 // ── Taste DNA screen (F22) ──────────────────────────────────────────────
 
 data class ArtistWeightUi(val artist: String, val weight: Double)
@@ -451,7 +678,7 @@ object TasteSpec {
     const val KILL_OFF_MSG = "Recommendations off — your music only"
     const val EXPORT_TITLE = "Export my data"
     const val EXPORT_SUB = "Full taste profile + listening ledger as JSON — your data, literally."
-    const val EXPORT_DONE_MSG = "Exported tsf-taste-profile.json (in app storage)"
+    const val EXPORT_DONE_MSG = "Exported to tsf-taste-profile.json (in app storage)"
     const val EXPORT_FAIL_MSG = "Export failed"
     const val DATA_SAVER_TITLE = "Data saver"
     const val DATA_SAVER_ON_SUB =
@@ -462,6 +689,9 @@ object TasteSpec {
     const val DATA_SAVER_OFF_MSG = "Full quality restored — 320 kbps"
     const val RESET_TITLE = "Reset taste model"
     const val RESET_SUB = "Forgets everything learned. Playlists, likes and downloads stay."
+    const val RESET_ALERT_TITLE = "Reset taste model?"
+    const val RESET_ALERT_BODY =
+        "TSF AI forgets every artist, mood and daypart it learned. Your downloads, playlists and liked songs stay. Onboarding runs again on next launch."
     const val RESET_DONE_MSG = "Taste model reset — starting fresh"
 
     val BLOCK_LABELS: List<Pair<String, String>> = listOf(
@@ -489,6 +719,23 @@ object TasteSpec {
 
     fun explorationLabel(epsilon: Double): String =
         String.format(Locale.US, EXPLORATION_FMT, Math.round(epsilon * 100))
+
+    /** TS screen lists the top 8 artists, top 5 non-internal genres and top 4 languages. */
+    fun visibleArtists(artists: List<ArtistWeightUi>): List<ArtistWeightUi> =
+        artists.sortedByDescending { it.weight }.take(8)
+
+    fun visibleGenres(genres: List<WeightPillUi>): List<WeightPillUi> =
+        genres.filter { !it.label.startsWith("__") }
+            .sortedByDescending { it.weight }
+            .take(5)
+
+    fun visibleLanguages(languages: List<WeightPillUi>): List<WeightPillUi> =
+        languages.sortedByDescending { it.weight }.take(4)
+
+    fun boostMessage(artist: String): String = "${titleCase(artist)} boosted"
+
+    fun muteMessage(artist: String, wasMuted: Boolean): String =
+        if (wasMuted) "${titleCase(artist)} un-muted" else "${titleCase(artist)} muted"
 }
 
 /**

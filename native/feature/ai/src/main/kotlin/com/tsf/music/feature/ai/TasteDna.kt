@@ -6,7 +6,6 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.doubleOrNull
-import kotlinx.serialization.json.intOrNull
 import java.math.BigDecimal
 import java.util.TimeZone
 
@@ -303,18 +302,23 @@ fun decodeTasteDna(code: String): TasteDna? {
     }
 }
 
+private fun JsonElement.strictNumberOrNull(): Double? {
+    val primitive = this as? JsonPrimitive ?: return null
+    if (primitive.isString) return null
+    return primitive.doubleOrNull?.takeIf { it.isFinite() }
+}
+
 private fun decodeTasteDnaElement(root: JsonElement): TasteDna? {
     val obj = root as? JsonObject ?: return null
-    val version = (obj["v"] as? JsonPrimitive)?.intOrNull
-    if (version != TasteDnaSpec.VERSION) return null
+    val version = obj["v"]?.strictNumberOrNull() ?: return null
+    if (version != TasteDnaSpec.VERSION.toDouble()) return null
     val artistsRaw = obj["artists"] as? JsonArray ?: return null
     val genresRaw = obj["genres"] as? JsonArray ?: return null
     val artists = cleanWeights(artistsRaw, TasteDnaSpec.ARTIST_COUNT, excludeMood = false)
     val genres = cleanWeights(genresRaw, TasteDnaSpec.GENRE_COUNT, excludeMood = true)
-    val energy = clamp01OrHalf((obj["energy"] as? JsonPrimitive)?.doubleOrNull)
-    val valence = clamp01OrHalf((obj["valence"] as? JsonPrimitive)?.doubleOrNull)
-    val at = (obj["at"] as? JsonPrimitive)?.doubleOrNull
-        ?.takeIf { it.isFinite() }?.toLong() ?: 0L
+    val energy = clamp01OrHalf(obj["energy"]?.strictNumberOrNull())
+    val valence = clamp01OrHalf(obj["valence"]?.strictNumberOrNull())
+    val at = obj["at"]?.strictNumberOrNull()?.toLong() ?: 0L
     return TasteDna(
         version = TasteDnaSpec.VERSION,
         artists = artists,
@@ -333,8 +337,8 @@ private fun cleanWeights(entries: JsonArray, cap: Int, excludeMood: Boolean): Li
         val name = (obj["n"] as? JsonPrimitive)?.contentOrNullSafe() ?: continue
         if (name.isEmpty() || name.length > 80) continue
         if (excludeMood && name.startsWith("__")) continue
-        val weight = (obj["w"] as? JsonPrimitive)?.doubleOrNull ?: continue
-        if (!weight.isFinite() || weight < 0.0) continue
+        val weight = obj["w"]?.strictNumberOrNull() ?: continue
+        if (weight < 0.0) continue
         out.add(DnaWeight(name, weight))
     }
     return out
@@ -402,15 +406,41 @@ sealed interface DnaShareResult {
 }
 
 sealed interface DnaBlendResult {
-    data class Ready(val blend: TasteBlend, val message: String) : DnaBlendResult
+    data class Ready(val blend: TasteBlend) : DnaBlendResult
     data object TooYoung : DnaBlendResult
     data object BadCode : DnaBlendResult
 }
 
+/** The full TS blend status ladder (host maps resolve/save outcomes here). */
+enum class DnaBlendStatus { OK, BAD_CODE, NOTHING_RESOLVED, FAILED, CAUGHT }
+
 object TasteDnaActions {
     const val TOO_YOUNG_SHARE = "YOUR DNA IS TOO YOUNG TO SHARE — LISTEN A LITTLE FIRST"
     const val TOO_YOUNG_BLEND = "YOUR DNA IS TOO YOUNG TO BLEND — LISTEN A LITTLE FIRST"
-    const val BAD_CODE = "THAT CODE DID NOT DECODE — ASK FOR A FRESH ONE"
+    const val SHARE_FAILED = "COULD NOT READ YOUR DNA — TRY AGAIN"
+    const val BAD_CODE = "COULDN'T READ THAT CODE — ASK FOR A FRESH ONE"
+    const val NOTHING_RESOLVED = "NOTHING RESOLVED — CHECK YOUR CONNECTION AND RETRY"
+    const val SAVE_FAILED = "COULD NOT SAVE THE BLEND — TRY AGAIN"
+    const val BLEND_FAILED = "BLEND FAILED — TRY AGAIN"
+
+    fun blendCreatedMessage(added: Int, shared: Int, partial: Boolean): String {
+        val suffix = if (partial) " · PARTIAL (TIME)" else ""
+        return "BLEND CREATED · $added SONGS · $shared SHARED$suffix"
+    }
+
+    /** Exact per-status toast copy from `TasteScreen.tsx`. */
+    fun blendToastMessage(
+        status: DnaBlendStatus,
+        added: Int = 0,
+        shared: Int = 0,
+        partial: Boolean = false,
+    ): String = when (status) {
+        DnaBlendStatus.OK -> blendCreatedMessage(added, shared, partial)
+        DnaBlendStatus.BAD_CODE -> BAD_CODE
+        DnaBlendStatus.NOTHING_RESOLVED -> NOTHING_RESOLVED
+        DnaBlendStatus.FAILED -> SAVE_FAILED
+        DnaBlendStatus.CAUGHT -> BLEND_FAILED
+    }
 
     fun shareCode(dna: TasteDna?): DnaShareResult {
         if (dna == null || dna.artists.size < TasteDnaSpec.MIN_ARTISTS_FOR_SHARE) {
@@ -425,10 +455,6 @@ object TasteDnaActions {
             return DnaBlendResult.TooYoung
         }
         val theirs = decodeTasteDna(code) ?: return DnaBlendResult.BadCode
-        val blend = computeBlend(mine, theirs)
-        return DnaBlendResult.Ready(
-            blend = blend,
-            message = "BLEND READY · ${blend.shared.size} SHARED · ${blend.bridge.size} BRIDGE",
-        )
+        return DnaBlendResult.Ready(computeBlend(mine, theirs))
     }
 }

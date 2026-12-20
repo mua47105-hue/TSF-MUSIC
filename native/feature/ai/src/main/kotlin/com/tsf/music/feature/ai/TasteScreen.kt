@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -184,7 +186,7 @@ private fun TasteContent(
                     if (blendCode.trim().isEmpty() || state.blending) return@AiButton
                     when (val res = TasteDnaActions.createBlend(state.myDna, blendCode)) {
                         is DnaBlendResult.Ready -> {
-                            onToast(res.message)
+                            blendCode = ""
                             onBlendCreated(res.blend)
                         }
                         DnaBlendResult.TooYoung -> onToast(TasteDnaActions.TOO_YOUNG_BLEND)
@@ -242,11 +244,12 @@ private fun TasteContent(
 
         // ── artists with weights + boost/mute ──
         AiSectionLabel(text = TasteSpec.ARTISTS_TITLE)
-        if (profile.artists.isEmpty()) {
+        val artists = TasteSpec.visibleArtists(profile.artists)
+        if (artists.isEmpty()) {
             MonoText(text = TasteSpec.ARTISTS_EMPTY, size = 10.sp, color = PulseColors.ink60)
         } else {
-            val maxWeight = max(0.001, profile.artists.maxOf { it.weight })
-            profile.artists.forEach { artist ->
+            val maxWeight = max(0.001, artists.maxOf { it.weight })
+            artists.forEach { artist ->
                 val isMuted = artist.artist in profile.mutedArtists
                 Row(
                     modifier = Modifier
@@ -304,14 +307,20 @@ private fun TasteContent(
                     }
                     AiButton(
                         text = "↑",
-                        onClick = { onBoostArtist(artist.artist) },
+                        onClick = {
+                            onBoostArtist(artist.artist)
+                            onToast(TasteSpec.boostMessage(artist.artist))
+                        },
                         testTag = "boost-${artist.artist}",
                         enabled = !state.busy,
                         shadow = 0.dp,
                     )
                     AiButton(
                         text = if (isMuted) "UNMUTE" else "MUTE",
-                        onClick = { onToggleMute(artist.artist, isMuted) },
+                        onClick = {
+                            onToggleMute(artist.artist, isMuted)
+                            onToast(TasteSpec.muteMessage(artist.artist, isMuted))
+                        },
                         testTag = "mute-${artist.artist}",
                         enabled = !state.busy,
                         shadow = 0.dp,
@@ -321,13 +330,15 @@ private fun TasteContent(
         }
 
         // ── moods/genres + languages ──
-        if (profile.genres.isNotEmpty()) {
+        val genres = TasteSpec.visibleGenres(profile.genres)
+        if (genres.isNotEmpty()) {
             AiSectionLabel(text = TasteSpec.GENRES_TITLE)
-            PillGrid(profile.genres)
+            PillGrid("genres", genres)
         }
-        if (profile.languages.isNotEmpty()) {
+        val languages = TasteSpec.visibleLanguages(profile.languages)
+        if (languages.isNotEmpty()) {
             AiSectionLabel(text = TasteSpec.LANGUAGES_TITLE)
-            PillGrid(profile.languages)
+            PillGrid("languages", languages)
         }
 
         // ── daypart matrix (adaptive columns) ──
@@ -359,7 +370,7 @@ private fun TasteContent(
                                 )
                                 if (cell != null && cell.topArtists.isNotEmpty()) {
                                     Text(
-                                        text = cell.topArtists.joinToString(" · ") { TasteSpec.titleCase(it) },
+                                        text = cell.topArtists.take(2).joinToString(" · ") { TasteSpec.titleCase(it) },
                                         modifier = Modifier.padding(top = 4.dp),
                                         color = PulseColors.ink,
                                         style = PulseTypeStyles.caption.copy(fontWeight = FontWeight.W600),
@@ -437,8 +448,12 @@ private fun TasteContent(
             sub = TasteSpec.EXPORT_SUB,
             testTag = "taste-export",
             onClick = {
-                onExportJson(TasteExport.profileJson(profile))
-                onToast(TasteSpec.EXPORT_DONE_MSG)
+                try {
+                    onExportJson(TasteExport.profileJson(profile))
+                    onToast(TasteSpec.EXPORT_DONE_MSG)
+                } catch (_: Exception) {
+                    onToast(TasteSpec.EXPORT_FAIL_MSG)
+                }
             },
         )
         ControlCard(
@@ -459,57 +474,73 @@ private fun TasteContent(
             onClick = { confirmReset = true },
         )
         if (confirmReset) {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .border(2.dp, PulseColors.ink)
                     .background(PulseColors.paper2)
-                    .padding(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    .padding(12.dp)
+                    .testTag("reset-confirm-panel"),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 MonoText(
-                    text = "RESET TASTE MODEL?",
-                    modifier = Modifier.weight(1f),
+                    text = TasteSpec.RESET_ALERT_TITLE.uppercase(Locale.ROOT),
                     size = 9.5.sp,
                     color = PulseColors.ink,
                     bold = true,
                     letterSpacing = 1.sp,
                 )
-                AiButton(
-                    text = "CANCEL",
-                    onClick = { confirmReset = false },
-                    testTag = "reset-cancel",
-                    shadow = 0.dp,
+                MonoText(
+                    text = TasteSpec.RESET_ALERT_BODY,
+                    size = 8.5.sp,
+                    color = PulseColors.ink60,
+                    letterSpacing = 0.4.sp,
                 )
-                AiButton(
-                    text = "RESET",
-                    onClick = {
-                        confirmReset = false
-                        onReset()
-                        onToast(TasteSpec.RESET_DONE_MSG)
-                    },
-                    testTag = "reset-confirm",
-                    onInk = true,
-                    shadow = 2.dp,
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    AiButton(
+                        text = "CANCEL",
+                        onClick = { confirmReset = false },
+                        testTag = "reset-cancel",
+                        shadow = 0.dp,
+                    )
+                    AiButton(
+                        text = "RESET",
+                        onClick = {
+                            confirmReset = false
+                            onReset()
+                            onToast(TasteSpec.RESET_DONE_MSG)
+                        },
+                        testTag = "reset-confirm",
+                        onInk = true,
+                        shadow = 2.dp,
+                    )
+                }
             }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PillGrid(pills: List<WeightPillUi>) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
+private fun PillGrid(tagPrefix: String, pills: List<WeightPillUi>) {
+    FlowRow(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("taste-pills-$tagPrefix"),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        pills.forEach { pill ->
+        pills.forEachIndexed { index, pill ->
             Row(
                 modifier = Modifier
                     .border(1.5.dp, PulseColors.ink)
                     .background(PulseColors.paper)
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                    .testTag("taste-pill-$tagPrefix-$index"),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
