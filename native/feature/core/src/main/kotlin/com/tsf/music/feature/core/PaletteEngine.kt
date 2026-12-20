@@ -1,6 +1,7 @@
 package com.tsf.music.feature.core
 
 import android.graphics.BitmapFactory
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -280,19 +281,16 @@ object PaletteEngine {
         }
 
         if (domIdx < 0 || vibIdx < 0) {
-            // Nothing survived the fences: fall back to plain bucket frequency.
-            var bestCount = 0L
-            var bestIdx = -1
+            // Mirror src/theme/dynamic.ts: scan ascending, first non-empty bucket
+            // becomes dominant, every subsequent non-empty bucket advances vibrant,
+            // so vibrant ends at the last non-empty bucket. Never pick by frequency.
             for (i in 0 until BUCKET_COUNT) {
-                if (counts[i] > bestCount) {
-                    bestCount = counts[i]
-                    bestIdx = i
-                }
+                if (counts[i] == 0L) continue
+                if (domIdx < 0) domIdx = i
+                vibIdx = i
             }
-            if (bestIdx < 0) return null
-            if (domIdx < 0) domIdx = bestIdx
-            if (vibIdx < 0) vibIdx = bestIdx
         }
+        if (domIdx < 0 || vibIdx < 0) return null
 
         fun avg(idx: Int, sums: LongArray): Double =
             sums[idx].toDouble() / counts[idx].toDouble()
@@ -392,6 +390,12 @@ class PaletteExtractor(
             } else {
                 PaletteEngine.fallbackPalette(seed)
             }
+        } catch (cancelled: CancellationException) {
+            // Structured cancellation must propagate; do not poison the cache with
+            // a fallback for a cancelled load, and release any shared waiters.
+            inFlight.remove(artworkUrl, fresh)
+            fresh.cancel(cancelled)
+            throw cancelled
         } catch (failure: Throwable) {
             PaletteEngine.fallbackPalette(seed)
         }
