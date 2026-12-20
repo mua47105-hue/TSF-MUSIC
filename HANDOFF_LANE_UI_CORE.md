@@ -1,6 +1,6 @@
 # Handoff — lane/ui-core (Wave 6a UI Core)
 
-- **UTC Timestamp:** 2026-12-20 18:03 UTC
+- **UTC Timestamp:** 2026-12-20 22:03 UTC
 - **Branch:** `lane/ui-core` (base/integration: `native-kotlin-compose`)
 - **Scope:** `native/feature/core/**` and this handoff file only. No changes to `native/settings.gradle.kts`, `native/gradle/libs.versions.toml`, `WHATS_NOT_BUILT.md`, `.github/workflows/*`, `:core:model`, or any other lane's files.
 
@@ -20,19 +20,25 @@
   - Wiring limited to the two TS importers: Home shelves (`HomeScreen.kt`, including shelves/live `reduceMotion`/`dataSaver` flags threaded from `PulseApp`) and Library grid cells (`LibraryScreen.kt`); list rows and every other consumer remain plain. Viewability is per LazyColumn item; no coroutine frame loop, timer, or RNG.
   - Fixed `ArtworkTile` silently dropping its `modifier` parameter (`PulseComponents.kt`), so test tags/placement wrappers propagate; verified by the plain-fallback Compose locks without regressing existing tests.
   - 13 new named locks: `F27_LockTest` 7 (drift at rest/slope, ±20 cap, monotone, all gate combinations, literals + shared screen thresholds, mount isolation = only HomeScreen/LibraryScreen, no frame loops/driver source laws) and `ParallaxComposeTest` 6 (2×cap oversize/clip, cap clamp, live gate flips, downward-scroll tracker sign, Home shelf wiring/live gate, Library grid wiring/live gate).
+- **Hardware back + focus timer lifecycle parity (`85c2349`)**:
+  - Added `libs.activity.compose` to `:feature:core` (`build.gradle.kts`).
+  - `PulseApp` installs a conditional `BackHandler`: closes the top overlay first (Player/Collection/Playlist/Premium), then returns any non-home tab to `PulseTab.HOME`, matching React Navigation's default back behavior.
+  - `PlayerScreen` installs a conditional `BackHandler` for its three modal sheets: system back closes the topmost sheet (focus/sleep/queue, including sleep opened over queue) without leaving the player; the player overlay itself is popped by the shell handler.
+  - Fixed focus timer root cause: the old `LaunchedEffect(focusEndAtMs)` only evaluated `end <= now` once when armed and never fired at expiry. The 1-second clock ticker now checks `now >= focusEnd` each tick, clears `focusEndAtMs`, and invokes `onCancelFocus()` exactly once. Added injectable `nowProvider: () -> Long = System::currentTimeMillis` test seam to `PlayerScreen`.
+  - 3 new Robolectric/Compose locks in `BackNavigationTest`: `playerSheetsCloseTopmostFirstWithoutLeavingPlayer`, `pulseAppBackClosesPlayerOverlayThenReturnsToHomeTab`, `focusSheetTimerExpiresAndCancelsModeExactlyOnce`.
 
 ## Tests / Build Status
 
-- `cd native && ./gradlew :feature:core:testDebugUnitTest --no-daemon` → **BUILD SUCCESSFUL**; `:feature:core` = **87 tests, 0 failures / 0 errors / 0 skipped** (was 74; +7 F27 pure locks, +6 F27 Compose/Robolectric locks).
-- `cd native && ./gradlew testDebugUnitTest assembleDebug --no-daemon` → **BUILD SUCCESSFUL in 2m 19s**; debug APK assembled; all modules green.
-- `python3 .github/scripts/verify_invariants.py` → exit 0, **PASS (0 stubs, 0 forbidden RNG)**; JUnit telemetry **525 passed / 525 total** (`0 failed`, `0 skipped`, 97 XML reports); invariant telemetry **162 / 220** (`A:46/47` · `B:27/27` · `C:50/50` · `D:0/44` · `E:12/12` · `F:25/32` · `G:2/8`), F27 now credited from the real JUnit locks.
-- Adversarial audit: no `TODO`/`FIXME`/`NotImplementedError`/empty catches/`Random`/`AmbientBackdrop`/`FeatureCoreScaffold` in main sources; scroll tracking is synchronous UI-thread state read only inside `graphicsLayer`.
-- Changes committed locally on `lane/ui-core` (no push). Baseline/WIP commits were not amended.
+- `cd native && ./gradlew :feature:core:testDebugUnitTest --no-daemon` → **BUILD SUCCESSFUL**; `:feature:core` = **99 tests, 0 failures / 0 errors / 0 skipped** across 20 suites (was 96; +3 `BackNavigationTest` locks).
+- `cd native && ./gradlew testDebugUnitTest assembleDebug --no-daemon` → **BUILD SUCCESSFUL in 50s** on the final run (341 tasks); debug APK assembled at `native/app/build/outputs/apk/debug/app-debug.apk`. The immediately preceding attempt failed only on the pre-existing flaky `:core:search:testDebugUnitTest` `SearchPerfTest > C49: S3 rank 60 cands p50 < 10 ms, p95 < 40 ms` (open lane:integration #36, outside allowed paths); `:feature:core:testDebugUnitTest` passed in both runs.
+- `python3 .github/scripts/verify_invariants.py` → exit 0, **PASS (0 stubs, 0 forbidden RNG)**; JUnit telemetry **649 passed / 649 total** (`0 failed`, `0 skipped`, 114 XML reports); invariant telemetry **207 / 220** (`A:47/47` · `B:27/27` · `C:50/50` · `D:44/44` · `E:12/12` · `F:25/32` · `G:2/8`). F18 remains excluded by verifier-owned `REVERTED_IDS` pending #28.
+- Adversarial audit: `git diff --check` clean; no new `TODO`/`FIXME`/`NotImplementedError`/empty catches/`Random`; no `:core:model` contract change; only allowed paths touched. Both `BackHandler`s are conditionally enabled; focus expiry fires once and the ticker is scoped to the composable.
+- Changes committed locally on `lane/ui-core` (`85c2349`; no push). Prior commits were not amended.
 
 ## Blockers
 
-- None for `lane/ui-core`. No shared `:core:model` change was needed, so no `lane:contract-request` issue was opened. Integration wiring into `:app`/`:core:audio`/settings (outside allowed lane paths) is intentionally left to the integration worker.
+- None for `lane:ui-core`. No open `lane:ui-core` issues and no shared `:core:model` change was needed, so no `lane:contract-request` issue was opened. The known #36 C49 perf flake is lane:integration-owned and outside allowed paths; F18 credit restoration remains verifier/integration-owned (`REVERTED_IDS` in `.github/scripts/verify_invariants.py` is outside allowed paths). The in-lane search seam (`PulseSearchBackend` + `SearchWiringBehaviorTest`) is present from `81df43f`.
 
 ## Exact Next Task
 
-On the integration branch (`native-kotlin-compose`), wire `com.tsf.music.feature.core.PulseApp` + `PlayerController` to the real `:core:audio` `PlaybackController`/Media3 engine and `:core:designsystem` host shell in `:app`/`TsfContainer`, replacing `InMemoryPlayerController`/`DemoCatalog`, and add an `:app` Compose smoke lock for the wired shell. Leave `:feature:core` build/settings untouched unless a follow-up UI slice owns it. Remaining unclaimed F invariants are owned by other lanes; this lane's Wave 6a scope, adaptive layouts, F27 parallax, real Compose/Robolectric locks, and the #15/#18 palette fixes are complete locally (no push).
+No remaining known in-lane Wave 6a implementation gaps: real PULSE Compose screens (Home/Search/Library/Player/Playlist/Collection/Premium), MiniPlayer, queue/sleep/focus sheets, 4096-bucket palette/aura, WindowSizeClass adaptive layouts, hardware-back/focus lifecycle, and Compose/Robolectric locks are in place and green (`:feature:core` 99 tests; full gate 649 tests). Remaining open items are integration-owned and outside allowed paths: `:app` wiring #34 (real catalog/playlists/downloads/bookmarks/palettes), #28 F18 end-to-end search + verifier credit restoration, #37 `:app` MediaSession/foreground service wiring, and #36 flaky search perf gate. Next `ui-core` run: re-run `cd native && ./gradlew testDebugUnitTest assembleDebug --no-daemon` (retry once if #36 C49 flakes) and `python3 .github/scripts/verify_invariants.py`; do not rewrite completed slices or edit out-of-lane files.
