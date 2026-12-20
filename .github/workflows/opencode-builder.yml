@@ -38,6 +38,10 @@ on:
         description: 'Internal chain counter (leave 0 for manual runs)'
         required: false
         default: '0'
+      zero_streak:
+        description: 'Internal consecutive zero-progress backoff counter (leave 0 for manual runs)'
+        required: false
+        default: '0'
       extra_instruction:
         description: 'Optional extra focus for this run'
         required: false
@@ -46,9 +50,9 @@ on:
         description: 'Bypass 2-strike breaker / pause flag if true'
         required: false
         default: 'false'
-  # 8x/day watchdog cron (every 3h): wakes the 24/7 chain if paused/throttled
+  # Hourly off-peak watchdog: wakes the 24/7 chain if paused/throttled
   schedule:
-    - cron: '30 */3 * * *'
+    - cron: '17 * * * *'
 
 concurrency:
   group: opencode-kotlin-builder
@@ -112,6 +116,7 @@ jobs:
           OPENCODE_BUDGET_MINUTES: ${{ github.event.inputs.budget_minutes || '110' }}
           RUN_MODE_INPUT: ${{ github.event.inputs.mode || 'auto' }}
           CHAIN_DEPTH_INPUT: ${{ github.event.inputs.chain_depth || '0' }}
+          ZERO_STREAK_INPUT: ${{ github.event.inputs.zero_streak || '0' }}
           EXTRA_INSTRUCTION_INPUT: ${{ github.event.inputs.extra_instruction }}
           FORCE_RUN_INPUT: ${{ github.event.inputs.force_run || 'false' }}
         run: |
