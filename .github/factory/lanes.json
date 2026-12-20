@@ -1,0 +1,44 @@
+{
+  "integration_branch": "native-kotlin-compose",
+  "default_model": "opencode/deepseek-v4.1-flash-free#max",
+  "healing_model": "opencode/hy4-flash-free",
+  "build_command": "cd native && ./gradlew testDebugUnitTest assembleDebug --no-daemon --stacktrace",
+  "lanes": [
+    {
+      "id": "audio",
+      "branch": "lane/audio",
+      "handoff": "HANDOFF_LANE_AUDIO.md",
+      "artifact_prefix": "opencode-lane-audio-",
+      "issue_label": "lane:audio",
+      "allowed_paths": [
+        "native/core/audio/",
+        "HANDOFF_LANE_AUDIO.md"
+      ],
+      "scope": "Wave 5: Media3 MediaSessionService, dual-ExoPlayer crossfade, native ReplayGain/LoudnessEnhancer DSP, real AudioProcessor FFT tap, offline downloads, queue persistence, A33 hidden WebView PO-token host (D1-D44 + A33). The :core:audio main sources already exist (31 files); the missing work is the D1-D44 lock tests against the shipped TypeScript behavior plus any behavioral gaps the tests expose."
+    },
+    {
+      "id": "ui-core",
+      "branch": "lane/ui-core",
+      "handoff": "HANDOFF_LANE_UI_CORE.md",
+      "artifact_prefix": "opencode-lane-ui-core-",
+      "issue_label": "lane:ui-core",
+      "allowed_paths": [
+        "native/feature/core/",
+        "HANDOFF_LANE_UI_CORE.md"
+      ],
+      "scope": "Wave 6a: PULSE brutalist Compose screens (Home, Search, Library, Player, Playlist, Collection), MiniPlayer, queue sheet, 4096-bucket artwork aura, WindowSizeClass adaptive layouts, Compose/Robolectric tests against :core:model interfaces. Replace the Part A FeatureCoreScaffold anchor with the real screens; claim only F invariants that have real lock tests."
+    },
+    {
+      "id": "ui-ai",
+      "branch": "lane/ui-ai",
+      "handoff": "HANDOFF_LANE_UI_AI.md",
+      "artifact_prefix": "opencode-lane-ui-ai-",
+      "issue_label": "lane:ui-ai",
+      "allowed_paths": [
+        "native/feature/ai/",
+        "HANDOFF_LANE_UI_AI.md"
+      ],
+      "scope": "Wave 6b: PULSE brutalist Compose screens (AI, MindbeatWire, Taste, Stats, GenreExplorer, Premium), Taste DNA JSON export UI, WindowSizeClass adaptive layouts, Compose/Robolectric tests against :core:model interfaces. Replace the Part A FeatureAiScaffold anchor with the real screens; claim only F invariants that have real lock tests."
+    }
+  ]
+}

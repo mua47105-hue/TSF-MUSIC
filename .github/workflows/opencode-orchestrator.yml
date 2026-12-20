@@ -1,0 +1,114 @@
+name: OpenCode Native Orchestrator
+
+# The sole integration writer: merges green lane/* branches into
+# native-kotlin-compose, re-runs the FULL Gradle + anti-cheat invariant gates
+# on every merged tree, publishes the rolling debug APK, refreshes the
+# invariant telemetry dashboard, and chains the read-only tester.
+# Kept byte-identical on `main` and `native-kotlin-compose` (scheduled events
+# use the default-branch copy; all runner logic lives on the integration
+# branch, which the job checks out explicitly).
+
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: OpenCode model override
+        required: false
+        default: opencode/deepseek-v4.1-flash-free#max
+        type: string
+      budget_minutes:
+        description: OpenCode time budget
+        required: false
+        default: 110
+        type: number
+      force_run:
+        description: Bypass pause and completion brakes
+        required: false
+        default: false
+        type: boolean
+      chain_depth:
+        description: Internal chain counter
+        required: false
+        default: 0
+        type: number
+      zero_streak:
+        description: Internal consecutive zero-progress backoff counter
+        required: false
+        default: 0
+        type: number
+  schedule:
+    - cron: "05 */2 * * *"
+
+permissions:
+  actions: write
+  contents: write
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: opencode-orchestrator
+  cancel-in-progress: false
+
+jobs:
+  orchestrate:
+    runs-on: ubuntu-latest
+    # 165m: up to 3 lane merges with per-merge Gradle gates + agent budget
+    # 110m + final gates + quota-aware chain backoff, capped by the script's
+    # own JOB_BUDGET_MINUTES=150 sleep guard.
+    timeout-minutes: 165
+    steps:
+      - name: Checkout native integration branch
+        uses: actions/checkout@v4
+        with:
+          ref: native-kotlin-compose
+          fetch-depth: 0
+
+      - name: Configure git identity
+        run: |
+          git config user.name "tsf-opencode-bot"
+          git config user.email "tsf-opencode-bot@users.noreply.github.com"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK (API 36)
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-36 build-tools;36.0.0 platform-tools'
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
+
+      - name: Install OpenCode v2 CLI
+        run: |
+          curl -fsSL https://opencode.ai/v2/install | bash
+          echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.opencode/bin/opencode" --version
+
+      - name: Merge lanes, gate, publish, and chain (quota-aware)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPENCODE_MODEL_INPUT: ${{ github.event.inputs.model || 'opencode/deepseek-v4.1-flash-free#max' }}
+          OPENCODE_BUDGET_MINUTES: ${{ github.event.inputs.budget_minutes || '110' }}
+          CHAIN_DEPTH_INPUT: ${{ github.event.inputs.chain_depth || '0' }}
+          ZERO_STREAK_INPUT: ${{ github.event.inputs.zero_streak || '0' }}
+          FORCE_RUN_INPUT: ${{ github.event.inputs.force_run || 'false' }}
+          BUILDER_PAUSED_VAR: ${{ vars.BUILDER_PAUSED || 'false' }}
+          MAX_CHAIN_VAR: ${{ vars.MAX_CHAIN || '8' }}
+          CHAIN_DISPATCH_TOKEN: ${{ secrets.CHAIN_DISPATCH_TOKEN }}
+        run: bash .github/scripts/run_orchestrator.sh
+
+      - name: Upload compressed orchestrator logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: opencode-orchestrator-${{ github.run_id }}
+          retention-days: 7
+          path: /tmp/artifact-bundle/opencode-orchestrator-*.tar.gz
+          if-no-files-found: ignore
