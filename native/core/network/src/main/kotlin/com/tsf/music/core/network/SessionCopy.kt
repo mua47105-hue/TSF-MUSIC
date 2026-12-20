@@ -1,5 +1,7 @@
 package com.tsf.music.core.network
 
+import com.tsf.music.core.model.SessionMemoryLimits
+
 /**
  * A46 — honest resume copy + fresh-row share cap.
  *

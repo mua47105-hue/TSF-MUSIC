@@ -1,11 +1,12 @@
 package com.tsf.music.core.database
 
+import com.tsf.music.core.model.BookmarkLimits
+import com.tsf.music.core.model.MemoryTagLimits
+import com.tsf.music.core.model.META_OVERRIDES_CAP
 import com.tsf.music.core.model.Playlist
+import com.tsf.music.core.model.StoryLimits
 import com.tsf.music.core.model.Track
-import com.tsf.music.core.network.BookmarkLimits
-import com.tsf.music.core.network.MemoryTagLimits
-import com.tsf.music.core.network.META_OVERRIDES_CAP
-import com.tsf.music.core.network.StoryLimits
+import com.tsf.music.core.model.recordingKey
 import kotlinx.serialization.json.Json
 
 /** E2/E6–E8/E12 — exact appcontent row shapes (no transient stream handle representable). */
@@ -142,7 +143,7 @@ object MetaOverrides {
     /** No override (or unloaded cache) ⇒ the SAME object (identity passthrough). */
     fun apply(track: Track, overrides: Map<String, MetaOverride>?): Track {
         if (overrides == null || !loaded) return track
-        val key = com.tsf.music.core.network.recordingKey(track)
+        val key = recordingKey(track)
         val o = overrides[key] ?: return track
         return track.copy(
             title = o.title ?: track.title,

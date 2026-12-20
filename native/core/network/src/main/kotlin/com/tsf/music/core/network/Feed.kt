@@ -3,6 +3,13 @@ package com.tsf.music.core.network
 import com.tsf.music.core.model.Collection
 import com.tsf.music.core.model.SafetyFilter
 import com.tsf.music.core.model.Track
+import com.tsf.music.core.model.countTwins
+import com.tsf.music.core.model.creditSetOf
+import com.tsf.music.core.model.nestedCredits
+import com.tsf.music.core.model.primaryArtistOf
+import com.tsf.music.core.model.recordingKey
+import com.tsf.music.core.model.sameCredits
+import com.tsf.music.core.model.titleKeyOf
 
 /**
  * Endless home feed pager — exact port of `src/api/feed.ts` (A35).

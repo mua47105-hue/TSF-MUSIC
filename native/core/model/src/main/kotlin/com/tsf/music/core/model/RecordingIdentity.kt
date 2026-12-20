@@ -1,6 +1,5 @@
-package com.tsf.music.core.network
+package com.tsf.music.core.model
 
-import com.tsf.music.core.model.Track
 import java.text.Normalizer
 import java.util.Locale
 

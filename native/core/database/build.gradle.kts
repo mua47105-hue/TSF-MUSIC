@@ -36,9 +36,11 @@ kotlin {
 // P0 #3: real Android SQLite (SQLiteDatabase) in src/main; the desktop
 // sqlite-jdbc backend is TEST-ONLY behind SqliteDrivers. No Room/DataStore
 // declarations are kept unused (issue #3 acceptance criterion 3).
+// #13 layering law: :core:database depends on :core:model only (never
+// :core:network or any feature module). Shared caps and recording identity
+// live in the pure model leaf; the database is the app's persistence edge.
 dependencies {
     api(project(":core:model"))
-    api(project(":core:network"))
     implementation(libs.okhttp)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.core)

@@ -1,9 +1,9 @@
 package com.tsf.music.core.database
 
-import com.tsf.music.core.network.BookmarkLimits
-import com.tsf.music.core.network.MemoryTagLimits
-import com.tsf.music.core.network.SessionMemoryLimits
-import com.tsf.music.core.network.StoryLimits
+import com.tsf.music.core.model.BookmarkLimits
+import com.tsf.music.core.model.MemoryTagLimits
+import com.tsf.music.core.model.SessionMemoryLimits
+import com.tsf.music.core.model.StoryLimits
 
 /**
  * E5–E8/E12 — pure services over [AppContentDb]. Every mutation is

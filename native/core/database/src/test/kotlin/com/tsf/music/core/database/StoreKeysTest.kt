@@ -3,7 +3,7 @@ package com.tsf.music.core.database
 import com.tsf.music.core.model.Playlist
 import com.tsf.music.core.model.Track
 import com.tsf.music.core.model.TrackSource
-import com.tsf.music.core.network.recordingKey
+import com.tsf.music.core.model.recordingKey
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
