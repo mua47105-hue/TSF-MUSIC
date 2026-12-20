@@ -86,7 +86,7 @@ Final audit + gate re-verification (2026-12-20 22:08 UTC): re-audited the remain
 
 ## Blockers
 
-- None.
+- No lane-owned blockers. Cross-lane P1 #33 (Taste hydration/callback wiring in `:app`) remains `lane:integration`; this lane's screen seam (`TasteUiState.profile`/`coreProfile`/`listens`/`sessions`) is already in place and tested, so no `:feature:ai` change is required unless integration requests one.
 
 ## Exact Next Task
 
