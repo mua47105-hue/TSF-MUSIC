@@ -1,10 +1,10 @@
 # What's Not Built — TSF Music Native Android Port (`v6.0.0`)
 
 <!-- TELEMETRY:START -->
-### Live CI Telemetry (`2026-12-19 22:17 UTC`)
-- **Verified Invariants (from real JUnit XML):** `68 / 220` [████░░░░░░░░] 31%
-- **Slice Coverage:** `A:46/47` · `B:1/27` · `C:1/50` · `D:0/44` · `E:12/12` · `F:7/32` · `G:1/8`
-- **JUnit Suite:** `180 passed` / `180 total` (`0 failed`, `0 skipped` across 55 XML reports)
+### Live CI Telemetry (`2026-12-20 03:27 UTC`)
+- **Verified Invariants (from real JUnit XML):** `94 / 220` [█████░░░░░░░] 43%
+- **Slice Coverage:** `A:46/47` · `B:27/27` · `C:1/50` · `D:0/44` · `E:12/12` · `F:7/32` · `G:1/8`
+- **JUnit Suite:** `227 passed` / `227 total` (`0 failed`, `0 skipped` across 44 XML reports)
 - **Anti-Cheat Gate:** `PASS (0 stubs, 0 forbidden RNG)`
 - **Latest Debug APK:** [nightly-kotlin-debug Release](https://github.com/mua47105-hue/TSF-MUSIC/releases/tag/nightly-kotlin-debug)
 <!-- TELEMETRY:END -->
@@ -24,7 +24,7 @@ Canonical docs: `docs/native-port/WAVE0-REPORT.md` · `docs/native-port/PORT_PLA
 - [ ] **Wave 2 — Persistence (`:core:database`) & Multi-Source Network (`:core:network`) — P0 #3 FIXED (2026-12-19); A33 WebView deferred to Wave 5**
   - **Resolved:** both modules are now `com.android.library` and dependencies of `:app`; `assembleDebug` DEX strings contain `com/tsf/music/core/{database,network}`. The shipped backend is real Android `SQLiteDatabase` (WAL + `synchronous NORMAL`) with a Robolectric test opening it; desktop `sqlite-jdbc` is **test-only** behind `SqliteDrivers`. Unused Room/DataStore catalog entries removed. `MainActivity` installs `TsfContainer` (real SharedPreferences KV + ConnectivityManager provider) and force-refreshes network kind at boot (A47). — **#3, #9**.
   - **Current Wave-2 coverage:** `:core:network` **46/47 A** (only A33 remains reverted: no WebView/minter host — lands with Wave 5) and `:core:database` **12/12 E** (all reverted E IDs restored with real code+tests). The audit-found weak tests were hardened and all hidden silent catches now report through `bestEffortFailure` — **#4, #6, #7, #8, #10, #11**.
-- [ ] **Wave 3 — 6-Stage Search Engine (`:core:search`)** (S0–S5, SymSpell Hinglish lexicon, rescue ladder, dedup, LRCLIB lyric match, closed reason codes — **27 invariants: B1–B27**)
+- [x] **Wave 3 — 6-Stage Search Engine (`:core:search`)** (S0–S5, SymSpell Hinglish lexicon, rescue ladder, dedup, LRCLIB lyric match, closed reason codes — **27 invariants: B1–B27 verified** in the self-contained `:core:search` Android library; wiring into `:app`/`TsfContainer` remains with the Wave 6 search UI)
 - [ ] **Wave 4 — On-Device MINDBEAT Intelligence (`:core:mindbeat`)** (L1–L6, bandit, baked assets, all surfaces, JVM perf budgets p95 ≤150 ms — **50 invariants: C1–C50**)
 - [ ] **Wave 5 — Media3 Audio Engine & Native DSP (`:core:audio`)** (`MediaSessionService`, dual-ExoPlayer crossfade, native Gain/Limiter `BaseAudioProcessor`, 2048-pt FFT `AudioProcessor`, `ResolvingDataSource` stale-URL recovery, `SimpleCache`, downloads, queue persistence, sleep/focus, haptics — **44 invariants: D1–D44**)
 - [ ] **Wave 6 — Full PULSE Compose UI (`:feature:*`) & Dynamic Artwork Aura** (All 12 screens, MiniPlayer, queue sheet, 4096-bucket palette engine + Coil 3, `WindowSizeClass` phone/foldable/tablet layouts — **32 invariants: F1–F32**)
@@ -62,19 +62,28 @@ Verified with `cd native && ./gradlew testDebugUnitTest assembleDebug --no-daemo
 - **#8 / E12 — `SEEN_KEY = "tsf.whatsNew.v5_3_0"`** + `WHATS_NEW_DISMISSED` now exist in `StoreKeys.kt` with `'1'` write-on-dismiss semantics; a real `ContentStore` facade (`ContentFacade.kt`) is the only public content API — `AppContentDb`'s connection, raw SQL helpers and every table method are `internal` (reflection lock test proves no unmangled public leak). 2 `E12:` tests cover facade round-trip and isolation.
 - **P0 #3 migration:** `:core:network`/`:core:database` are Android libraries wired into `:app`; the APK DEX contains both. Shipped backend is real Android `SQLiteDatabase` (WAL + NORMAL) with a Robolectric lock test; `sqlite-jdbc` is test-only. `MainActivity` installs `TsfContainer` and force-refreshes network kind at boot. The 8 now-genuine IDs were removed from `REVERTED_IDS` in the same commit — dashboard is `68 / 220`.
 
-## Exact Invariant Progress (68 / 220 verified in Kotlin — audit-corrected)
+### Wave 3 search engine milestone (`2026-12-20` @ `03:27 UTC`, 227 green tests)
+
+Verified with `cd native && ./gradlew testDebugUnitTest assembleDebug --no-daemon` → BUILD SUCCESSFUL, **227 passed / 227 total**, 0 failed, 0 skipped (`:core:search` contributes 47 tests in 11 lock-test classes), and `python3 .github/scripts/verify_invariants.py` → exit 0 / PASS (0 stubs, 0 forbidden RNG). Telemetry is **94 / 220** (`B:27/27`).
+
+- **New self-contained module:** `native/core/search` (`com.tsf.music.core.search`), `compileSdk 37`+minor 2, `minSdk 24`, depends only on `:core:model`, `:core:network`, serialization and coroutines (no `:core:database` edge — avoids the #13 layering inversion). Added to `native/settings.gradle.kts`; not yet wired into `:app`/`TsfContainer` (UI integration lands with Wave 6).
+- **S0–S5 ported from `src/search/*` + `src/api/music.ts`:** S0 normalize/fold/lexicon/plan (B1–B8), S1 parallel probes/LRU-200/in-flight dedupe/lexicon feed (B9), S2 merge/cluster/lyric verify (B10–B13), S3 exact score/vibe/disambiguation/reason lines (B14–B18), S4 rescue ladder/authority/SIG gates (B19–B21), recover/learn/seatbelt (B22–B24), prefetch gate/deps/generation discipline (B25), YT append controller (B26), and `searchMusicV2` orchestrator with `entity_artist_zero_lock` + `browse` short-circuit (B27).
+- **Commits:** `5efdd48` (scaffold + S0), `94b2d6a` (S1), `7154273` (S2), `67a451f` (S3), `2f2cdc5` (S4 rescue), `b7f07cc` (B22–B24), `345239a` (B25), `4f235be` (B26), `3c68729` (B27).
+- **Lock tests:** `SearchS0Test`, `SearchRetrieveTest`, `SearchVerifyTest`, `SearchRankTest`, `SearchRescueTest`, `SearchRecoverTest`, `SearchLearnTest`, `SearchSeatbeltTest`, `SearchPrefetchTest`, `SearchYtAppendTest`, `SearchEngineTest`; B17 remains in `:core:model` `MindbeatVocabularyTest`. Each implemented ID has a passing `@DisplayName("B#: …")` test parsed from real JUnit XML.
+
+## Exact Invariant Progress (94 / 220 verified in Kotlin — audit-corrected)
 
 | Slice | Module(s) | Done / Total | Status |
 |---|---|---|---|
 | `A1–A47` | `:core:network`, `:core:model` | 46 / 47 | `:core:network` JVM unit tests pass (provider contracts, catalog ladder, LRU/abort cache, YT verdicts, pager, search gate). `A44`/`A45` from `:core:model`. **A47 restored:** real `nativePrefetch` OkHttp GET, non-blocking prewarm refresh, observable provider failures, and boot `refreshNetworkKind(force = true)` wired in `MainActivity` via `TsfContainer.refreshAtBoot()` with a real ConnectivityManager provider. **A21** now has a direct `ytSearchMusicMore` pre-request gate test. **Still reverted:** `A33` (no hidden WebView/BotGuard minter host — Wave 5). |
-| `B1–B27` | `:core:search` | 1 / 27 | `B17` closed 5 search reason codes + fixed lines verified in `:core:model`; rank engine lands W3. |
+| `B1–B27` | `:core:search`, `:core:model` | 27 / 27 | All B IDs verified in the new self-contained `:core:search` Android library (`B17` reason codes/lines in `:core:model`): S0 normalize/lexicon/plan (B1–B8), S1 retrieve (B9), S2 verify/cluster/lyrics (B10–B13), S3 rank/vibe (B14–B18), S4 rescue/authority/SIG (B19–B21), recover/learn/seatbelt (B22–B24), prefetch (B25), YT append controller (B26), orchestrator `entity_artist_zero_lock`/`browse` (B27). 47 module tests; app wiring pending UI wave. |
 | `C1–C50` | `:core:mindbeat` | 1 / 50 | `C1` closed vocabularies (20 events / 15 surfaces / 10 grades / 9 reason codes) + exact grade weights including `REPLAY_EFFECTIVE = 3.0` verified. **Corrected:** script-reported `C3` removed — no blame-split Kotlin code exists (`grep -rni blame native --include=*.kt` returns none); count came only from display name `"C3/C1 support"` at `MindbeatVocabularyTest.kt:86` (#11). |
 | `D1–D44` | `:core:audio` | 0 / 44 | Not started (Wave 5) |
 | `E1–E12` | `:core:database` | 12 / 12 | All E IDs have real Kotlin code + named passing lock tests: `E1` two WAL DBs / exact gated indexes / `EXPLAIN USING INDEX` / kv-before-sqlite_master probe order; `E2` exact table+FTS+index columns; `E3` FTS discipline, LIKE fallback via real `noteSearch`, 1000-note `<10 ms`; `E4` complete `store.ts` operations; `E5` serialized concurrency; `E6`/`E7` stories/tags; `E8` bookmarks incl. 500 FIFO + note cap 120; `E9` real resumable downloads; `E10`/`E11` override lens + library order; `E12` snapshots + `SEEN_KEY` + facade. Ships in the APK on real Android SQLite (Robolectric lock test). |
 | `F1–F32` | `:core:designsystem`, `:feature:*` | 7 / 32 | `F1` colors, `F2` type scale/fonts/Figtree absent, `F3` geometry/hard shadows, `F5` Kicker/MonoText, `F6` primitives, `F12` windowing math, `F31` manifest window policy (source + merged manifest) verified. The former tautology at `ManifestWindowPolicyTest.kt:80` now parses the real `android.max_aspect` value (#11). |
 | `G1–G8` | Cross-cutting system laws | 1 / 8 | `G7` `BoundedLruMap` verified. `G8` still reverted: failure-reporting tests are real now (FINE `LogRecord` captured, no `assertTrue(true)`), and all comment-only catches/`= false` stubs were removed, but the defensive-parse clauses (junk-prefix, NaN gain, backward clock, missing loudness) are not all locked. Remaining laws land with owning modules. |
 
-**Audit-corrected verified total: 68 / 220** (`A:46` · `B:1` · `C:1` · `D:0` · `E:12` · `F:7` · `G:1`). `verify_invariants.py` now excludes only genuinely-absent IDs (`A33`, `C3`, `G8`) and no longer credits `"C3/C1 support"`; its anti-cheat gate detects comment-only catches, `Boolean = false` stubs and `TODO:`/`FIXME`, and JUnit XML is deduped across Android's `test`/`testDebugUnitTest` tasks. Remaining invariants land with Waves 3–7 plus A33 (WebView) and G8 (defensive parse).
+**Verified total: 94 / 220** (`A:46` · `B:27` · `C:1` · `D:0` · `E:12` · `F:7` · `G:1`). `verify_invariants.py` excludes only genuinely-absent IDs (`A33`, `C3`, `G8`) and no longer credits `"C3/C1 support"`; its anti-cheat gate detects comment-only catches, `Boolean = false` stubs and `TODO:`/`FIXME`, and JUnit XML is deduped across Android's `test`/`testDebugUnitTest` tasks. Remaining invariants land with Waves 4–7 plus A33 (WebView), C3 (blame splits) and G8 (defensive parse).
 
 ### Wave 2 network test inventory (87 passing tests, 0 failed, 0 skipped; reverted IDs marked)
 
