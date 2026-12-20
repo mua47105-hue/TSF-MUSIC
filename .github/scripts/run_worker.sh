@@ -201,19 +201,13 @@ fi
 echo "Probe result: ${PROBE_STATUS}"
 
 PROMPT_FILE="/tmp/opencode-worker-${RUN_ID}.md"
-python3 - "$LANE_ID" "$LANE_BRANCH" "$LANE_SCOPE" "${ALLOWED_PATHS[*]}" "$HANDOFF_FILE" "$PROMPT_FILE" <<'PY'
-from pathlib import Path
-import sys
-
-lane_id, branch, scope, paths, handoff, output = sys.argv[1:6]
-text = Path(".github/prompts/worker_gauntlet.md").read_text(encoding="utf-8")
-text = text.replace("LANE_ID", lane_id).replace("LANE_BRANCH", branch)
-text = text.replace("HANDOFF_LANE_<ID>.md", handoff)
-text = text.replace("<ID>", lane_id)
-text = text.replace("allowed paths", f"allowed paths ({paths})")
-text = text.replace("lane scope", scope)
-Path(output).write_text(text, encoding="utf-8")
-PY
+# A prompt-build failure must be FATAL: a missing/empty prompt burned three
+# live lane runs (16:22Z 2026-12-20, "You must provide a message").
+python3 .github/scripts/build_worker_prompt.py \
+  .github/prompts/worker_gauntlet.md \
+  "$LANE_ID" "$LANE_BRANCH" "$LANE_SCOPE" "${ALLOWED_PATHS[*]}" \
+  "$HANDOFF_FILE" "$PROMPT_FILE" || exit 2
+[ -s "$PROMPT_FILE" ] || { echo "Worker prompt was not built for lane ${LANE_ID}." >&2; exit 2; }
 if [ -n "${EXTRA_INSTRUCTION_INPUT:-}" ]; then
   printf '\n\n## Run-specific focus\n\n%s\n' "$EXTRA_INSTRUCTION_INPUT" >> "$PROMPT_FILE"
 fi

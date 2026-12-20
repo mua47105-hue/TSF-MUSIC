@@ -19,6 +19,8 @@ CONFIG_PATH = ROOT / ".github/factory/lanes.json"
 LOOKUP = ROOT / ".github/scripts/lanes_lookup.py"
 WORKER = ROOT / ".github/scripts/run_worker.sh"
 SETTINGS = ROOT / "native/settings.gradle.kts"
+GAUNTLET = ROOT / ".github/prompts/worker_gauntlet.md"
+PROMPT_BUILDER = ROOT / ".github/scripts/build_worker_prompt.py"
 
 EXPECTED_LANES = ("audio", "ui-core", "ui-ai")
 LANE_TEST_TASKS = {
@@ -129,6 +131,72 @@ class LaneConfigTest(unittest.TestCase):
             text = script.read_text(encoding="utf-8")
             self.assertNotIn("Co-authored-by", text, script.name)
             self.assertNotIn("copilot-swe-agent", text, script.name)
+
+
+class WorkerPromptTest(unittest.TestCase):
+    """Regression: the live 16:22Z 2026-12-20 lane runs died with an empty
+    prompt ('You must provide a message') because the inline prompt builder
+    mis-sliced its argv. The builder is now a standalone, tested script and
+    run_worker.sh treats any prompt-build failure as fatal (exit 2)."""
+
+    def _build(self, tmp: Path, lane: dict) -> Path:
+        output = tmp / "prompt.md"
+        paths = " ".join(lane["allowed_paths"])
+        result = subprocess.run(
+            [
+                "python3",
+                str(PROMPT_BUILDER),
+                str(GAUNTLET),
+                lane["id"],
+                lane["branch"],
+                lane["scope"],
+                paths,
+                lane["handoff"],
+                str(output),
+            ],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return output
+
+    def test_prompt_substitution_for_every_lane(self) -> None:
+        import tempfile
+
+        config = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory(prefix="worker-prompt-") as temporary:
+            tmp = Path(temporary)
+            for lane in config["lanes"]:
+                with self.subTest(lane=lane["id"]):
+                    output = self._build(tmp, lane)
+                    text = output.read_text(encoding="utf-8")
+                    self.assertGreater(len(text), 2000)
+                    self.assertIn(f"worker for `{lane['id']}`", text)
+                    self.assertIn(f"branch `{lane['branch']}`", text)
+                    self.assertIn(lane["handoff"], text)
+                    self.assertIn(lane["scope"], text)
+                    for path in lane["allowed_paths"]:
+                        self.assertIn(path, text)
+                    # no leftover template placeholders
+                    self.assertNotIn("LANE_ID", text)
+                    self.assertNotIn("LANE_BRANCH", text)
+                    self.assertNotIn("<ID>", text)
+
+    def test_prompt_builder_rejects_wrong_arg_count(self) -> None:
+        result = subprocess.run(
+            ["python3", str(PROMPT_BUILDER), str(GAUNTLET), "audio"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("Usage", result.stderr)
+
+    def test_worker_calls_builder_and_fails_hard_on_prompt_errors(self) -> None:
+        worker = WORKER.read_text(encoding="utf-8")
+        self.assertIn("build_worker_prompt.py", worker)
+        self.assertIn('|| exit 2', worker)
 
 
 if __name__ == "__main__":
