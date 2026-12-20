@@ -54,6 +54,7 @@ object PulseTestTags {
     const val SEARCH_SUGGEST_ROW = "search-suggest-row"
     const val SEARCH_SUGGEST_TOPQUERY = "search-suggest-topquery"
     const val SEARCH_TOP_RESULT = "search-top-result"
+    const val SEARCH_LOAD_MORE = "search-load-more"
     const val SEARCH_END_NOTE = "search-end-note"
     const val SEARCH_LOADING_MORE = "search-loading-more"
     const val SEARCH_ZERO_ACTIONS = "zero-actions"
@@ -168,6 +169,15 @@ data class SearchMeta(
     val zeroQuery: String = "",
     val loadingMore: Boolean = false,
     val lyricsLine: String? = null,
+    /** SIG four-state outcome from `searchMusicV2` (hit/rescued/partial/zero). */
+    val sigState: String? = null,
+    /** Probe labels that produced this result (empty for cache hits/YouTube). */
+    val probes: List<String> = emptyList(),
+    val topReason: String? = null,
+    val relaxedQuery: String? = null,
+    val hasMore: Boolean = false,
+    val endNote: String? = null,
+    val ytUnavailable: Boolean = false,
 )
 
 object SearchSpec {

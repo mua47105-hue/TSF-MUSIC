@@ -47,6 +47,7 @@ import com.tsf.music.core.designsystem.PulseFonts
 import com.tsf.music.core.designsystem.PulseTokens
 import com.tsf.music.core.designsystem.PulseTypeStyles
 import com.tsf.music.core.model.Collection
+import com.tsf.music.core.model.RescueRung
 import com.tsf.music.core.model.Track
 import kotlinx.coroutines.delay
 import kotlin.math.floor
@@ -82,6 +83,8 @@ fun SearchScreen(
     loading: Boolean = false,
     dataSaver: Boolean = false,
     onQuerySubmit: (query: String, source: SearchSource, page: Int) -> Unit = { _, _, _ -> },
+    onQueryChange: (query: String, source: SearchSource) -> Unit = { _, _ -> },
+    onLoadMore: () -> Unit = {},
     onPlay: (List<Track>, Int) -> Unit = { _, _ -> },
     onOpenCollection: (Collection) -> Unit = {},
     onClearRecents: () -> Unit = {},
@@ -92,6 +95,9 @@ fun SearchScreen(
     var source by remember { mutableStateOf(initialSource) }
     var vibeMode by remember { mutableStateOf(false) }
     var suggestionsReady by remember { mutableStateOf(false) }
+    // Direct submits (Enter, toggle, suggestion tap) already fire onQuerySubmit;
+    // guard the debounce effect so it does not repeat the same request 700 ms later.
+    val pendingDirectSubmit = remember { arrayOfNulls<Pair<String, SearchSource>>(1) }
 
     val suggestions = remember(query, recents, recentSearches) {
         SearchSpec.suggestionRows(query, (recents + recentSearches).distinct())
@@ -103,7 +109,13 @@ fun SearchScreen(
     // Uncontrolled field debounce: suggestions after 120ms, search after 700ms.
     LaunchedEffect(query, source) {
         val q = query.trim()
+        val direct = pendingDirectSubmit[0]
+        pendingDirectSubmit[0] = null
         if (q.isEmpty()) {
+            suggestionsReady = false
+            return@LaunchedEffect
+        }
+        if (direct != null && direct.first == q && direct.second == source) {
             suggestionsReady = false
             return@LaunchedEffect
         }
@@ -111,19 +123,29 @@ fun SearchScreen(
         delay(SearchSpec.SUGGEST_DEBOUNCE_MS)
         suggestionsReady = true
         delay(SearchSpec.DEBOUNCE_MS - SearchSpec.SUGGEST_DEBOUNCE_MS)
+        // Enter/toggle while this debounce was in flight must not re-fire the same query.
+        val lateDirect = pendingDirectSubmit[0]
+        pendingDirectSubmit[0] = null
+        if (lateDirect != null && lateDirect.first == q && lateDirect.second == source) {
+            return@LaunchedEffect
+        }
         onQuerySubmit(q, source, 1)
     }
 
     fun submit(text: String, nextSource: SearchSource = source) {
         val q = text.trim()
         source = nextSource
-        if (q.isNotEmpty()) onQuerySubmit(q, nextSource, 1)
+        if (q.isNotEmpty()) {
+            pendingDirectSubmit[0] = q to nextSource
+            onQueryChange(q, nextSource)
+            onQuerySubmit(q, nextSource, 1)
+        }
     }
 
     BoxWithConstraints(modifier = modifier.fillMaxSize().background(PulseColors.paper)) {
         val winWidth = maxWidth.value.toDouble()
         val showBrowse = SearchSpec.shouldShowBrowse(query)
-        LazyColumn(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(modifier = Modifier.fillMaxSize().testTag("search-list")) {
             item(key = "search-head") {
                 Column(modifier = Modifier.padding(horizontal = 18.dp).padding(top = 14.dp)) {
                     OutlineText(
@@ -167,7 +189,10 @@ fun SearchScreen(
                         MonoText("⌕", size = 16.sp, bold = true, color = PulseColors.ink60)
                         BasicTextField(
                             value = query,
-                            onValueChange = { query = it },
+                            onValueChange = {
+                                query = it
+                                onQueryChange(it, source)
+                            },
                             singleLine = true,
                             textStyle = TextStyle(
                                 fontFamily = PulseFonts.archivo,
@@ -202,6 +227,7 @@ fun SearchScreen(
                                     .clickable {
                                         query = ""
                                         suggestionsReady = false
+                                        onQueryChange("", source)
                                         onQuerySubmit("", source, 1)
                                     }
                                     .padding(4.dp),
@@ -217,11 +243,7 @@ fun SearchScreen(
                                 val active = source == option
                                 Brutal(
                                     onClick = {
-                                        if (!active) {
-                                            source = option
-                                            val q = query.trim()
-                                            if (q.isNotEmpty()) onQuerySubmit(q, option, 1)
-                                        }
+                                        if (!active) submit(query, option)
                                     },
                                     shadow = 2.dp,
                                     haptic = !active,
@@ -551,6 +573,36 @@ fun SearchScreen(
                 } else if (results.isEmpty() && query.trim().isNotEmpty()) {
                     item(key = "zero") {
                         Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 26.dp)) {
+                            if (meta.ytUnavailable) {
+                                MonoText(
+                                    text = "YOUTUBE IS COOLING DOWN AFTER FAILURES — TRY CATALOG",
+                                    size = 9.sp,
+                                    bold = true,
+                                    color = PulseColors.orangeDeep,
+                                    modifier = Modifier.padding(bottom = 8.dp),
+                                )
+                            }
+                            if (meta.degraded) {
+                                MonoText(
+                                    text = "FULL STREAMS UNAVAILABLE — SOME RESULTS ARE 30S PREVIEWS",
+                                    size = 9.sp,
+                                    bold = true,
+                                    color = PulseColors.orangeDeep,
+                                    modifier = Modifier.padding(bottom = 8.dp),
+                                )
+                            }
+                            meta.endNote?.takeIf { it.isNotBlank() }?.let { note ->
+                                MonoText(
+                                    text = note,
+                                    size = 9.5.sp,
+                                    bold = true,
+                                    color = PulseColors.ink60,
+                                    letterSpacing = 1.4.sp,
+                                    modifier = Modifier
+                                        .padding(bottom = 10.dp)
+                                        .testTag(PulseTestTags.SEARCH_END_NOTE),
+                                )
+                            }
                             Text(
                                 text = "NOT IN THE STACKS",
                                 color = PulseColors.ink,
@@ -588,7 +640,7 @@ fun SearchScreen(
                                         }
                                     }
                                 }
-                            } else {
+                            } else if (meta.endNote.isNullOrBlank()) {
                                 MonoText(
                                     text = "Nothing verified matches that query. MINDBEAT filed it — results may land as the catalog updates.",
                                     size = 10.5.sp,
@@ -641,6 +693,59 @@ fun SearchScreen(
                     val rest = results.drop(1)
                     item(key = "meta") {
                         Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp)) {
+                            if (meta.sigState == "partial") {
+                                MonoText(
+                                    text = "SONGS MATCHING “${query.trim().uppercase()}”",
+                                    size = 10.sp,
+                                    bold = true,
+                                    color = PulseColors.ink,
+                                    letterSpacing = 0.8.sp,
+                                    modifier = Modifier.padding(bottom = 2.dp),
+                                )
+                                MonoText(
+                                    text = "The artist version isn't available on JioSaavn right now",
+                                    size = 9.5.sp,
+                                    color = PulseColors.ink60,
+                                    modifier = Modifier.padding(bottom = 6.dp),
+                                )
+                            }
+                            if (meta.sigState == "rescued") {
+                                val rescueNote = when (top.rescueRung) {
+                                    RescueRung.YOUTUBE -> "FOUND ON YOUTUBE · FULL SONG, AD-FREE"
+                                    RescueRung.ITUNES -> "FOUND VIA APPLE MUSIC · 30S PREVIEW"
+                                    RescueRung.VARIANT -> "FOUND UNDER A DIFFERENT SPELLING"
+                                    RescueRung.ALBUM -> "FOUND VIA ITS ALBUM · FULL SONG"
+                                    null -> "FOUND VIA RESCUE LADDER"
+                                }
+                                MonoText(
+                                    text = rescueNote,
+                                    size = 9.sp,
+                                    bold = true,
+                                    color = PulseColors.ink,
+                                    modifier = Modifier
+                                        .padding(bottom = 6.dp)
+                                        .background(PulseColors.acid)
+                                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                                )
+                            }
+                            if (meta.sigState == "zero") {
+                                MonoText(
+                                    text = "NOTHING VERIFIED HERE — TRY THE YOUTUBE TAB",
+                                    size = 9.sp,
+                                    bold = true,
+                                    color = PulseColors.ink60,
+                                    modifier = Modifier.padding(bottom = 6.dp),
+                                )
+                            }
+                            if (meta.ytUnavailable) {
+                                MonoText(
+                                    text = "YOUTUBE IS COOLING DOWN AFTER FAILURES — TRY CATALOG",
+                                    size = 9.sp,
+                                    bold = true,
+                                    color = PulseColors.orangeDeep,
+                                    modifier = Modifier.padding(bottom = 6.dp),
+                                )
+                            }
                             if (meta.degraded) {
                                 MonoText(
                                     text = "FULL STREAMS UNAVAILABLE — SOME RESULTS ARE 30S PREVIEWS",
@@ -650,8 +755,25 @@ fun SearchScreen(
                                     modifier = Modifier.padding(bottom = 6.dp),
                                 )
                             }
+                            meta.relaxedQuery?.takeIf { it.isNotBlank() }?.let { relaxed ->
+                                MonoText(
+                                    text = "SHOWING RESULTS FOR “${relaxed.uppercase()}”",
+                                    size = 9.sp,
+                                    bold = true,
+                                    color = PulseColors.ink60,
+                                    modifier = Modifier.padding(bottom = 6.dp),
+                                )
+                            }
                             meta.correctedTo?.let { corrected ->
-                                if (!corrected.equals(query.trim(), ignoreCase = true)) {
+                                if (source == SearchSource.YOUTUBE) {
+                                    MonoText(
+                                        text = "SHOWING RESULTS FOR “${corrected.uppercase()}”",
+                                        size = 9.sp,
+                                        bold = true,
+                                        color = PulseColors.ink60,
+                                        modifier = Modifier.padding(bottom = 6.dp),
+                                    )
+                                } else if (!corrected.equals(query.trim(), ignoreCase = true)) {
                                     MonoText(
                                         text = "DID YOU MEAN “${corrected.uppercase()}”? TAP TO SEARCH",
                                         size = 9.5.sp,
@@ -730,7 +852,7 @@ fun SearchScreen(
                                                 .padding(horizontal = 6.dp, vertical = 3.dp),
                                         )
                                     } else {
-                                        val reasonLine = top.reason
+                                        val reasonLine = top.reason ?: meta.topReason
                                         if (!reasonLine.isNullOrBlank()) {
                                             MonoText(
                                                 text = reasonLine,
@@ -810,9 +932,9 @@ fun SearchScreen(
                         }
                     }
                     item(key = "results-footer") {
-                        Box(
+                        Column(
                             modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp).padding(bottom = 150.dp),
-                            contentAlignment = Alignment.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
                             if (meta.loadingMore) {
                                 MonoText(
@@ -824,14 +946,45 @@ fun SearchScreen(
                                     modifier = Modifier.testTag(PulseTestTags.SEARCH_LOADING_MORE),
                                 )
                             } else {
-                                MonoText(
-                                    text = SearchSpec.END_OF_RESULTS,
-                                    size = 9.5.sp,
-                                    bold = true,
-                                    color = PulseColors.ink40,
-                                    letterSpacing = 1.6.sp,
-                                    modifier = Modifier.testTag(PulseTestTags.SEARCH_END_NOTE),
-                                )
+                                meta.endNote?.takeIf { it.isNotBlank() }?.let { note ->
+                                    MonoText(
+                                        text = note,
+                                        size = 9.5.sp,
+                                        bold = true,
+                                        color = PulseColors.ink40,
+                                        letterSpacing = 1.6.sp,
+                                        modifier = Modifier.testTag(PulseTestTags.SEARCH_END_NOTE),
+                                    )
+                                }
+                                if (meta.hasMore) {
+                                    if (!meta.endNote.isNullOrBlank()) Spacer(Modifier.height(10.dp))
+                                    Brutal(
+                                        onClick = onLoadMore,
+                                        shadow = 2.dp,
+                                        modifier = Modifier
+                                            .testTag(PulseTestTags.SEARCH_LOAD_MORE)
+                                            .border(1.5.dp, PulseColors.ink)
+                                            .background(PulseColors.acid),
+                                    ) {
+                                        MonoText(
+                                            text = "LOAD MORE RESULTS",
+                                            size = 9.5.sp,
+                                            bold = true,
+                                            color = PulseColors.ink,
+                                            letterSpacing = 1.4.sp,
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                                        )
+                                    }
+                                } else if (meta.endNote.isNullOrBlank()) {
+                                    MonoText(
+                                        text = SearchSpec.END_OF_RESULTS,
+                                        size = 9.5.sp,
+                                        bold = true,
+                                        color = PulseColors.ink40,
+                                        letterSpacing = 1.6.sp,
+                                        modifier = Modifier.testTag(PulseTestTags.SEARCH_END_NOTE),
+                                    )
+                                }
                             }
                         }
                     }

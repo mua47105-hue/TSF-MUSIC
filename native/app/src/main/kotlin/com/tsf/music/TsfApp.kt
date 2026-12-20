@@ -83,7 +83,9 @@ fun TsfApp(controllerOverride: PlayerController? = null) {
     val controller = controllerOverride ?: remember { TsfContainer.playerController() }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    val store = TsfContainer.get().store
+    val runtime = TsfContainer.get()
+    val store = runtime.store
+    val searchBackend = remember(runtime) { TsfSearchBackend(runtime) }
     val initialDataSaver = remember { store.getDataSaver() }
 
     var screen by remember { mutableStateOf(TsfScreen.CORE) }
@@ -212,6 +214,7 @@ fun TsfApp(controllerOverride: PlayerController? = null) {
                 controller = controller,
                 dataSaver = dataSaver,
                 wireContent = wireScreen,
+                searchBackend = searchBackend,
             )
 
             TsfScreen.WIRE -> wireScreen()

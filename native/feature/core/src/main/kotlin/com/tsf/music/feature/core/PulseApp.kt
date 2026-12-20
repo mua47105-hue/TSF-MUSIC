@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -27,6 +28,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.drawBehind
@@ -50,10 +52,17 @@ import com.tsf.music.core.model.TopArtist
 import com.tsf.music.core.model.Track
 import com.tsf.music.core.model.TrackSource
 import com.tsf.music.core.model.WeeklyCrate
+import com.tsf.music.core.network.NetworkRuntime
+import com.tsf.music.core.network.mergeUniqueTracks
+import com.tsf.music.core.network.searchHasMore
+import com.tsf.music.core.search.seatbeltPaint
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -434,7 +443,9 @@ sealed interface PulseOverlay {
  * full-screen Player/Collection/Playlist/Premium overlays and a global toast
  * host. `wireContent` injects the real AI Wire surface from `:app` without a
  * module cycle; without it the Wire tab renders an honest unavailable panel.
- * All state is in-memory; no network or persistence layer is claimed.
+ * Index search state is owned here and delegates to [searchBackend] (wired by
+ * `:app` to the real `:core:search` pipeline); without a backend the Index
+ * renders an honest "engine not connected" end note instead of local data.
  */
 @Composable
 fun PulseApp(
@@ -443,6 +454,7 @@ fun PulseApp(
     dataSaver: Boolean = false,
     controller: PlayerController? = null,
     wireContent: (@Composable () -> Unit)? = null,
+    searchBackend: PulseSearchBackend? = null,
 ) {
     val fallbackController = remember { InMemoryPlayerController() }
     val playerController = controller ?: fallbackController
@@ -456,9 +468,48 @@ fun PulseApp(
     var searchSource by remember { mutableStateOf(SearchSource.CATALOG) }
     var searchResults by remember { mutableStateOf<List<Track>>(emptyList()) }
     var searchMeta by remember { mutableStateOf(SearchMeta()) }
-    var searchRecents by remember { mutableStateOf(listOf("lofi songs", "bollywood hits", "sufi songs", "indie")) }
+    var searchRecents by remember { mutableStateOf<List<String>>(emptyList()) }
+    var searchNoteHits by remember { mutableStateOf<List<NoteHit>>(emptyList()) }
+    var searchLoading by remember { mutableStateOf(false) }
+    var searchPage by remember { mutableStateOf(1) }
+    var searchJob by remember { mutableStateOf<Job?>(null) }
+    var loadMoreJob by remember { mutableStateOf<Job?>(null) }
+    var noteHitsJob by remember { mutableStateOf<Job?>(null) }
+    var verifyJob by remember { mutableStateOf<Job?>(null) }
+    val searchGeneration = remember { intArrayOf(0) }
+    val searchScope = rememberCoroutineScope()
     var memoriesByTrack by remember { mutableStateOf<Map<String, List<SongMemory>>>(emptyMap()) }
     var bookmarksByTrack by remember { mutableStateOf<Map<String, List<Double>>>(emptyMap()) }
+
+    LaunchedEffect(searchBackend) {
+        val backend = searchBackend ?: return@LaunchedEffect
+        searchRecents = try {
+            backend.recentSearches()
+        } catch (c: CancellationException) {
+            throw c
+        } catch (t: Throwable) {
+            NetworkRuntime.bestEffortFailure("search.ui.recents", t)
+            searchRecents
+        }
+    }
+
+    DisposableEffect(searchBackend) {
+        onDispose {
+            searchGeneration[0] += 1
+            searchJob?.cancel()
+            loadMoreJob?.cancel()
+            noteHitsJob?.cancel()
+            verifyJob?.cancel()
+            searchBackend?.cancelActive()
+            searchBackend?.cancelPrefetch()
+        }
+    }
+
+    LaunchedEffect(tab) {
+        if (tab != PulseTab.SEARCH) {
+            searchBackend?.cancelPrefetch()
+        }
+    }
 
     LaunchedEffect(toast) {
         if (toast != null) {
@@ -481,36 +532,245 @@ fun PulseApp(
         open(PulseOverlay.Player)
     }
 
+    fun pageToMeta(
+        page: PulseSearchPage,
+        shownCount: Int,
+        zeroQuery: String = "",
+    ): SearchMeta = SearchMeta(
+        degraded = page.degraded,
+        verifiedCount = shownCount,
+        correctedTo = page.correctedTo,
+        partialArtists = page.partialArtists,
+        zeroQuery = zeroQuery,
+        lyricsLine = page.tracks.firstOrNull { it.lyricMatch }?.matchedLine,
+        sigState = page.sigState,
+        probes = page.probes,
+        topReason = page.topReason,
+        relaxedQuery = page.relaxedQuery,
+        hasMore = page.hasMore && shownCount > 0,
+        endNote = page.endNote,
+        ytUnavailable = page.ytUnavailable,
+    )
+
     fun submitSearch(query: String, source: SearchSource, page: Int) {
         val q = query.trim()
+        val backend = searchBackend
+        searchJob?.cancel()
+        loadMoreJob?.cancel()
+        noteHitsJob?.cancel()
+        verifyJob?.cancel()
+        searchGeneration[0] += 1
+        val gen = searchGeneration[0]
         searchQuery = q
         searchSource = source
         if (q.isEmpty()) {
             searchResults = emptyList()
             searchMeta = SearchMeta()
+            searchNoteHits = emptyList()
+            searchLoading = false
+            searchPage = 1
+            backend?.cancelActive()
+            backend?.cancelPrefetch()
             return
         }
-        val terms = q.lowercase().split(' ').filter { it.isNotBlank() }
-        val pool = when (source) {
-            SearchSource.CATALOG -> DemoCatalog.tracks
-            SearchSource.YOUTUBE -> DemoCatalog.tracks.filter { it.source == TrackSource.ITUNES || it.previewOnly }
+        if (backend == null) {
+            searchResults = emptyList()
+            searchNoteHits = emptyList()
+            searchMeta = SearchMeta(endNote = "SEARCH ENGINE NOT CONNECTED IN THIS PREVIEW")
+            searchLoading = false
+            searchPage = 1
+            return
         }
-        val matches = pool.filter { track ->
-            val haystack = listOfNotNull(track.title, track.artist, track.album, track.genre)
-                .joinToString(" ").lowercase()
-            terms.all { haystack.contains(it) }
+        val targetPage = page.coerceAtLeast(1)
+        if (targetPage <= 1) {
+            searchResults = emptyList()
+            searchNoteHits = emptyList()
+            searchMeta = SearchMeta()
+            searchPage = 1
         }
-        searchResults = matches
-        val suggested = SearchSpec.didYouMean(q, searchRecents)
-        searchMeta = SearchMeta(
-            degraded = source == SearchSource.YOUTUBE,
-            verifiedCount = if (matches.isNotEmpty()) 1 else 0,
-            correctedTo = if (matches.isEmpty()) suggested.firstOrNull() else null,
-            zeroQuery = if (matches.isEmpty()) q else "",
-            partialArtists = if (matches.size in 1..2) matches.map { it.artist }.distinct() else emptyList(),
-        )
-        if (q.isNotEmpty() && searchRecents.firstOrNull()?.equals(q, ignoreCase = true) != true) {
-            searchRecents = (listOf(q) + searchRecents).take(12)
+        searchLoading = true
+        if (targetPage <= 1 && q.length >= 3) {
+            noteHitsJob = searchScope.launch {
+                val hits = try {
+                    backend.noteHits(q)
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (t: Throwable) {
+                    NetworkRuntime.bestEffortFailure("search.ui.notes", t)
+                    emptyList()
+                }
+                if (gen == searchGeneration[0]) searchNoteHits = hits
+            }
+        }
+        searchJob = searchScope.launch {
+            try {
+                val response = backend.search(
+                    query = q,
+                    source = source,
+                    page = targetPage,
+                    onEarly = { early ->
+                        if (gen == searchGeneration[0]) {
+                            searchResults = early.tracks
+                            searchMeta = pageToMeta(early, early.tracks.size)
+                            searchPage = targetPage
+                        }
+                    },
+                )
+                if (gen != searchGeneration[0]) return@launch
+                val pageData = response.page
+                val prev = searchResults
+                val nextTracks = if (targetPage > 1) {
+                    mergeUniqueTracks(prev, pageData.tracks)
+                } else {
+                    seatbeltPaint(pageData.tracks, prev)
+                }
+                searchResults = nextTracks
+                searchPage = targetPage
+                val zeroQuery = if (nextTracks.isEmpty()) q else ""
+                searchMeta = pageToMeta(pageData, nextTracks.size, zeroQuery)
+                searchLoading = false
+                val verifier = response.verifyLyrics
+                if (verifier != null && targetPage <= 1 && nextTracks.isNotEmpty()) {
+                    verifyJob?.cancel()
+                    verifyJob = searchScope.launch {
+                        val verdicts = try {
+                            verifier.verify(nextTracks)
+                        } catch (c: CancellationException) {
+                            throw c
+                        } catch (t: Throwable) {
+                            NetworkRuntime.bestEffortFailure("search.ui.verifyLyrics", t)
+                            emptyMap()
+                        }
+                        if (gen != searchGeneration[0] || verdicts.isEmpty()) return@launch
+                        val updated = searchResults.map { track ->
+                            val line = verdicts[track.id]
+                            if (line != null && !track.lyricMatch) {
+                                track.copy(lyricMatch = true, matchedLine = line)
+                            } else {
+                                track
+                            }
+                        }
+                        val verified = updated.filter { it.lyricMatch }
+                        val ordered = if (verified.isEmpty()) updated else verified + updated.filterNot { it.lyricMatch }
+                        searchResults = ordered
+                        if (verified.isNotEmpty()) {
+                            searchMeta = searchMeta.copy(
+                                lyricsLine = verified.firstOrNull()?.matchedLine,
+                                verifiedCount = ordered.size,
+                            )
+                        }
+                    }
+                }
+                if (targetPage <= 1) {
+                    try {
+                        backend.recordRecent(q)
+                    } catch (c: CancellationException) {
+                        throw c
+                    } catch (t: Throwable) {
+                        NetworkRuntime.bestEffortFailure("search.ui.recordRecent", t)
+                    }
+                    searchRecents = try {
+                        backend.recentSearches()
+                    } catch (c: CancellationException) {
+                        throw c
+                    } catch (t: Throwable) {
+                        NetworkRuntime.bestEffortFailure("search.ui.recents", t)
+                        searchRecents
+                    }
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                if (gen == searchGeneration[0]) {
+                    NetworkRuntime.bestEffortFailure("search.ui.search", t)
+                    searchLoading = false
+                    searchMeta = searchMeta.copy(
+                        degraded = true,
+                        loadingMore = false,
+                        endNote = "SEARCH FAILED — CHECK YOUR CONNECTION",
+                    )
+                }
+            } finally {
+                if (gen == searchGeneration[0]) searchLoading = false
+            }
+        }
+    }
+
+    fun loadMoreSearch() {
+        val backend = searchBackend ?: return
+        val q = searchQuery
+        if (q.isBlank() || searchLoading || searchMeta.loadingMore || !searchMeta.hasMore || searchResults.isEmpty()) return
+        val gen = searchGeneration[0]
+        val source = searchSource
+        val nextPage = searchPage + 1
+        searchMeta = searchMeta.copy(loadingMore = true, endNote = null)
+        loadMoreJob?.cancel()
+        loadMoreJob = searchScope.launch {
+            try {
+                val response = backend.search(q, source, nextPage)
+                if (gen != searchGeneration[0]) return@launch
+                val pageData = response.page
+                val prev = searchResults
+                val merged = mergeUniqueTracks(prev, pageData.tracks)
+                val fresh = merged.size - prev.size
+                searchResults = merged
+                searchPage = nextPage
+                val more = if (source == SearchSource.YOUTUBE) {
+                    pageData.hasMore && merged.isNotEmpty()
+                } else {
+                    searchHasMore(pageData.receivedCount, fresh) && merged.isNotEmpty()
+                }
+                searchMeta = searchMeta.copy(
+                    verifiedCount = merged.size,
+                    loadingMore = false,
+                    hasMore = more,
+                    endNote = when {
+                        source == SearchSource.YOUTUBE -> pageData.endNote
+                        !more -> SearchSpec.END_OF_RESULTS
+                        else -> pageData.endNote
+                    },
+                    degraded = searchMeta.degraded || pageData.degraded,
+                    ytUnavailable = searchMeta.ytUnavailable || pageData.ytUnavailable,
+                )
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                if (gen == searchGeneration[0]) {
+                    NetworkRuntime.bestEffortFailure("search.ui.loadMore", t)
+                    searchMeta = searchMeta.copy(
+                        loadingMore = false,
+                        hasMore = false,
+                        endNote = "COULDN'T LOAD MORE — CHECK YOUR CONNECTION",
+                    )
+                }
+            }
+        }
+    }
+
+    fun handleQueryChange(text: String, source: SearchSource) {
+        val q = text.trim()
+        if (q.isEmpty()) {
+            searchJob?.cancel()
+            loadMoreJob?.cancel()
+            noteHitsJob?.cancel()
+            verifyJob?.cancel()
+            searchGeneration[0] += 1
+            searchQuery = ""
+            searchSource = source
+            searchResults = emptyList()
+            searchMeta = SearchMeta()
+            searchNoteHits = emptyList()
+            searchLoading = false
+            searchPage = 1
+            searchBackend?.cancelActive()
+            searchBackend?.cancelPrefetch()
+            return
+        }
+        val backend = searchBackend ?: return
+        if (source == SearchSource.CATALOG && q.length >= 3) {
+            backend.prefetch(q)
+        } else {
+            backend.cancelPrefetch()
         }
     }
 
@@ -598,22 +858,40 @@ fun PulseApp(
                             initialQuery = searchQuery,
                             results = searchResults,
                             meta = searchMeta,
-                            recents = DemoCatalog.tracks.flatMap { listOf(it.title, it.artist) }.distinct(),
+                            recents = emptyList(),
                             recentSearches = searchRecents,
-                            noteHits = emptyList(),
+                            noteHits = searchNoteHits,
                             charts = DemoCatalog.charts,
                             initialSource = searchSource,
+                            loading = searchLoading,
                             onQuerySubmit = ::submitSearch,
+                            onQueryChange = ::handleQueryChange,
+                            onLoadMore = ::loadMoreSearch,
                             onPlay = ::play,
                             onOpenCollection = { col -> openCollection(col) },
                             onClearRecents = {
                                 searchRecents = emptyList()
-                                searchQuery = ""
-                                searchResults = emptyList()
-                                searchMeta = SearchMeta()
+                                searchScope.launch {
+                                    val backend = searchBackend ?: return@launch
+                                    try {
+                                        backend.clearRecents()
+                                    } catch (c: CancellationException) {
+                                        throw c
+                                    } catch (t: Throwable) {
+                                        NetworkRuntime.bestEffortFailure("search.ui.clearRecents", t)
+                                        searchRecents = try {
+                                            backend.recentSearches()
+                                        } catch (c: CancellationException) {
+                                            throw c
+                                        } catch (inner: Throwable) {
+                                            NetworkRuntime.bestEffortFailure("search.ui.recents", inner)
+                                            searchRecents
+                                        }
+                                    }
+                                }
                             },
                             onOpenWire = { tab = PulseTab.WIRE },
-                            onFileVibe = { vibe -> submitSearch(vibe, SearchSource.CATALOG, 0) },
+                            onFileVibe = { vibe -> submitSearch(vibe, SearchSource.CATALOG, 1) },
                         )
 
                         PulseTab.LIBRARY -> LibraryScreen(

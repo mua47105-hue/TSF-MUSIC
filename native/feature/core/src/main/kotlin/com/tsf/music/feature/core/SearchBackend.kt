@@ -1,0 +1,70 @@
+package com.tsf.music.feature.core
+
+import com.tsf.music.core.model.Track
+
+/**
+ * Host seam for the Index (F18) search pipeline.
+ *
+ * `:feature:core` owns the Compose screen and its generation/pagination
+ * state; `:app` implements this interface over the real `:core:search`
+ * engine (`searchMusicV2`, `verifyLyrics`, `prefetchSearch`,
+ * `YtAppendController`), `:core:network` providers and the persisted store.
+ */
+data class PulseSearchPage(
+    val tracks: List<Track> = emptyList(),
+    val verifiedCount: Int = tracks.size,
+    val degraded: Boolean = false,
+    val correctedTo: String? = null,
+    val partialArtists: List<String> = emptyList(),
+    val sigState: String? = null,
+    val probes: List<String> = emptyList(),
+    val topReason: String? = null,
+    val relaxedQuery: String? = null,
+    val hasMore: Boolean = false,
+    val endNote: String? = null,
+    val ytUnavailable: Boolean = false,
+    /** Raw provider rows received before client-side filtering (page-2 stop rule). */
+    val receivedCount: Int = tracks.size,
+)
+
+/** Post-paint LRCLIB verification: matched track id -> matched lyric line. */
+fun interface PulseLyricsVerifier {
+    suspend fun verify(tracks: List<Track>): Map<String, String>
+}
+
+data class PulseSearchResponse(
+    val page: PulseSearchPage,
+    val verifyLyrics: PulseLyricsVerifier? = null,
+)
+
+interface PulseSearchBackend {
+    /**
+     * One search page. Page 1 runs the full V2 pipeline; page 2+ walks the
+     * catalog pagination / YouTube continuation. [onEarly] may paint
+     * progressive rows before the final outcome settles.
+     */
+    suspend fun search(
+        query: String,
+        source: SearchSource,
+        page: Int,
+        onEarly: (PulseSearchPage) -> Unit = {},
+    ): PulseSearchResponse
+
+    /** Fire-and-forget catalog prefetch from the 3rd character (learning off). */
+    fun prefetch(query: String) {}
+
+    /** Cancel a pending prefetch (clear/unmount/non-catalog source). */
+    fun cancelPrefetch() {}
+
+    /** Abort any in-flight catalog/YouTube search for the current generation. */
+    fun cancelActive() {}
+
+    suspend fun recentSearches(): List<String> = emptyList()
+
+    suspend fun recordRecent(query: String) {}
+
+    suspend fun clearRecents() {}
+
+    /** Personal-note FTS hits for the query (empty below the 3-char gate). */
+    suspend fun noteHits(query: String): List<NoteHit> = emptyList()
+}

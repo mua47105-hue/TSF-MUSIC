@@ -42,6 +42,10 @@ kotlin {
 dependencies {
     implementation(project(":core:model"))
     implementation(project(":core:designsystem"))
+    // F18: PulseApp owns the Seatbelt final-paint law + catalog pagination
+    // stop rule (mergeUniqueTracks / searchHasMore) over the search seam.
+    implementation(project(":core:search"))
+    implementation(project(":core:network"))
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui)
     implementation(libs.compose.foundation)

@@ -35,6 +35,7 @@ class AndroidKeyValueStore(context: Context) : KeyValueStore {
 object TsfContainer {
     class Runtime(
         val appContext: Context,
+        val kv: KeyValueStore,
         val store: TsfStore,
         val content: ContentStore,
         val downloads: DownloadManager,
@@ -48,7 +49,8 @@ object TsfContainer {
         instance?.let { return it } // idempotent: never leak a second DB graph
         AndroidSqliteDriver.install()
         val app = context.applicationContext
-        val store = TsfStore(AndroidKeyValueStore(app))
+        val kv = AndroidKeyValueStore(app)
+        val store = TsfStore(kv)
         val content = ContentStoreImpl(
             AppContentDb(File(app.filesDir, "appcontent.db").absolutePath),
         )
@@ -69,7 +71,7 @@ object TsfContainer {
         }
         NetworkRuntime.dataSaverActive = store.getDataSaver()
 
-        val runtime = Runtime(app, store, content, downloads)
+        val runtime = Runtime(app, kv, store, content, downloads)
         instance = runtime
         return runtime
     }

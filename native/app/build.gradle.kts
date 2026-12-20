@@ -54,6 +54,7 @@ dependencies {
     implementation(project(":core:audio"))
     implementation(libs.media3.common)
     implementation(project(":core:search"))
+    implementation(libs.kotlinx.serialization.json)
     implementation(project(":feature:core"))
     implementation(project(":feature:ai"))
     implementation(platform(libs.compose.bom))
