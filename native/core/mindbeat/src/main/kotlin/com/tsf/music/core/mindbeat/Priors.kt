@@ -163,6 +163,30 @@ val GENRE_PRIORS: Map<String, ArtistPrior> = mapOf(
     "focus" to prior(0.35, 0.45, "slow"),
 )
 
+/** Mood priors — ported verbatim from `MOOD_PRIORS` in `src/ai/core/priors.ts`. */
+data class MoodPrior(
+    val key: String,
+    val energy: Double,
+    val valence: Double,
+    val words: List<String>,
+)
+
+val MOOD_PRIORS: List<MoodPrior> = listOf(
+    MoodPrior("happy", 0.7, 0.7, listOf("happy", "joy", "feel good", "upbeat", "cheerful", "khush")),
+    MoodPrior("euphoric", 0.9, 0.8, listOf("euphoric", "hype", "turn up", "lit", "banger")),
+    MoodPrior("sad", 0.3, 0.2, listOf("sad", "heartbreak", "broken", "alone", "lonely", "cry", "dukh", "dard")),
+    MoodPrior("melancholic", 0.4, 0.3, listOf("melancholy", "bittersweet", "nostalgic", "wistful")),
+    MoodPrior("romantic", 0.45, 0.75, listOf("romantic", "love", "pyar", "ishq", "mohabbat", "date", "valentine")),
+    MoodPrior("chill", 0.3, 0.55, listOf("chill", "relax", "calm", "peaceful", "soothe", "unwind", "mellow", "sukoon")),
+    MoodPrior("party", 0.85, 0.7, listOf("party", "bash", "dance", "club", "celebration", "shaadi", "wedding")),
+    MoodPrior("workout", 0.85, 0.55, listOf("gym", "workout", "pump", "training", "running", "exercise", "hustle", "beast")),
+    MoodPrior("focus", 0.35, 0.45, listOf("study", "focus", "concentration", "work", "deep", "coding", "reading")),
+    MoodPrior("sleep", 0.12, 0.4, listOf("sleep", "insomnia", "lullaby", "sona", "neend")),
+    MoodPrior("angry", 0.8, 0.2, listOf("angry", "rage", "aggressive", "mad", "revenge", "attitude", "savage", "gussa")),
+    MoodPrior("devotional", 0.3, 0.65, listOf("bhajan", "devotional", "god", "krishna", "shiv", "mantra", "aarti", "bhakti")),
+    MoodPrior("hopeful", 0.5, 0.65, listOf("hopeful", "motivation", "inspire", "uplifting", "umeed")),
+)
+
 data class TitleRule(
     val pattern: Regex,
     val dEnergy: Double,
