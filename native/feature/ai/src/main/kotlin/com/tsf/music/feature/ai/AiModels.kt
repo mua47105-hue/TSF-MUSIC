@@ -9,7 +9,12 @@ import com.tsf.music.core.model.PlayCountEntry
 import com.tsf.music.core.model.ReasonCode
 import com.tsf.music.core.model.TopArtist
 import com.tsf.music.core.model.Track
+import kotlin.math.PI
+import kotlin.math.atan2
+import kotlin.math.cos
 import kotlin.math.floor
+import kotlin.math.sin
+import kotlin.math.sqrt
 import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -252,6 +257,25 @@ data class RadarListenUi(
     val year: Int? = null,
 )
 
+data class RadarPointUi(val x: Double, val y: Double)
+
+data class RadarEdgeUi(
+    val left: Double,
+    val top: Double,
+    val width: Double,
+    val rotate: Double,
+)
+
+data class RadarGeometryUi(
+    val frame: List<RadarPointUi>,
+    val data: List<RadarPointUi>,
+    val frameEdges: List<RadarEdgeUi>,
+    val dataEdges: List<RadarEdgeUi>,
+    val center: RadarPointUi,
+    val spokes: List<RadarEdgeUi>,
+    val spokeLengths: List<Double>,
+)
+
 object RadarSpec {
     const val ARTIST_SATURATION = 25.0
     const val LOYALTY_SATURATION = 0.5
@@ -259,6 +283,7 @@ object RadarSpec {
     const val MIN_STREAM_MS = 30_000L
     const val WINDOW_DAYS = 180
     const val CHART_SIZE = 240
+    val AXIS_LABELS: List<String> = listOf("ENERGY", "VIBE", "RANGE", "FINDS", "LOYALTY", "ERAS")
 
     private fun clamp01(value: Double): Double =
         if (value.isFinite()) value.coerceIn(0.0, 1.0) else 0.0
@@ -302,6 +327,87 @@ object RadarSpec {
 
     private fun collectedTrackPlays(listens: List<RadarListenUi>, out: MutableMap<String, Int>) {
         for (listen in listens) out[listen.trackId] = (out[listen.trackId] ?: 0) + 1
+    }
+
+    private fun edgeBetween(a: RadarPointUi, b: RadarPointUi): RadarEdgeUi {
+        val dx = b.x - a.x
+        val dy = b.y - a.y
+        val width = sqrt(dx * dx + dy * dy)
+        val rotate = atan2(dy, dx) * 180.0 / PI
+        val mx = (a.x + b.x) / 2.0
+        val my = (a.y + b.y) / 2.0
+        return RadarEdgeUi(
+            left = mx - width / 2.0,
+            top = my - 1.0,
+            width = width,
+            rotate = rotate,
+        )
+    }
+
+    /**
+     * Exact port of `radarGeometry(values, size)` from `src/ai/radar.ts`:
+     * six vertices clockwise from the top at radius size/2 - 2; zero axes
+     * stay visible as a 0.04 pinprick; edge specs are midpoint + rotation.
+     */
+    fun geometry(axes: RadarAxesUi, size: Double = CHART_SIZE.toDouble()): RadarGeometryUi {
+        val cx = size / 2.0
+        val cy = size / 2.0
+        val maxRadius = size / 2.0 - 2.0
+        val values = listOf(
+            axes.energy,
+            axes.valence,
+            axes.diversity,
+            axes.discovery,
+            axes.loyalty,
+            axes.eraSpread,
+        )
+        fun vertexAt(index: Int, radius: Double): RadarPointUi {
+            val angleDeg = -90.0 + (360.0 / 6.0) * index
+            val rad = angleDeg * PI / 180.0
+            return RadarPointUi(cx + cos(rad) * radius, cy + sin(rad) * radius)
+        }
+        val frame = ArrayList<RadarPointUi>(6)
+        val data = ArrayList<RadarPointUi>(6)
+        for (i in 0 until 6) {
+            frame.add(vertexAt(i, maxRadius))
+            val value = Math.max(0.04, Math.min(1.0, values[i]))
+            data.add(vertexAt(i, maxRadius * value))
+        }
+        val frameEdges = ArrayList<RadarEdgeUi>(6)
+        val dataEdges = ArrayList<RadarEdgeUi>(6)
+        for (i in 0 until 6) {
+            val j = (i + 1) % 6
+            frameEdges.add(edgeBetween(frame[i], frame[j]))
+            dataEdges.add(edgeBetween(data[i], data[j]))
+        }
+        val center = RadarPointUi(cx, cy)
+        val spokes = frame.map { edgeBetween(center, it) }
+        val spokeLengths = frame.map { sqrt((it.x - cx) * (it.x - cx) + (it.y - cy) * (it.y - cy)) }
+        return RadarGeometryUi(
+            frame = frame,
+            data = data,
+            frameEdges = frameEdges,
+            dataEdges = dataEdges,
+            center = center,
+            spokes = spokes,
+            spokeLengths = spokeLengths,
+        )
+    }
+
+    /** Exact `RadarChart.tsx` axis-label pin offset from a frame vertex. */
+    fun labelPosition(point: RadarPointUi, size: Double = CHART_SIZE.toDouble()): Pair<Double, Double> {
+        val half = size / 2.0
+        val left = point.x + when {
+            point.x < half -> -34.0
+            point.x > half -> 10.0
+            else -> -14.0
+        }
+        val top = point.y + when {
+            point.y < half -> -16.0
+            point.y > half -> 4.0
+            else -> -6.0
+        }
+        return left to top
     }
 }
 

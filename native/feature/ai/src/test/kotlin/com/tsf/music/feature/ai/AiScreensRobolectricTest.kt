@@ -10,6 +10,7 @@ import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.assertWidthIsEqualTo
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -726,6 +727,55 @@ class AiScreensRobolectricTest {
         assertEquals(0, playedTrack)
         compose.onNodeWithTag("stats-dna-entry").performScrollTo().performClick()
         assertEquals(1, tasteOpened)
+    }
+
+    @Test
+    @DisplayName("F21: Stats audit, rewind and radar chrome match the shipped broadsheet")
+    fun F21StatsBroadsheetChromeParity() {
+        val byHour = MutableList(24) { 0 }
+        byHour[0] = 5
+        byHour[12] = 10
+        val state = StatsUiState(
+            stats = statsFixture(),
+            rewind = RewindUiState.Summary(summaryFixture()),
+            radar = RadarAxesUi(0.9, 0.8, 0.7, 0.6, 0.5, 0.4),
+            byHour = byHour,
+            streakDays = 3,
+            skipRate = 0.12,
+            sessionCount = 4,
+        )
+        compose.setContent {
+            StatsScreen(state = state, onBack = {})
+        }
+
+        // Audit box: acid header row spans the card top, cells follow, streak foot below.
+        compose.onNodeWithTag("stats-audit-box").assertExists()
+        compose.onNodeWithTag("stats-audit-head").assertExists()
+        compose.onNodeWithText(StatsSpec.AUDIT_WINDOW).assertExists()
+        compose.onNodeWithText(StatsSpec.AUDIT_RULE).assertExists()
+        compose.onNodeWithText("2h 5m").assertExists()
+        compose.onNodeWithText("42").assertExists()
+        compose.onNodeWithText("17").assertExists()
+        compose.onNodeWithTag("stats-streak-line").assertExists()
+        val box = compose.onNodeWithTag("stats-audit-box").fetchSemanticsNode().boundsInRoot
+        val head = compose.onNodeWithTag("stats-audit-head").fetchSemanticsNode().boundsInRoot
+        val streak = compose.onNodeWithTag("stats-streak-line").fetchSemanticsNode().boundsInRoot
+        assertEquals(box.left, head.left, 1f)
+        assertEquals(box.right, head.right, 1f)
+        assertTrue("audit header must sit at the top of the box", head.top >= box.top - 1f)
+        assertTrue("streak foot must sit below the audit header", streak.top >= head.bottom)
+
+        // Rewind card surface is the shipped 260×320 paper2 card with hard shadow.
+        compose.onNodeWithTag("rewind-card-surface-0")
+            .assertExists()
+            .assertWidthIsEqualTo(260.dp)
+            .assertHeightIsEqualTo(320.dp)
+
+        // Taste radar renders the six shipped axis labels around the fix-sized chart.
+        compose.onNodeWithTag("taste-radar").assertExists()
+        RadarSpec.AXIS_LABELS.forEach { label ->
+            compose.onNodeWithTag("radar-axis-$label").assertExists().assertTextEquals(label)
+        }
     }
 
     @Test
