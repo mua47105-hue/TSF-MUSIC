@@ -166,6 +166,7 @@ class Media3PlaybackEngine(
                 try {
                     cont.resume(block())
                 } catch (t: Throwable) {
+                    rethrowCancellation(t)
                     cont.resumeWithException(t)
                 }
             }

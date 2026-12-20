@@ -60,7 +60,8 @@ class SmartVolumeController(
         booted = true
         val v = try {
             getPersisted()
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
             null
         }
         if (v != null) {
@@ -75,7 +76,8 @@ class SmartVolumeController(
         applyForTrack(lastEnergy)
         try {
             persist(on)
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
             // storage failure never blocks the live volume apply
             Unit
         }

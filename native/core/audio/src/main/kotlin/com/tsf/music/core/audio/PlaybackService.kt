@@ -82,7 +82,8 @@ class PrefsDownloadIndex(private val prefs: SharedPreferences) : DownloadIndex {
         val raw = prefs.getString("tsf.downloads.v1", null) ?: return emptyList()
         return try {
             json.decodeFromString(kotlinx.serialization.builtins.ListSerializer(Track.serializer()), raw)
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
             emptyList()
         }
     }
@@ -101,7 +102,8 @@ object HttpImagePrefetcher : ImagePrefetcher {
             conn.connectTimeout = 5_000
             conn.readTimeout = 5_000
             conn.responseCode in 200..399
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
             false
         } finally {
             runCatching { conn.disconnect() }
@@ -118,7 +120,8 @@ private class LogicPlayer(
         scope.launch {
             try {
                 block()
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                rethrowCancellation(t)
                 Unit
             }
         }
@@ -228,7 +231,8 @@ class PlaybackService : MediaSessionService() {
                 scope.launch {
                     try {
                         logic.onPlaybackError()
-                    } catch (_: Throwable) {
+                    } catch (t: Throwable) {
+                        rethrowCancellation(t)
                         Unit
                     }
                 }
@@ -238,7 +242,8 @@ class PlaybackService : MediaSessionService() {
                 scope.launch {
                     try {
                         logic.onQueueEnded()
-                    } catch (_: Throwable) {
+                    } catch (t: Throwable) {
+                        rethrowCancellation(t)
                         Unit
                     }
                 }
@@ -248,7 +253,8 @@ class PlaybackService : MediaSessionService() {
                 scope.launch {
                     try {
                         logic.onPlaybackActiveTrackChanged()
-                    } catch (_: Throwable) {
+                    } catch (t: Throwable) {
+                        rethrowCancellation(t)
                         Unit
                     }
                 }
@@ -277,7 +283,8 @@ class PlaybackService : MediaSessionService() {
         scope.launch {
             try {
                 logic.initHeadless()
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                rethrowCancellation(t)
                 Unit
             }
             while (isActive) {
@@ -287,7 +294,8 @@ class PlaybackService : MediaSessionService() {
                         val (pos, dur) = engine.pollProgress()
                         logic.onTick(pos, dur)
                     }
-                } catch (_: Throwable) {
+                } catch (t: Throwable) {
+                    rethrowCancellation(t)
                     Unit
                 }
             }

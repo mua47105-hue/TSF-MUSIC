@@ -59,7 +59,8 @@ class MindbeatPlaybackAdapter(
         mindbeat.ledger
         try {
             loadFeatureTable()
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
             Unit
         }
     }

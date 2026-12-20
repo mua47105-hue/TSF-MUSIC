@@ -71,7 +71,8 @@ private fun trackFromSafeJson(el: JsonElement): Track? {
     if (id == null || title == null || artist == null) return null
     return try {
         stripForPersistence(persistJson.decodeFromJsonElement(Track.serializer(), filtered))
-    } catch (_: Throwable) {
+    } catch (t: Throwable) {
+        rethrowCancellation(t)
         null
     }
 }
@@ -112,13 +113,15 @@ suspend fun saveQueue(
 suspend fun loadQueue(deps: QueuePersistenceDeps): LoadedQueue? {
     val raw = try {
         deps.getRaw(QUEUE_KEY)
-    } catch (_: Throwable) {
+    } catch (t: Throwable) {
+        rethrowCancellation(t)
         return null
     }
     if (raw.isNullOrEmpty()) return null
     val root = try {
         persistJson.parseToJsonElement(raw)
-    } catch (_: Throwable) {
+    } catch (t: Throwable) {
+        rethrowCancellation(t)
         return null
     }
     if (root !is JsonObject) return null
@@ -163,7 +166,8 @@ class QueueSaver(
                 scope.launch {
                     try {
                         saveQueue(deps, p.first, p.second)
-                    } catch (_: Throwable) {
+                    } catch (t: Throwable) {
+                        rethrowCancellation(t)
                         // persistence is best-effort; playback never blocks on storage
                         Unit
                     }
@@ -183,7 +187,8 @@ class QueueSaver(
         if (p != null) {
             try {
                 saveQueue(deps, p.first, p.second)
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                rethrowCancellation(t)
                 // best-effort shutdown latch
                 Unit
             }

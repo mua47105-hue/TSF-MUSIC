@@ -55,7 +55,8 @@ class SleepTimer(
         clearTimers()
         try {
             pause()
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
             // the timer must never crash the app
             Unit
         }

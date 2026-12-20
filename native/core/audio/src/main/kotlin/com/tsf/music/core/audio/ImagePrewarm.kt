@@ -83,7 +83,8 @@ class NetworkKindState(
         }
         val kind = try {
             source()
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
             null
         }
         if (kind != null) cached = kind
@@ -146,7 +147,8 @@ class ImagePrewarmManager(
         scope.launch {
             try {
                 refreshNetworkKind()
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                rethrowCancellation(t)
                 Unit
             }
         }
@@ -164,7 +166,8 @@ class ImagePrewarmManager(
                 scope.launch {
                     try {
                         pre.prefetch(uri)
-                    } catch (_: Throwable) {
+                    } catch (t: Throwable) {
+                        rethrowCancellation(t)
                         false
                     }
                 }

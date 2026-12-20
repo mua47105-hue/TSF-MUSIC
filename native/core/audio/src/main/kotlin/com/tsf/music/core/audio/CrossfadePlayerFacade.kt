@@ -59,7 +59,8 @@ class CrossfadePlayerFacade(
         scope.launch {
             try {
                 block()
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                rethrowCancellation(t)
                 Unit
             } finally {
                 invalidateState()

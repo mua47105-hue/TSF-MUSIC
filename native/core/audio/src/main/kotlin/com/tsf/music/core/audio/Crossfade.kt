@@ -137,7 +137,8 @@ class CrossfadeEngine(
         if (seconds > 0 || v != null) {
             try {
                 persist(seconds)
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                rethrowCancellation(t)
                 Unit
             }
         }
