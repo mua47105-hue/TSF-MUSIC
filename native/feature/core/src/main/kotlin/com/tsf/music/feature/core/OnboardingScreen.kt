@@ -1,5 +1,6 @@
 package com.tsf.music.feature.core
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -9,12 +10,16 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -70,6 +75,10 @@ fun OnboardingScreen(
     }
     if (!state.visible) return
 
+    // RN Modal onRequestClose={() => undefined}: system back is swallowed
+    // while onboarding is mounted instead of finishing the activity.
+    BackHandler(enabled = true) { }
+
     fun goStep(target: OnboardingStep) {
         state = OnboardingModel.goStep(prefs, state, target)
     }
@@ -84,6 +93,7 @@ fun OnboardingScreen(
         modifier = modifier
             .fillMaxSize()
             .background(PulseColors.paper)
+            .statusBarsPadding()
             .testTag("onboarding-screen"),
     ) {
         when (state.step) {
@@ -537,10 +547,16 @@ private fun OnboardingFooter(
     onContinue: () -> Unit,
     onSkip: (() -> Unit)? = null,
 ) {
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 24.dp, vertical = 24.dp),
+            .padding(
+                start = 24.dp,
+                end = 24.dp,
+                top = 24.dp,
+                bottom = maxOf(24.dp, navBottom + 8.dp),
+            ),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
