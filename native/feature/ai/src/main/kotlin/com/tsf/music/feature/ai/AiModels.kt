@@ -353,6 +353,10 @@ data class StatsUiState(
     val sessionCount: Int? = null,
     val resumeBusyId: String? = null,
     val decadeBusy: Boolean = false,
+    /** Initial load: shows the honest crunching copy instead of fake zeros. */
+    val loading: Boolean = false,
+    /** Radar share handoff in flight: label SHARING… and ignore repeat taps. */
+    val radarSharing: Boolean = false,
 )
 
 // ── F21 "never emptier than before" legacy merge ───────────────────────

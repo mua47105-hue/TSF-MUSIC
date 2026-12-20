@@ -301,7 +301,7 @@ private fun TasteContent(
                                 modifier = Modifier
                                     .fillMaxWidth(fraction)
                                     .height(8.dp)
-                                    .background(if (isMuted) PulseColors.ink40 else PulseColors.ink),
+                                    .background(PulseColors.acid),
                             )
                         }
                     }

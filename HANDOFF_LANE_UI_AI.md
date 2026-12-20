@@ -1,6 +1,6 @@
 # HANDOFF — lane/ui-ai (Wave 6b)
 
-- **UTC timestamp:** 2026-12-20 18:43 UTC
+- **UTC timestamp:** 2026-12-20 19:01 UTC
 - **Branch:** `lane/ui-ai`
 - **Allowed paths touched:** `native/feature/ai/`, `HANDOFF_LANE_UI_AI.md` only.
 - **No shared contracts changed.** `:core:model`, `:core:designsystem`, Gradle catalogs, settings, `WHATS_NOT_BUILT.md`, and workflows were not edited.
@@ -10,6 +10,8 @@
 Completed the Wave 6b PULSE brutalist Compose surfaces in `:feature:ai`, then closed parity gaps against the shipped TypeScript screens/specs with pure ports, honest UI states, and real Robolectric/JUnit locks.
 
 Continuation hardening (2026-12-20 18:29 UTC): added two Compose/Robolectric locks driving the real `TasteScreen` daypart matrix and `PremiumScreen` feature grid at 1000dp/360dp (expanded 3/2 columns, compact 1 column, remeasure without remount) to back F12 with UI behavior rather than only pure math; removed unnecessary `!!` assertions in `StatsMerge.merge` (same-tested semantics, compiled warning-free) and redundant `toInt()` conversions in `ConcertTest`. All existing behavior retained; no stub/placeholder introduced.
+
+Stats/Taste parity hardening (2026-12-20 19:01 UTC): restored the TS Stats loading branch with an honest `StatsUiState.loading` state rendering `StatsSpec.LOADING` ("CRUNCHING YOUR LISTENING DATA…") instead of fabricated zeros, and restored the radar share in-flight branch (`StatsUiState.radarSharing`: `SHARING…` label, disabled repeat taps) matching `src/screens/StatsScreen.tsx`. Fixed the Taste artist weight-bar fill to the TS acid color (`PulseColors.acid`, always, muted or not). Added two `@DisplayName("F21: ...")` Compose/Robolectric locks for the loading and radar-sharing states (67 lane tests total). Re-audited Wire/Taste/Genre/Premium surfaces; no other behavioral gaps found in allowed paths.
 
 Export parity fix (2026-12-20 18:43 UTC): removed the lane-invented aggregate-only `{v:1,...}` Taste export and wired `TasteScreen` to the shipped `:core:mindbeat` L6 `exportProfileJson` encoder (C48), restoring the exact `mindbeat.exportJSON()` payload `{profile, listens, sessions, exportedAt}` used by `src/screens/TasteScreen.tsx`. `TasteUiState` now carries host-supplied `coreProfile: TasteProfile?`, `listens: List<ListenRecord>`, `sessions: List<SessionRecord>`; missing core data refuses to fabricate a partial export (honest `Export failed` toast, callback not called), and synchronous callback failures still toast the exact failure copy while rethrowing `CancellationException`. Added `api(project(":core:mindbeat"))` to the lane's own `build.gradle.kts` (no shared contract or catalog edit) because the lane's public state model exposes those core types. Updated/added lock tests: F22 export schema + ISO timestamp + deterministic/privacy scan, Robolectric export-callback schema and missing-profile refusal (65 lane tests total).
 
@@ -28,7 +30,7 @@ Export parity fix (2026-12-20 18:43 UTC): removed the lane-invented aggregate-on
 - `MindbeatWireScreen.kt` — hero + `PulseDot` + ON DEVICE kicker, vibe input, 5 idea chips, 5-stage ink pipeline, dispatch card (76dp artwork, 19sp display name, GENERATED ON DEVICE, SHUFFLE/SAVE, track rows), concert import card with ±500ms drift disclosure and exact `NO SERVER · CODE IS THE ROOM` once, concert decode/parse-failed toast, prior timer cancellation, immediate or scheduled `onJoinConcert` via `concertStartPlan` + starts-in toast, busy/input disabled state, canned mood journeys with kill switch checked at press, Your Sound audit box.
 - `AiScreen.kt` — thin F9 deep-link wrapper delegating to `MindbeatWireScreen` with back header (single body, no duplicate generator).
 - `TasteScreen.kt` — Taste DNA blend card (share/paste/create with honest toasts, clears paste input only on successful ready blend), belief glance, artist weight bars + boost/mute with exact toasts and MUTED tags, wrapping `FlowRow` genre/language pills capped to visible limits (8 artists / 5 non-internal genres / 4 languages), adaptive 5-card daypart matrix with top artists capped at 2, 7 reason-code lines, kill switch, JSON export callback with synchronous-failure catch and exact success/failure toasts, reset confirmation panel (`reset-confirm-panel`, `reset-cancel`, `reset-confirm`) invoking `onReset` + exact reset toast.
-- `StatsScreen.kt` — tri-state Monthly Rewind (unavailable ≠ empty ≠ summary), horizontal 5-card rewind share, 30-day/30-second audit box + streak/skip/sessions line, six-axis Canvas taste radar with deterministic share + honest cold/unavailable captions, sessions capped at 3, `RESUMING…` per-row busy with all resume rows disabled, `DIALING THE DECADE…` busy/disabled decade radio, Taste DNA entry, top artists with trophy #1, 24-bar listening clock, top songs.
+- `StatsScreen.kt` — honest loading state (`StatsSpec.LOADING`), tri-state Monthly Rewind (unavailable ≠ empty ≠ summary), horizontal 5-card rewind share, 30-day/30-second audit box + streak/skip/sessions line, six-axis Canvas taste radar with deterministic share, `SHARING…` busy state + disabled repeat taps, and honest cold/unavailable captions, sessions capped at 3, `RESUMING…` per-row busy with all resume rows disabled, `DIALING THE DECADE…` busy/disabled decade radio, Taste DNA entry, top artists with trophy #1, 24-bar listening clock, top songs.
 - `GenreExplorerScreen.kt` — fixed 340dp seeded bubble map with 2px ink circles/border, raw radius with no minimum clamp, energy opacity, pan/pinch gesture with dp-to-map conversion and ±260 clamp, tap iff travel ≤6dp and elapsed ≤500ms, nearest-center hit test, loading guard, clickable/semantics `genre-<name>` bubbles, honest hint/foot/no-rows/queue-failed/quiet copy.
 - `PremiumScreen.kt` — display masthead, honest free copy, 5 acid-check feature rows, ink CTA confirming free unlock, fine print, SEE YOUR SOUND entry.
 - Deleted `FeatureAiScaffold.kt` and `FeatureAiScaffoldTest.kt`.
@@ -36,19 +38,19 @@ Export parity fix (2026-12-20 18:43 UTC): removed the lane-invented aggregate-on
 
 ### Tests (`native/feature/ai/src/test/kotlin/com/tsf/music/feature/ai/`)
 
-65 tests, all passing:
+67 tests, all passing:
 - `ConcertTest.kt` (9) — F18/F23: lossless round-trip, handle rejection/stripping, tolerant decode/version/type errors, strict numbers and `0.4 -> 0`, 50-row and 65,536-char caps, ±500ms start-plan boundary, rescue-only track mapping, exact concert toast/footer copy.
 - `GenreMapTest.kt` (14) — F26: determinism, seed sensitivity, subset/neutral prior, walls/clearance, radii, mulberry32, affine transform, tap/hit-test/clamp, negative art cache, literal constants, fixed 340 viewport, `0.55 + energy * 0.4` opacity, deterministic probe seed/rows, genre tap toast copy.
 - `TasteDnaTest.kt` (11) — F22: closed key set, bounds, base64url vectors, Devanagari round-trip, strict/tolerant corrupt decode, deterministic/tie-rule blend, symmetric floor actions, exact C48 export schema `{profile, listens, sessions, exportedAt}` with ISO timestamp, deterministic/per-call privacy scan.
 - `ScreenSpecsTest.kt` (16) — F9/F12/F21/F22/F23/F28 literals and pure specs: pipeline/phase map, Wire/Taste/Concert/Stats copy, Premium CTA/features, tri-state Rewind, radar formulas/share, legacy `StatsMerge` maturity, session/decade outcome toasts, clock, DNA reason vocabulary, deep-link, 720dp boundary, WindowSizeClass columns.
-- `AiScreensRobolectricTest.kt` (15, Robolectric + Compose UI, JUnit4 vintage) — real composables for Premium, Wire pipeline/kill-switch/concert malformed-immediate-scheduled joins/foot copy, Taste blend/share/bad-code/boost-mute/export schema success and failure/missing-core-profile refusal/reset confirmation, Stats rewind/radar/clock/share/top-track/DNA + tri-state + session cap/busy states, GenreExplorer bubbles, AI deep-link back, plus two F12 adaptive-window locks (`F12TasteDaypartMatrixUsesWindowWidthAdaptiveColumns`, `F12PremiumFeatureRowsUseWindowWidthAdaptiveColumns`) measuring real composable row positions at 1000dp and 360dp.
+- `AiScreensRobolectricTest.kt` (17, Robolectric + Compose UI, JUnit4 vintage) — real composables for Premium, Wire pipeline/kill-switch/concert malformed-immediate-scheduled joins/foot copy, Taste blend/share/bad-code/boost-mute/export schema success and failure/missing-core-profile refusal/reset confirmation, Stats loading state, rewind/radar/clock/share/top-track/DNA + tri-state + radar `SHARING…` busy state + session cap/busy states, GenreExplorer bubbles, AI deep-link back, plus two F12 adaptive-window locks (`F12TasteDaypartMatrixUsesWindowWidthAdaptiveColumns`, `F12PremiumFeatureRowsUseWindowWidthAdaptiveColumns`) measuring real composable row positions at 1000dp and 360dp.
 
 ### Invariants claimed (only with named passing tests)
 
 - **F9** — `AiScreen` is a thin deep-link to the single `MindbeatWireScreen` surface with back chrome.
 - **F12** — `browseColumnsFor` exact 720 boundary, width-class breakpoints (`<600` compact / `<840` medium / else expanded), and real Compose adaptive layouts for Taste daypart matrix and Premium feature grid measured at 1000dp/360dp.
 - **F18** — concert codec rejects handles/forged payloads, enforces caps, maps only rescue fields, and honors the exact ±500ms start plan.
-- **F21** — Rewind tri-state, share text/callback, audit box, streak/skip/sessions, radar math/key/share/cold copy, legacy maturity merge helper, session/decade outcome mapping + busy/disabled UI, top artists + trophy #1, 24-bar clock, top songs.
+- **F21** — honest loading state, Rewind tri-state, share text/callback, audit box, streak/skip/sessions, radar math/key/share/busy `SHARING…` state/cold copy, legacy maturity merge helper, session/decade outcome mapping + busy/disabled UI, top artists + trophy #1, 24-bar clock, top songs.
 - **F22** — DNA codec/blend with strict/tolerant decode, honest statuses, belief glance, artist bars/boost/mute/MUTED, wrapping bounded pills, 5-card daypart matrix, 7-code reason vocabulary, kill switch, JSON export UI/callback/failure toast using the exact C48 `mindbeat.exportJSON()` payload, data saver, reset confirmation.
 - **F23** — Wire hero/pulse/kicker/input/idea chips/5-stage pipeline/dispatch card, concert card copy + import/schedule/join toasts, mood journeys with kill-switch checked fresh at press, Your Sound audit.
 - **F26** — seeded 1994 map, 26 priors, fixed 340 viewport, exact radius/opacity/2px border, pan/zoom clamping, tap classification + hit-test pure port, one-per-run art probe cache including misses, deterministic probe rows, exact tap outcomes.
@@ -66,12 +68,10 @@ Export parity fix (2026-12-20 18:43 UTC): removed the lane-invented aggregate-on
 
 ## Build / Test Status
 
-- `cd native && ./gradlew testDebugUnitTest assembleDebug --no-daemon --stacktrace` — **BUILD SUCCESSFUL** in 37s (328 tasks: 7 executed, 321 up-to-date) on the exact final tree; `:feature:ai:bundleDebugAar` rebuilt; debug APK present (`native/app/build/outputs/apk/debug/app-debug.apk`, 2026-12-20 18:38 UTC — app does not yet depend on `:feature:ai`, so it stayed up-to-date).
-- Full JUnit suite: **536 passed / 536 total, 0 failed, 0 skipped** across 96 XML reports.
-- `:feature:ai:testDebugUnitTest`: **65 passed / 65 total, 0 failed, 0 skipped** across 5 XML reports.
-- `python3 .github/scripts/verify_invariants.py` — **PASS**: 161/220 verified, F slice 24/32 (this lane tests F9, F12, F18, F21, F22, F23, F26, F28), anti-cheat gate PASS (0 stubs, 0 forbidden RNG).
-- Note: intermediate `:feature:ai:testDebugUnitTest` also green after the export fix (65/65) before the full gate; no compile warnings introduced in lane main sources.
-- Open issue **#14** (P1, GenreMap opacity/probe-row mismatch) verified fixed in `1de34e3c66dc7a3b39aaf597fe197c509fdfc7ad` and closed with TS-vector evidence.
+- `cd native && ./gradlew testDebugUnitTest assembleDebug --no-daemon --stacktrace` — **BUILD SUCCESSFUL** in 1m57s (328 tasks: 276 executed, 52 up-to-date) on the exact final tree; `:feature:ai:bundleDebugAar` and debug APK assembled.
+- `:feature:ai:testDebugUnitTest`: **67 passed / 67 total, 0 failed, 0 skipped** across 5 XML reports (includes the two new F21 loading/radar-sharing tests).
+- `python3 .github/scripts/verify_invariants.py` — **PASS**: 206/220 verified, F slice 25/32 (this lane tests F9, F12, F18, F21, F22, F23, F26, F28), anti-cheat gate PASS (0 stubs, 0 forbidden RNG); script reports JUnit suite 600/600 passed across 103 XML reports, 0 failed/skipped.
+- Earlier `:feature:ai:testDebugUnitTest` exposed a test scroll issue in the new radar-share lock (fixed by `performScrollTo()`); final full gate is green. No compile warnings introduced in lane main sources.
 
 ## Blockers
 
@@ -79,4 +79,4 @@ Export parity fix (2026-12-20 18:43 UTC): removed the lane-invented aggregate-on
 
 ## Exact Next Task
 
-- Orchestrator: review `lane/ui-ai` diff against allowed paths, merge into `native-kotlin-compose`, then wire host navigation and callbacks (`onResumeSession`, `onDecadeRadio`, `onMoodJourney`, `onJoinConcert`, `onExportJson`, `onReset`, `onPlayGenre`) in the integration lane, feeding `StatsMerge.merge` output into Stats and supplying `TasteUiState.coreProfile`/`listens`/`sessions` from `:core:mindbeat` for Taste export.
+- Orchestrator: review `lane/ui-ai` diff against allowed paths, merge into `native-kotlin-compose`, then wire host navigation and callbacks (`onResumeSession`, `onDecadeRadio`, `onMoodJourney`, `onJoinConcert`, `onExportJson`, `onReset`, `onPlayGenre`) in the integration lane, feeding `StatsMerge.merge` output into Stats and supplying `TasteUiState.coreProfile`/`listens`/`sessions` (180-day slices) from `:core:mindbeat` for Taste export, and setting `StatsUiState.loading` during initial load and `StatsUiState.radarSharing` during share handoff.

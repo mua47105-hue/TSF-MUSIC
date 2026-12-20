@@ -30,6 +30,7 @@ import com.tsf.music.core.model.TrackSource
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.jupiter.api.DisplayName
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -453,6 +454,58 @@ class AiScreensRobolectricTest {
         streakDays = 3,
         streakEndTs = 1_772_000_000_000L,
     )
+
+    @Test
+    @DisplayName("F21: Stats loading state shows honest crunching copy before data arrives")
+    fun statsScreenLoadingStateIsHonest() {
+        val loading = mutableStateOf(true)
+        compose.setContent {
+            StatsScreen(
+                state = StatsUiState(
+                    stats = statsFixture(),
+                    rewind = RewindUiState.Empty,
+                    radar = null,
+                    loading = loading.value,
+                ),
+                onBack = {},
+            )
+        }
+        compose.onNodeWithText(StatsSpec.WINDOW_LABEL).assertExists()
+        compose.onNodeWithText(StatsSpec.LOADING).assertExists()
+        compose.onNodeWithTag("stats-audit-box").assertDoesNotExist()
+
+        compose.runOnIdle { loading.value = false }
+        compose.onNodeWithText(StatsSpec.LOADING).assertDoesNotExist()
+        compose.onNodeWithTag("stats-audit-box").assertExists()
+    }
+
+    @Test
+    @DisplayName("F21: Stats radar share shows SHARING… and ignores repeat taps while busy")
+    fun statsRadarShareBusyState() {
+        val shares = mutableListOf<String>()
+        val sharing = mutableStateOf(true)
+        val radar = RadarAxesUi(0.9, 0.8, 0.7, 0.6, 0.5, 0.4)
+        compose.setContent {
+            StatsScreen(
+                state = StatsUiState(
+                    stats = statsFixture(),
+                    rewind = RewindUiState.Empty,
+                    radar = radar,
+                    radarSharing = sharing.value,
+                ),
+                onBack = {},
+                onShareRadar = { shares.add(it) },
+            )
+        }
+        compose.onNodeWithText(StatsSpec.RADAR_SHARING).assertExists()
+        compose.onNodeWithTag("radar-share").performScrollTo().assertIsNotEnabled()
+        assertTrue(shares.isEmpty())
+
+        compose.runOnIdle { sharing.value = false }
+        compose.onNodeWithText(StatsSpec.RADAR_SHARE).assertExists()
+        compose.onNodeWithTag("radar-share").performScrollTo().assertIsEnabled().performClick()
+        assertEquals(listOf(radar.shareText()), shares)
+    }
 
     @Test
     fun statsScreenRendersRewindRadarClockAndWires() {
