@@ -2,7 +2,6 @@ package com.tsf.music.feature.core
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -272,11 +271,17 @@ private fun ArtistsStep(
                 },
             )
             if (state.searchQuery.isNotEmpty()) {
-                Box(
-                    modifier = Modifier.clickable { onSearch("") }.padding(4.dp),
-                    contentAlignment = Alignment.Center,
+                PulsePressableScale(
+                    onClick = { onSearch("") },
+                    haptic = true,
+                    modifier = Modifier.testTag("onb-search-clear"),
                 ) {
-                    MonoText(text = "×", size = 15.sp, bold = true, color = PulseColors.ink60)
+                    Box(
+                        modifier = Modifier.padding(4.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        MonoText(text = "×", size = 15.sp, bold = true, color = PulseColors.ink60)
+                    }
                 }
             }
         }
@@ -305,69 +310,80 @@ private fun ArtistsStep(
                 items(shown, key = { it.name }) { artist ->
                     val on = artist.name in state.picked
                     val dim = state.picked.isNotEmpty() && !on
-                    Column(
+                    PulsePressableScale(
+                        onClick = { onToggleArtist(artist.name) },
+                        haptic = true,
                         modifier = Modifier
                             .fillMaxWidth()
                             .graphicsLayer { alpha = if (dim) 0.4f else 1f }
                             .testTag(PulseTestTags.ONB_ARTIST)
-                            .semantics { selected = on }
-                            .clickable { onToggleArtist(artist.name) },
-                        horizontalAlignment = Alignment.CenterHorizontally,
+                            .semantics { selected = on },
                     ) {
-                        BoxWithConstraints(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .aspectRatio(1f)
-                                .border(if (on) 2.dp else 1.dp, if (on) PulseColors.orange else PulseColors.ink),
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
-                            ArtworkTile(
-                                seed = artist.name,
-                                size = maxWidth,
-                                palette = PaletteEngine.fallbackPalette(artist.name),
-                            )
-                            if (on) {
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .size(22.dp)
-                                        .background(PulseColors.acid)
-                                        .border(2.dp, PulseColors.ink),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text("✓", color = PulseColors.ink, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            BoxWithConstraints(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(1f)
+                                    .border(if (on) 2.dp else 1.dp, if (on) PulseColors.orange else PulseColors.ink),
+                            ) {
+                                ArtworkTile(
+                                    seed = artist.name,
+                                    size = maxWidth,
+                                    palette = PaletteEngine.fallbackPalette(artist.name),
+                                )
+                                if (on) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .size(22.dp)
+                                            .background(PulseColors.acid)
+                                            .border(2.dp, PulseColors.ink),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text("✓", color = PulseColors.ink, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    }
                                 }
                             }
+                            Text(
+                                text = artist.name.uppercase(Locale.ROOT),
+                                color = PulseColors.ink,
+                                style = PulseTypeStyles.caption.copy(fontSize = 10.sp, lineHeight = 12.sp),
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
+                                modifier = Modifier.padding(top = 6.dp),
+                            )
                         }
-                        Text(
-                            text = artist.name.uppercase(Locale.ROOT),
-                            color = PulseColors.ink,
-                            style = PulseTypeStyles.caption.copy(fontSize = 10.sp, lineHeight = 12.sp),
-                            textAlign = TextAlign.Center,
-                            maxLines = 2,
-                            modifier = Modifier.padding(top = 6.dp),
-                        )
                     }
                 }
                 if (OnboardingModel.hasMoreArtists(state)) {
                     item(key = "more") {
-                        Box(
+                        PulsePressableScale(
+                            onClick = onMore,
+                            haptic = true,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .aspectRatio(1f)
-                                .background(PulseColors.paper2)
-                                .border(2.dp, PulseColors.ink)
-                                .testTag(PulseTestTags.ONB_MORE)
-                                .clickable(onClick = onMore),
-                            contentAlignment = Alignment.Center,
+                                .testTag(PulseTestTags.ONB_MORE),
                         ) {
-                            Text(
-                                text = "MORE\nARTISTS",
-                                color = PulseColors.ink,
-                                fontFamily = PulseFonts.display,
-                                fontSize = 13.sp,
-                                lineHeight = 15.sp,
-                                textAlign = TextAlign.Center,
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(PulseColors.paper2)
+                                    .border(2.dp, PulseColors.ink),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "MORE\nARTISTS",
+                                    color = PulseColors.ink,
+                                    fontFamily = PulseFonts.display,
+                                    fontSize = 13.sp,
+                                    lineHeight = 15.sp,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
                         }
                     }
                 }
@@ -412,47 +428,53 @@ private fun GenresStep(
         ) {
             items(OnboardingSpec.GENRES, key = { it.key }) { genre ->
                 val on = genre.key in state.genres
-                Box(
+                PulsePressableScale(
+                    onClick = { onToggleGenre(genre.key) },
+                    haptic = true,
                     modifier = Modifier
                         .fillMaxWidth()
                         .aspectRatio(1.3f)
-                        .background(
-                            Brush.linearGradient(
-                                listOf(CssColor.parse(genre.from), CssColor.parse(genre.to)),
-                            ),
-                        )
-                        .border(if (on) 3.dp else 2.dp, if (on) PulseColors.orange else PulseColors.ink)
                         .testTag(PulseTestTags.ONB_GENRE)
-                        .semantics { selected = on }
-                        .clickable { onToggleGenre(genre.key) }
-                        .padding(12.dp),
+                        .semantics { selected = on },
                 ) {
-                    Text(
-                        text = genre.label.uppercase(Locale.ROOT),
-                        color = PulseColors.ink,
-                        fontFamily = PulseFonts.display,
-                        fontSize = 15.sp,
-                        lineHeight = 17.sp,
-                        modifier = Modifier.align(Alignment.TopStart),
-                    )
-                    MonoText(
-                        text = if (on) "SELECTED" else "TAP TO PICK",
-                        size = 8.5.sp,
-                        bold = true,
-                        color = PulseColors.ink,
-                        letterSpacing = 1.sp,
-                        modifier = Modifier.align(Alignment.BottomStart),
-                    )
-                    if (on) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .size(22.dp)
-                                .background(PulseColors.paper)
-                                .border(2.dp, PulseColors.ink),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text("✓", color = PulseColors.ink, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(CssColor.parse(genre.from), CssColor.parse(genre.to)),
+                                ),
+                            )
+                            .border(if (on) 3.dp else 2.dp, if (on) PulseColors.orange else PulseColors.ink)
+                            .padding(12.dp),
+                    ) {
+                        Text(
+                            text = genre.label.uppercase(Locale.ROOT),
+                            color = PulseColors.ink,
+                            fontFamily = PulseFonts.display,
+                            fontSize = 15.sp,
+                            lineHeight = 17.sp,
+                            modifier = Modifier.align(Alignment.TopStart),
+                        )
+                        MonoText(
+                            text = if (on) "SELECTED" else "TAP TO PICK",
+                            size = 8.5.sp,
+                            bold = true,
+                            color = PulseColors.ink,
+                            letterSpacing = 1.sp,
+                            modifier = Modifier.align(Alignment.BottomStart),
+                        )
+                        if (on) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .size(22.dp)
+                                    .background(PulseColors.paper)
+                                    .border(2.dp, PulseColors.ink),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text("✓", color = PulseColors.ink, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
                 }
@@ -546,19 +568,20 @@ private fun OnboardingFooter(
             }
         }
         if (onSkip != null) {
-            Box(
-                modifier = Modifier
-                    .testTag("onb-skip")
-                    .clickable(onClick = onSkip)
-                    .padding(horizontal = 12.dp, vertical = 2.dp),
+            PulsePressableScale(
+                onClick = onSkip,
+                haptic = true,
+                modifier = Modifier.testTag("onb-skip"),
             ) {
-                MonoText(
-                    text = "SKIP",
-                    size = 10.sp,
-                    bold = true,
-                    color = PulseColors.ink60,
-                    letterSpacing = 1.6.sp,
-                )
+                Box(modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)) {
+                    MonoText(
+                        text = "SKIP",
+                        size = 10.sp,
+                        bold = true,
+                        color = PulseColors.ink60,
+                        letterSpacing = 1.6.sp,
+                    )
+                }
             }
         }
     }
