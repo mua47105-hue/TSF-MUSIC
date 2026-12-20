@@ -65,7 +65,7 @@ fun ArtworkTile(
     val base = fill
     val content: @Composable () -> Unit = {
         Box(
-            modifier = Modifier
+            modifier = modifier
                 .then(if (shadow > 0.dp) Modifier.hardShadow(shadow) else Modifier)
                 .size(size)
                 .clip(shape)

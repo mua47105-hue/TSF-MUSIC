@@ -18,9 +18,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -29,6 +31,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -67,6 +71,8 @@ fun HomeScreen(
     onOpenSearch: () -> Unit = {},
     modifier: Modifier = Modifier,
     hourOfDay: Int = Calendar.getInstance().get(Calendar.HOUR_OF_DAY),
+    reduceMotion: Boolean = false,
+    dataSaver: Boolean = false,
 ) {
     val daypart = HomeSpec.daypartForHour(hourOfDay)
     val greeting = when {
@@ -94,7 +100,18 @@ fun HomeScreen(
             ScreenSkeleton(modifier = Modifier.fillMaxSize())
             return@BoxWithConstraints
         }
-        LazyColumn(modifier = Modifier.fillMaxSize().testTag("home-feed")) {
+        val listState = rememberLazyListState()
+        val tracker = rememberParallaxScrollState()
+        val density = LocalDensity.current.density
+        val scrollYDp: () -> Float = remember(tracker, density) { { tracker.scrollPx / density } }
+        val visibleKeys = remember { derivedStateOf { listState.visibleParallaxKeys() } }
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .nestedScroll(tracker.connection)
+                .testTag("home-feed"),
+        ) {
             item(key = "masthead") {
                 HomeMasthead(
                     dayWord = dayWord,
@@ -260,12 +277,23 @@ fun HomeScreen(
                         subtitleOf = { it.subtitle },
                         seedOf = { it.id },
                         onOpen = { mix -> onPlay(mix.tracks, 0) },
+                        scrollY = scrollYDp,
+                        visible = "mixes" in visibleKeys.value,
+                        reduceMotion = reduceMotion,
+                        dataSaver = dataSaver,
                     )
                 }
             }
             data.weeklyCrate?.let { crate ->
                 item(key = "weekly-crate") {
-                    WeeklyCrateShelf(crate = crate, onPlay = onPlay)
+                    WeeklyCrateShelf(
+                        crate = crate,
+                        onPlay = onPlay,
+                        scrollY = scrollYDp,
+                        visible = "weekly-crate" in visibleKeys.value,
+                        reduceMotion = reduceMotion,
+                        dataSaver = dataSaver,
+                    )
                 }
             }
             if (data.recents.isNotEmpty()) {
@@ -279,6 +307,10 @@ fun HomeScreen(
                         subtitleOf = { it.artist },
                         seedOf = { it.id },
                         onOpen = { track -> onPlay(data.recents, data.recents.indexOfFirst { it.id == track.id }.coerceAtLeast(0)) },
+                        scrollY = scrollYDp,
+                        visible = "jump-back" in visibleKeys.value,
+                        reduceMotion = reduceMotion,
+                        dataSaver = dataSaver,
                     )
                 }
             }
@@ -295,6 +327,10 @@ fun HomeScreen(
                         circular = true,
                         testTag = PulseTestTags.HOME_ARTIST,
                         onOpen = { artist -> onOpenArtist(artist.artist) },
+                        scrollY = scrollYDp,
+                        visible = "artists" in visibleKeys.value,
+                        reduceMotion = reduceMotion,
+                        dataSaver = dataSaver,
                     )
                 }
             }
@@ -309,6 +345,10 @@ fun HomeScreen(
                         subtitleOf = { it.artist },
                         seedOf = { it.id },
                         onOpen = { track -> onPlay(data.trending, data.trending.indexOfFirst { it.id == track.id }.coerceAtLeast(0)) },
+                        scrollY = scrollYDp,
+                        visible = "trending" in visibleKeys.value,
+                        reduceMotion = reduceMotion,
+                        dataSaver = dataSaver,
                     )
                 }
             }
@@ -323,6 +363,10 @@ fun HomeScreen(
                         subtitleOf = { it.subtitle.orEmpty() },
                         seedOf = { it.id },
                         onOpen = onOpenCollection,
+                        scrollY = scrollYDp,
+                        visible = "charts" in visibleKeys.value,
+                        reduceMotion = reduceMotion,
+                        dataSaver = dataSaver,
                     )
                 }
             }
@@ -604,7 +648,14 @@ private fun HomeMasthead(
 }
 
 @Composable
-private fun WeeklyCrateShelf(crate: WeeklyCrate, onPlay: (List<Track>, Int) -> Unit) {
+private fun WeeklyCrateShelf(
+    crate: WeeklyCrate,
+    onPlay: (List<Track>, Int) -> Unit,
+    scrollY: (() -> Float)?,
+    visible: Boolean,
+    reduceMotion: Boolean,
+    dataSaver: Boolean,
+) {
     HomeShelf(
         kicker = "THE WEEKLY CRATE · ${crate.weekKey}",
         title = crate.title,
@@ -614,6 +665,10 @@ private fun WeeklyCrateShelf(crate: WeeklyCrate, onPlay: (List<Track>, Int) -> U
         subtitleOf = { it.artist },
         seedOf = { it.id },
         onOpen = { track -> onPlay(crate.tracks, crate.tracks.indexOfFirst { it.id == track.id }.coerceAtLeast(0)) },
+        scrollY = scrollY,
+        visible = visible,
+        reduceMotion = reduceMotion,
+        dataSaver = dataSaver,
     )
 }
 
@@ -629,6 +684,10 @@ private fun <T> HomeShelf(
     onOpen: (T) -> Unit,
     circular: Boolean = false,
     testTag: String? = null,
+    scrollY: (() -> Float)? = null,
+    visible: Boolean = false,
+    reduceMotion: Boolean = false,
+    dataSaver: Boolean = false,
 ) {
     Column(modifier = Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 6.dp)) {
         Column(modifier = Modifier.padding(horizontal = 18.dp)) {
@@ -658,13 +717,27 @@ private fun <T> HomeShelf(
                 ) {
                     Column(modifier = Modifier.background(PulseColors.paper)) {
                         Box {
-                            ArtworkTile(
-                                seed = seedOf(item),
-                                size = 150.dp,
-                                circular = circular,
-                                bordered = false,
-                                label = titleOf(item),
-                            )
+                            if (scrollY != null) {
+                                ParallaxArtwork(
+                                    seed = seedOf(item),
+                                    size = 150.dp,
+                                    label = titleOf(item),
+                                    circular = circular,
+                                    bordered = false,
+                                    scrollYDp = scrollY,
+                                    visible = visible,
+                                    reduceMotion = reduceMotion,
+                                    dataSaver = dataSaver,
+                                )
+                            } else {
+                                ArtworkTile(
+                                    seed = seedOf(item),
+                                    size = 150.dp,
+                                    circular = circular,
+                                    bordered = false,
+                                    label = titleOf(item),
+                                )
+                            }
                             MonoText(
                                 text = (index + 1).toString().padStart(2, '0'),
                                 size = 9.sp,

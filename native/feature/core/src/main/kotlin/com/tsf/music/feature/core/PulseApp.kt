@@ -413,7 +413,11 @@ sealed interface PulseOverlay {
  * host. All state is in-memory; no network or persistence layer is claimed.
  */
 @Composable
-fun PulseApp(modifier: Modifier = Modifier) {
+fun PulseApp(
+    modifier: Modifier = Modifier,
+    reduceMotion: Boolean = false,
+    dataSaver: Boolean = false,
+) {
     val controller = remember { InMemoryPlayerController() }
     val uiState by controller.state.collectAsState()
     var tab by remember { mutableStateOf(PulseTab.HOME) }
@@ -559,6 +563,8 @@ fun PulseApp(modifier: Modifier = Modifier) {
                             },
                             onOpenStats = { open(PulseOverlay.Premium) },
                             onOpenSearch = { tab = PulseTab.SEARCH },
+                            reduceMotion = reduceMotion,
+                            dataSaver = dataSaver,
                         )
 
                         PulseTab.SEARCH -> SearchScreen(
@@ -622,6 +628,8 @@ fun PulseApp(modifier: Modifier = Modifier) {
                                 playlists = playlists.filterNot { it.id == target.id }
                                 true
                             },
+                            reduceMotion = reduceMotion,
+                            dataSaver = dataSaver,
                         )
                     }
                 }

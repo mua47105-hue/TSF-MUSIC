@@ -19,11 +19,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -33,7 +35,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -74,6 +78,8 @@ fun LibraryScreen(
     modifier: Modifier = Modifier,
     initialChip: LibraryChip = LibraryChip.PLAYLISTS,
     initialSortRecent: Boolean = true,
+    reduceMotion: Boolean = false,
+    dataSaver: Boolean = false,
 ) {
     var chip by remember { mutableStateOf(initialChip) }
     var sortRecent by remember { mutableStateOf(initialSortRecent) }
@@ -111,7 +117,15 @@ fun LibraryScreen(
         val frameWidth = maxWidth.value.toDouble()
         val computedCell = LibrarySpec.gridCellWidth(frameWidth)
         val cellWidth = if (computedCell > 0) computedCell else 150
-        LazyColumn(modifier = Modifier.fillMaxSize()) {
+        val listState = rememberLazyListState()
+        val tracker = rememberParallaxScrollState()
+        val density = LocalDensity.current.density
+        val scrollYDp: () -> Float = remember(tracker, density) { { tracker.scrollPx / density } }
+        val visibleKeys = remember { derivedStateOf { listState.visibleParallaxKeys() } }
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize().nestedScroll(tracker.connection),
+        ) {
             item(key = "library-header") {
                 Column {
                     Row(
@@ -299,6 +313,8 @@ fun LibraryScreen(
                     items = libraryItems.chunked(2),
                     key = { pair -> pair.joinToString("|") { it.key } },
                 ) { pair ->
+                    val rowKey = pair.joinToString("|") { it.key }
+                    val rowVisible = rowKey in visibleKeys.value
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp).padding(bottom = 14.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -314,6 +330,10 @@ fun LibraryScreen(
                                         renameText = pl.name
                                     }
                                 },
+                                scrollY = scrollYDp,
+                                visible = rowVisible,
+                                reduceMotion = reduceMotion,
+                                dataSaver = dataSaver,
                             )
                         }
                         if (pair.size == 1) Spacer(Modifier.width(cellWidth.dp))
@@ -700,6 +720,10 @@ private fun LibraryGridCard(
     width: Int,
     onOpen: () -> Unit,
     onLongPress: () -> Unit,
+    scrollY: (() -> Float)? = null,
+    visible: Boolean = false,
+    reduceMotion: Boolean = false,
+    dataSaver: Boolean = false,
 ) {
     Brutal(
         onClick = onOpen,
@@ -713,7 +737,14 @@ private fun LibraryGridCard(
                     detectTapGestures(onTap = { onOpen() }, onLongPress = { onLongPress() })
                 },
         ) {
-            LibraryKindTile(item = item, size = width)
+            LibraryKindTile(
+                item = item,
+                size = width,
+                scrollY = scrollY,
+                visible = visible,
+                reduceMotion = reduceMotion,
+                dataSaver = dataSaver,
+            )
             Column(modifier = Modifier.padding(8.dp)) {
                 Text(
                     text = item.title.uppercase(),
@@ -735,7 +766,14 @@ private fun LibraryGridCard(
 }
 
 @Composable
-private fun LibraryKindTile(item: LibraryItem, size: Int) {
+private fun LibraryKindTile(
+    item: LibraryItem,
+    size: Int,
+    scrollY: (() -> Float)? = null,
+    visible: Boolean = false,
+    reduceMotion: Boolean = false,
+    dataSaver: Boolean = false,
+) {
     when (item.kind) {
         "liked" -> Box(
             modifier = Modifier.size(size.dp).background(PulseColors.orange),
@@ -764,11 +802,24 @@ private fun LibraryKindTile(item: LibraryItem, size: Int) {
         ) {
             Text("◈", color = PulseColors.ink, fontSize = (size * 0.42f).coerceIn(16f, 42f).sp)
         }
-        else -> ArtworkTile(
-            seed = item.seed,
-            size = size.dp,
-            label = item.title,
-            circular = item.circle,
-        )
+        else -> if (scrollY != null) {
+            ParallaxArtwork(
+                seed = item.seed,
+                size = size.dp,
+                label = item.title,
+                circular = item.circle,
+                scrollYDp = scrollY,
+                visible = visible,
+                reduceMotion = reduceMotion,
+                dataSaver = dataSaver,
+            )
+        } else {
+            ArtworkTile(
+                seed = item.seed,
+                size = size.dp,
+                label = item.title,
+                circular = item.circle,
+            )
+        }
     }
 }
