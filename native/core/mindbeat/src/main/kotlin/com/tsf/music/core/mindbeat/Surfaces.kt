@@ -81,6 +81,10 @@ fun <T : Any> distinctTracks(tracks: List<T>, idOf: (T) -> String): List<T> {
 /** Distinct [Track] helper matching TS `distinctTracks<T extends {id}>`. */
 fun distinctTrackIds(tracks: List<Track>): List<Track> = distinctTracks(tracks) { it.id }
 
+/** JS `s.replace(/\b\w/g, c => c.toUpperCase())` used by daylist/on-the-rise. */
+internal fun surfaceTitleCase(s: String): String =
+    Regex("\\b\\w").replace(s) { it.value.uppercase(java.util.Locale.ROOT) }
+
 /** Adapt the profile's learned boundary offsets for [blockOf]. */
 fun Boundaries.toBoundaryOffsets(): BoundaryOffsets = BoundaryOffsets(
     weekday = weekday.toMap(),
