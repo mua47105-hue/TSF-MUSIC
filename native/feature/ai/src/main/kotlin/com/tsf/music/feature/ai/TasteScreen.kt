@@ -448,11 +448,25 @@ private fun TasteContent(
             sub = TasteSpec.EXPORT_SUB,
             testTag = "taste-export",
             onClick = {
-                try {
-                    onExportJson(TasteExport.profileJson(profile))
-                    onToast(TasteSpec.EXPORT_DONE_MSG)
-                } catch (_: Exception) {
+                val coreProfile = state.coreProfile
+                if (coreProfile == null) {
+                    // No full profile/ledger slice was supplied: refuse to
+                    // fabricate a partial export that claims to be "your data".
                     onToast(TasteSpec.EXPORT_FAIL_MSG)
+                } else {
+                    try {
+                        onExportJson(
+                            TasteExport.exportJson(
+                                profile = coreProfile,
+                                listens = state.listens,
+                                sessions = state.sessions,
+                            ),
+                        )
+                        onToast(TasteSpec.EXPORT_DONE_MSG)
+                    } catch (e: Exception) {
+                        if (e is kotlinx.coroutines.CancellationException) throw e
+                        onToast(TasteSpec.EXPORT_FAIL_MSG)
+                    }
                 }
             },
         )
