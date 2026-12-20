@@ -1,10 +1,10 @@
 # What's Not Built — TSF Music Native Android Port (`v6.0.0`)
 
 <!-- TELEMETRY:START -->
-### Live CI Telemetry (`2026-12-20 17:18 UTC`)
+### Live CI Telemetry (`2026-12-20 17:30 UTC`)
 - **Verified Invariants (from real JUnit XML):** `161 / 220` [█████████░░░] 73%
 - **Slice Coverage:** `A:46/47` · `B:27/27` · `C:50/50` · `D:0/44` · `E:12/12` · `F:24/32` · `G:2/8`
-- **JUnit Suite:** `486 passed` / `486 total` (`0 failed`, `0 skipped` across 91 XML reports)
+- **JUnit Suite:** `489 passed` / `489 total` (`0 failed`, `0 skipped` across 92 XML reports)
 - **Anti-Cheat Gate:** `PASS (0 stubs, 0 forbidden RNG)`
 - **Latest Debug APK:** [nightly-kotlin-debug Release](https://github.com/mua47105-hue/TSF-MUSIC/releases/tag/nightly-kotlin-debug)
 <!-- TELEMETRY:END -->
@@ -167,6 +167,14 @@ Verified with `cd native && ./gradlew testDebugUnitTest assembleDebug --no-daemo
 
 - **Lane `ui-core` integrated:** merge commit `b58b975` (lane tip `4eeb04d`) merged after allowed-paths check (`native/feature/core/**`, `HANDOFF_LANE_UI_CORE.md` only) and full gate verification. The lane deleted `FeatureCoreScaffold.kt` and its scaffold test and shipped the real PULSE brutalist Compose UI core: `PaletteEngine.kt` (4096-bucket 4-bit quantization, alpha `<128` skip, luminance fences, dominant/vibrant scoring, FNV-1a curated fallback, HSL gray-steel-blue art direction + player boost, LRU-64 cache with recency refresh, in-flight dedupe, fallback-first/cancel-guarded load state), `Aura.kt` (energy-mapped 5200→2100ms pulse, 0.14–0.34 glow, reduce-motion/data-saver modes, 3 palette gradient layers), `PlayerContract.kt` + `PlayerLogic.kt` + `PlayerScreen.kt` (progress/snap/bookmark math, gesture classification, release resolution, queue/vibe/focus/sleep specs, full player UI + sheets), `HomeScreen.kt`, `SearchScreen.kt`, `LibraryScreen.kt`, `CollectionScreen.kt`, `PlaylistScreen.kt`, `PremiumScreen.kt`, `PulseComponents.kt`, `PulseApp.kt`, and `ScreenLogic.kt`.
 - **Named lock tests:** `FeatureCore` 52 tests across 12 XML suites — `PaletteLockTest` (11: F13 4, F14 3, F15 4), `AuraLockTest` (5: F16), `PlayerLogicLockTest` (12: F24 9, F25 3), `ScreenLogicLockTest` (24: F17 3, F18 4, F19 6, F20 6, F28 2, F29 3). Credited F13–F20, F24, F25, F28, F29; net new unique IDs = F13–F20, F24, F25, F29 (F28 already credited from `ui-ai`), raising F from 13 to 24. Anti-cheat scan of added main lines found no `TODO`/`FIXME`/`NotImplementedError`/empty catches/`AmbientBackdrop`/scaffold references. `lane/audio` still has no remote branch.
+
+### Core layering + fetch hardening milestone (`2026-12-20 17:30 UTC`, 489 green tests)
+
+Verified with `cd native && ./gradlew testDebugUnitTest assembleDebug --no-daemon` → BUILD SUCCESSFUL (1m29s), **489 passed / 489 total**, 0 failed, 0 skipped (92 XML reports), and `python3 .github/scripts/verify_invariants.py` → exit 0 / PASS (0 stubs, 0 forbidden RNG). Telemetry is **161 / 220** (`A:46/47` · `B:27/27` · `C:50/50` · `D:0/44` · `E:12/12` · `F:24/32` · `G:2/8`). No `.github/workflows/*`, `main/`, or RN edits.
+
+- **#12 fixed (`c2150a2`):** `FetchWithTimeout.kt` now runs the fetch coroutine inside `CoroutineScope(SupervisorJob(cont.context[Job]) + Dispatchers.IO)`, cancels that child scope in `cleanup()` on every settle path (success, error, abort, timeout, caller cancellation), catches `CancellationException` separately and rethrows it instead of feeding it to `fail(t)`, and keeps abort-listener failures observable via `NetworkRuntime.bestEffortFailure("fetch.abortListener", t)`. New passing test `P2 #12: caller cancellation cancels the structured fetch child (no leaked job)` verifies the in-flight fetch child is cancelled on caller cancellation.
+- **#13 fixed (`1cfdfc9`):** moved shared product/storage caps to `:core:model` `StorageLimits.kt` and canonical recording identity (`recordingKey`, credit/play-count reconciliation) to `:core:model` `RecordingIdentity.kt` (renamed from `:core:network/Recording.kt`); removed `:core:network` from `:core:database/build.gradle.kts`; updated imports in `AppContentDb.kt`, `ContentServices.kt`, `Feed.kt`, `Music.kt`, `Saavn.kt`, `SessionCopy.kt`, `Youtube.kt`, `NetworkConstantsTest.kt`, `RecordingIdentityTest.kt`, `StoreKeysTest.kt`, and `:core:search/Verify.kt`. Added `LayeringGuardTest` (2 passing tests: declared `:core:database` deps/main imports never reference `:core:network` or `:core:audio`; shared caps + `recordingKey` resolve from `:core:model` with exact literals) and documented allowed direction in `docs/native-port/MODULE_DEPENDENCIES.md`.
+- **Closed issues:** #12 and #13 closed with commit-SHA evidence after the full gate passed. Open issues are now only #5 (`P1-bug`, A33 WebView/BotGuard minter — Wave 5 `lane:audio` scope). No open `lane:contract-request` issues. `origin/lane/audio` still has no branch.
 
 ## Exact Invariant Progress (161 / 220 verified in Kotlin — audit-corrected)
 
