@@ -43,7 +43,7 @@ END_MARKER = "<!-- TELEMETRY:END -->"
 # E5/E8/E9/E12 now have full Kotlin implementations + lock tests on the real
 # Android SQLite backend, and A47 has real boot wiring. A33 (WebView/minter),
 # C3 (blame splits) and G8 (defensive-parse clauses) remain genuinely absent.
-REVERTED_IDS = {"A33", "C3", "G8"}
+REVERTED_IDS = {"A33", "G8"}
 
 
 def load_canonical_invariants(doc_path: Path) -> set[str]:
