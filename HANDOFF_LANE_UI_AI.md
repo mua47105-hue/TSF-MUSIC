@@ -1,7 +1,7 @@
 # HANDOFF — lane/ui-ai (Wave 6b)
 
-- **UTC timestamp:** 2026-12-20 22:31 UTC
-- **Branch:** `lane/ui-ai`
+- **UTC timestamp:** 2026-12-20 22:41 UTC
+- **Branch:** `lane/ui-ai` (tip `95cce37`, 4 commits ahead of `native-kotlin-compose`, no open `lane:ui-ai` issues, no `wip/lane-ui-ai-*` branches)
 - **Allowed paths touched:** `native/feature/ai/`, `HANDOFF_LANE_UI_AI.md` only.
 - **No shared contracts changed.** `:core:model`, `:core:designsystem`, Gradle catalogs, settings, `WHATS_NOT_BUILT.md`, and workflows were not edited.
 
@@ -76,6 +76,7 @@ Final audit + gate re-verification (2026-12-20 22:08 UTC): re-audited the remain
 
 ## Build / Test Status
 
+- Independent re-verification (2026-12-20 22:41 UTC on exact tip `95cce37`, clean tree, no source changes): `cd native && ./gradlew testDebugUnitTest assembleDebug --no-daemon --stacktrace` — **BUILD SUCCESSFUL** in 3m 27s (341 tasks executed); `:feature:ai` 70/70 tests, shared suite 649/649 across 113 XML reports, `verify_invariants.py` **PASS** 207/220 (anti-cheat 0).
 - `cd native && ./gradlew testDebugUnitTest assembleDebug --no-daemon --stacktrace` — **BUILD SUCCESSFUL** in 2m 55s (341 tasks: 287 executed, 54 up-to-date) on the artist mini-action PressableScale tree (commit `4ed81a9`); `:feature:ai:bundleDebugAar` and debug APK assembled.
 - `:feature:ai:testDebugUnitTest`: **70 passed / 70 total, 0 failed, 0 skipped** across 5 XML reports (`AiScreensRobolectricTest` 19, `ConcertTest` 9, `GenreMapTest` 14, `ScreenSpecsTest` 17, `TasteDnaTest` 11).
 - `python3 .github/scripts/verify_invariants.py` — **PASS** (exit 0): 207/220 verified, slices `A:47/47 · B:27/27 · C:50/50 · D:44/44 · E:12/12 · F:25/32 · G:2/8` (this lane tests F9, F12, F18, F21, F22, F23, F26, F28; F18 remains excluded by `REVERTED_IDS` pending #28), anti-cheat gate PASS (0 stubs, 0 forbidden RNG); script reports JUnit suite 649/649 passed across 113 XML reports, 0 failed/skipped.
@@ -87,5 +88,5 @@ Final audit + gate re-verification (2026-12-20 22:08 UTC): re-audited the remain
 
 ## Exact Next Task
 
-- Lane status (2026-12-20 22:31 UTC): no further in-lane parity gaps found after auditing every `PressableScale` surface and screen copy against the shipped TS; scope is complete pending orchestrator review/merge of `4ed81a9`.
+- Lane status (2026-12-20 22:41 UTC): no further in-lane parity gaps found after auditing every `PressableScale` surface and screen copy against the shipped TS; fresh full gate + verifier green on `95cce37`. Scope is complete pending orchestrator review/merge of `lane/ui-ai`.
 - Orchestrator: review `lane/ui-ai` diff against allowed paths, merge into `native-kotlin-compose`, then wire host navigation and callbacks (`onResumeSession`, `onDecadeRadio`, `onMoodJourney`, `onJoinConcert`, `onExportJson`, `onReset`, `onPlayGenre`) in the integration lane, feeding `StatsMerge.merge` output into Stats and supplying `TasteUiState.coreProfile`/`listens`/`sessions` (180-day slices) from `:core:mindbeat` for Taste export, and setting `StatsUiState.loading` during initial load and `StatsUiState.radarSharing` during share handoff.
