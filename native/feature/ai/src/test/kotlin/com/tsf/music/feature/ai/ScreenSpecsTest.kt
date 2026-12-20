@@ -1,0 +1,365 @@
+package com.tsf.music.feature.ai
+
+import com.tsf.music.core.model.ListeningStats
+import com.tsf.music.core.model.PlayCountEntry
+import com.tsf.music.core.model.ReasonCode
+import com.tsf.music.core.model.TopArtist
+import com.tsf.music.core.model.Track
+import com.tsf.music.core.model.TrackSource
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.DisplayName
+import org.junit.jupiter.api.Test
+import java.util.Calendar
+import java.util.Locale
+import java.util.TimeZone
+
+/**
+ * F21 / F23 / F28 / F9 / F12 locks — behavior ports of the shipped
+ * TypeScript screen specs and the invariant literals. Every test names
+ * the invariant ID it locks.
+ */
+class ScreenSpecsTest {
+
+    // ── F23 Wire ────────────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("F23: the 5 pipeline stages and phase map are literal")
+    fun wirePipelineStages() {
+        assertEquals(
+            listOf(
+                "Understanding your vibe",
+                "Hunting the catalog",
+                "Scoring against your taste",
+                "Polishing the sequence",
+                "Naming the mix",
+            ),
+            WireSpec.STAGES,
+        )
+        assertEquals(0, WireSpec.stageForPhase("understanding"))
+        assertEquals(1, WireSpec.stageForPhase("hunting"))
+        assertEquals(1, WireSpec.stageForPhase("searching"))
+        assertEquals(2, WireSpec.stageForPhase("curating"))
+        assertEquals(2, WireSpec.stageForPhase("scoring"))
+        assertEquals(3, WireSpec.stageForPhase("polishing"))
+        assertEquals(4, WireSpec.stageForPhase("narrating"))
+        assertEquals(5, WireSpec.stageForPhase("done"))
+        assertTrue(WireSpec.stageDone(2, 1))
+        assertFalse(WireSpec.stageDone(2, 2))
+        assertTrue(WireSpec.stageActive(2, 2))
+    }
+
+    @Test
+    @DisplayName("F23: hero, ON DEVICE kicker, idea chips and dispatch strings are exact")
+    fun wireCopy() {
+        assertEquals("MINDBEAT WIRE SERVICE · ON DEVICE · NEVER UPLOADED", WireSpec.KICKER)
+        assertEquals("File a vibe.", WireSpec.HERO_LINE_1)
+        assertEquals("Get the mix.", WireSpec.HERO_OUTLINE)
+        assertEquals(
+            listOf(
+                "Arijit Singh heartbreak hits",
+                "Punjabi gym bangers",
+                "Lo-fi beats for late night study",
+                "90s Bollywood romantic classics",
+                "Eminem angry motivation",
+            ),
+            WireSpec.PROMPT_IDEAS.take(5),
+        )
+        assertEquals("MINDBEAT DISPATCH · GENERATED ON DEVICE", WireSpec.DISPATCH_KICKER)
+        assertEquals("18 of 25 tracks", WireSpec.dispatchTracksLabel(18))
+        assertEquals("SHUFFLE ▸", WireSpec.SHUFFLE_LABEL)
+        assertEquals("SAVE TO CRATES", WireSpec.SAVE_LABEL)
+    }
+
+    @Test
+    @DisplayName("F23: mood journeys and concert drift disclose the exact literals")
+    fun wireMoodJourneysAndConcert() {
+        assertEquals(
+            listOf("ANXIOUS → CALM", "FLAT → LIFTED"),
+            WireSpec.MOOD_JOURNEYS.map { it.label },
+        )
+        val first = WireSpec.MOOD_JOURNEYS.first()
+        assertEquals(0.85, first.fromEnergy, 0.0)
+        assertEquals(0.25, first.fromValence, 0.0)
+        assertEquals(0.2, first.toEnergy, 0.0)
+        assertEquals(0.75, first.toValence, 0.0)
+        assertEquals("journey-anxious", WireSpec.journeyTestTag("ANXIOUS → CALM"))
+        assertEquals("journey-flat", WireSpec.journeyTestTag("FLAT → LIFTED"))
+        assertEquals("JOURNEY · 12 SONGS · ALL SLOTS FILLED", WireSpec.journeySuccessMessage(12, 0))
+        assertEquals(
+            "JOURNEY · 9 SONGS · 3 SLOTS SKIPPED HONESTLY",
+            WireSpec.journeySuccessMessage(9, 3),
+        )
+        assertEquals(500, WireSpec.CONCERT_DRIFT_MS)
+        assertTrue(WireSpec.CONCERT_FOOT.contains("±500 MS IS REAL"))
+        assertEquals("1H 15M", WireSpec.fmtMinutes(75))
+        assertEquals("2H", WireSpec.fmtMinutes(120))
+        assertEquals("45", WireSpec.fmtMinutes(45))
+    }
+
+    // ── F28 Premium ─────────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("F28: Premium honest copy, 5 acid-check rows and CTA literals")
+    fun premiumCopy() {
+        assertEquals(
+            "EVERYTHING UNLOCKED. NOTHING TO PAY — TSF MUSIC IS FREE.",
+            PremiumSpec.HONEST_COPY,
+        )
+        assertEquals(5, PremiumSpec.FEATURES.size)
+        assertEquals(
+            listOf(
+                "Ad-free music, forever",
+                "Unlimited skips and replays",
+                "Offline downloads for any song",
+                "AI playlists, radios and Daily Mixes",
+                "Full 320 kbps audio on every track",
+            ),
+            PremiumSpec.FEATURES,
+        )
+        assertEquals("GET PREMIUM ▸", PremiumSpec.CTA_LABEL)
+        assertEquals("PREMIUM — 1 MONTH FREE UNLOCKED", PremiumSpec.CTA_TOAST)
+        assertEquals("SEE YOUR SOUND — THE AUDIT", PremiumSpec.SOUND_LABEL)
+        assertTrue(PremiumSpec.FINE_PRINT.startsWith("TERMS APPLY."))
+    }
+
+    // ── F21 Stats ───────────────────────────────────────────────────────
+
+    private fun statsFixture(): ListeningStats = ListeningStats(
+        totalPlays = 42,
+        distinctTracks = 17,
+        topArtists = listOf(
+            TopArtist("arijit singh", 12),
+            TopArtist("pritam", 5),
+        ),
+        topTracks = listOf(
+            PlayCountEntry(
+                track = Track(
+                    id = "t1",
+                    title = "Kesariya",
+                    artist = "Arijit Singh",
+                    artwork = "",
+                    duration = 240.0,
+                    source = TrackSource.SAAVN,
+                ),
+                count = 8,
+                lastAt = 1_000L,
+            ),
+        ),
+        minutesEstimate = 125.0,
+    )
+
+    @Test
+    @DisplayName("F21: audit formatting, streak line and 30-day/30-second literals")
+    fun statsAuditFormatting() {
+        assertEquals("59 min", StatsSpec.fmtMinutes(59))
+        assertEquals("1h", StatsSpec.fmtMinutes(60))
+        assertEquals("1h 5m", StatsSpec.fmtMinutes(65))
+        assertEquals("2h 5m", StatsSpec.fmtMinutes(125.0))
+        assertEquals("THE 30-DAY AUDIT", StatsSpec.WINDOW_LABEL)
+        assertEquals("30-DAY WINDOW", StatsSpec.AUDIT_WINDOW)
+        assertEquals("30-SECOND RULE", StatsSpec.AUDIT_RULE)
+        assertEquals("3-DAY STREAK · 12% SKIP RATE · 4 SESSIONS", StatsSpec.streakLine(3, 0.123, 4))
+        assertEquals("3-DAY STREAK · 0% SKIP RATE", StatsSpec.streakLine(3, null, null))
+        assertEquals(10, StatsSpec.REWIND_MIN_STREAMS)
+        assertEquals(42, StatsSpec.totalStreams(statsFixture()))
+    }
+
+    @Test
+    @DisplayName("F21: Rewind tri-state is distinct — unavailable is never conflated with empty")
+    fun rewindTriState() {
+        assertEquals("NOT ENOUGH LISTENING YET", StatsSpec.REWIND_EMPTY_TITLE)
+        assertEquals("CAN'T READ THE LEDGER", StatsSpec.REWIND_UNAVAILABLE_TITLE)
+        assertTrue(StatsSpec.REWIND_EMPTY_SUB.contains("10+ SONGS"))
+        assertTrue(StatsSpec.REWIND_UNAVAILABLE_SUB.contains("SAFE ON THIS DEVICE"))
+        val states: List<RewindUiState> = listOf(
+            RewindUiState.Loading,
+            RewindUiState.Empty,
+            RewindUiState.Unavailable,
+            RewindUiState.Summary(summaryFixture()),
+        )
+        assertEquals(4, states.distinct().size)
+    }
+
+    private fun summaryFixture(): RewindSummaryUi {
+        val cal = Calendar.getInstance().apply {
+            set(2026, Calendar.MARCH, 8, 12, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        return RewindSummaryUi(
+            streams = 1234,
+            minutes = 5678,
+            topArtist = RewindPersonUi("Arijit Singh", 120),
+            topTrack = RewindTrackUi("Kesariya", "Arijit Singh", 90),
+            midnight = RewindTrackUi("Tum Hi Ho", "Arijit Singh", 12),
+            aura = RewindAuraUi("GOLDEN_HOUR", 0.8, 0.7),
+            streakDays = 3,
+            streakEndTs = cal.timeInMillis,
+        )
+    }
+
+    @Test
+    @DisplayName("F21: wrapped card lines and share text are exact and honest")
+    fun rewindCardsAndShareText() {
+        val cards = StatsSpec.rewindCards(summaryFixture())
+        assertEquals(5, cards.size)
+        assertEquals("THE HEADLINER", cards[0].kicker)
+        assertEquals("Arijit Singh", cards[0].title)
+        assertEquals("120 streams this month", cards[0].sub)
+        assertEquals("ON REPEAT", cards[1].kicker)
+        assertEquals("Kesariya", cards[1].title)
+        assertEquals("Arijit Singh · 90 streams", cards[1].sub)
+        assertEquals("MIDNIGHT OBSESSION", cards[2].kicker)
+        assertEquals("Tum Hi Ho", cards[2].title)
+        assertEquals("Arijit Singh · played after midnight", cards[2].sub)
+        assertEquals("YOUR AURA", cards[3].kicker)
+        assertEquals("GOLDEN HOUR", cards[3].title)
+        assertEquals("energy 80% · warmth 70%", cards[3].sub)
+        assertEquals("THE LEDGER", cards[4].kicker)
+        assertEquals("1,234 STREAMS", cards[4].title)
+        assertTrue(cards[4].sub.startsWith("5,678 minutes · 3-day streak thru Mar 8"))
+
+        val empty = summaryFixture().copy(
+            topArtist = null,
+            topTrack = null,
+            midnight = null,
+            aura = null,
+            streakDays = 0,
+            streakEndTs = null,
+        )
+        val emptyCards = StatsSpec.rewindCards(empty)
+        assertEquals("—", emptyCards[0].title)
+        assertEquals("nothing filed yet", emptyCards[0].sub)
+        assertEquals("SLEEP IS SACRED", emptyCards[2].title)
+        assertEquals("no 12–4am listening on file", emptyCards[2].sub)
+        assertTrue(emptyCards[4].sub.endsWith("no active-day streak"))
+
+        val share = StatsSpec.rewindShareText(summaryFixture())
+        assertTrue(share.startsWith("MY MONTH IN MUSIC · TSF REWIND"))
+        assertTrue(share.contains("Top artist: Arijit Singh (120 streams)"))
+        assertTrue(share.contains("On repeat: Kesariya"))
+        assertTrue(share.contains("Aura: GOLDEN HOUR"))
+        assertTrue(share.contains("1234 streams · 5678 min · 3-day streak thru Mar 8"))
+    }
+
+    @Test
+    @DisplayName("F21: taste radar key, empty detection and deterministic share text")
+    fun radarAxes() {
+        val zero = RadarAxesUi(0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+        assertEquals("0|0|0|0|0|0", zero.key())
+        assertTrue(zero.isEmpty())
+        val axes = RadarAxesUi(0.9, 0.8, 0.7, 0.6, 0.5, 0.4)
+        assertFalse(axes.isEmpty())
+        assertEquals(
+            "MY TASTE RADAR — TSF MUSIC\n" +
+                "Energy 90% · Vibe 80% · Range 70%\n" +
+                "Finds 60% · Loyalty 50% · Eras 40%",
+            axes.shareText(),
+        )
+        assertEquals(
+            "THE LEDGER IS UNAVAILABLE — THE RADAR SITS THIS ONE OUT",
+            StatsSpec.RADAR_EMPTY_UNAVAILABLE,
+        )
+        assertEquals(
+            "PLAY SOME MUSIC (30 SECONDS +) AND THE RADAR TAKES SHAPE",
+            StatsSpec.RADAR_EMPTY_COLD,
+        )
+    }
+
+    @Test
+    @DisplayName("F21: listening clock is 24 bars, late-night orange, labels every 6h")
+    fun listeningClock() {
+        val byHour = MutableList(24) { 0 }
+        byHour[0] = 5
+        byHour[12] = 10
+        byHour[23] = 2
+        val bars = StatsSpec.clockBars(byHour)
+        assertEquals(24, bars.size)
+        assertEquals(64f, bars[12].heightDp, 0.0f)
+        assertEquals(32f, bars[0].heightDp, 0.0f)
+        assertEquals(3f, bars[1].heightDp, 0.0f)
+        assertTrue(bars[0].lateNight)
+        assertTrue(bars[4].lateNight)
+        assertFalse(bars[5].lateNight)
+        assertFalse(bars[21].lateNight)
+        assertTrue(bars[22].lateNight)
+        assertTrue(bars[23].lateNight)
+        assertEquals(listOf(0, 6, 12, 18), bars.filter { it.showLabel }.map { it.hour })
+    }
+
+    // ── F22 Taste surface literals ──────────────────────────────────────
+
+    @Test
+    @DisplayName("F22: Taste DNA surface carries the 7-code reason vocabulary and blend copy")
+    fun tasteSurfaceLiterals() {
+        assertEquals(7, TasteSpec.REASON_CODES.size)
+        assertEquals(
+            listOf(
+                ReasonCode.BECAUSE_PLAYED,
+                ReasonCode.BECAUSE_HEARTED,
+                ReasonCode.NEIGHBOR,
+                ReasonCode.FITS_BLOCK,
+                ReasonCode.SESSION_CONTINUITY,
+                ReasonCode.FRESH_FIND,
+                ReasonCode.BACK_FOR_MORE,
+            ),
+            TasteSpec.REASON_CODES,
+        )
+        assertEquals("Arijit Singh", TasteSpec.titleCase("arijit singh"))
+        assertEquals(
+            listOf("morning", "afternoon", "evening", "night", "lateNight"),
+            TasteSpec.BLOCK_LABELS.map { it.first },
+        )
+        assertEquals("night|weekday", TasteSpec.daypartKey("night"))
+        assertEquals("Exploration 25% — how often the engine risks a fresh find for you", TasteSpec.explorationLabel(0.25))
+        assertTrue(TasteSpec.BLEND_SUB.contains("never on a server"))
+        assertTrue(TasteSpec.RESET_SUB.contains("Playlists, likes and downloads stay"))
+        assertEquals(TasteDnaActions.BAD_CODE, "THAT CODE DID NOT DECODE — ASK FOR A FRESH ONE")
+    }
+
+    // ── F9 AI deep link ─────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("F9: AI screen is a thin deep-link to the single Wire surface")
+    fun aiDeepLinkDelegatesToWire() {
+        assertTrue(AiSpec.DELEGATES_TO_WIRE)
+        assertEquals(WireSpec.KICKER, AiSpec.WIRE_TITLE)
+        assertEquals("Back", AiSpec.BACK_LABEL)
+    }
+
+    // ── F12 + WindowSizeClass adaptive math ─────────────────────────────
+
+    @Test
+    @DisplayName("F12: browseColumnsFor 720dp boundary and invalid fallback")
+    fun f12BrowseColumns() {
+        assertEquals(2, browseColumnsFor(Double.NaN))
+        assertEquals(2, browseColumnsFor(0.0))
+        assertEquals(2, browseColumnsFor(-10.0))
+        assertEquals(2, browseColumnsFor(719.999))
+        assertEquals(4, browseColumnsFor(720.0))
+        assertEquals(4, browseColumnsFor(1200.0))
+    }
+
+    @Test
+    @DisplayName("F12: WindowSizeClass breakpoints drive adaptive grid columns")
+    fun adaptiveWindowClasses() {
+        assertEquals(WindowWidthClass.COMPACT, windowWidthClass(360f))
+        assertEquals(WindowWidthClass.COMPACT, windowWidthClass(599.9f))
+        assertEquals(WindowWidthClass.MEDIUM, windowWidthClass(600f))
+        assertEquals(WindowWidthClass.MEDIUM, windowWidthClass(839.9f))
+        assertEquals(WindowWidthClass.EXPANDED, windowWidthClass(840f))
+        assertEquals(WindowWidthClass.COMPACT, windowWidthClass(Float.NaN))
+        assertEquals(1, adaptiveColumns(360f))
+        assertEquals(2, adaptiveColumns(700f))
+        assertEquals(3, adaptiveColumns(1000f))
+        assertEquals(1, adaptiveFeatureColumns(360f))
+        assertEquals(2, adaptiveFeatureColumns(700f))
+        assertEquals(2, adaptiveFeatureColumns(1000f))
+        assertEquals(
+            listOf(listOf(1, 2), listOf(3, 4), listOf(5)),
+            chunkRows(listOf(1, 2, 3, 4, 5), 2),
+        )
+        assertEquals(listOf(listOf(1), listOf(2), listOf(3)), chunkRows(listOf(1, 2, 3), 0))
+    }
+}

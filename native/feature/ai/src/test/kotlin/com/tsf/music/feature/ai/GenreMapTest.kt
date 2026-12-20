@@ -1,0 +1,168 @@
+package com.tsf.music.feature.ai
+
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.DisplayName
+import org.junit.jupiter.api.Test
+import kotlin.math.hypot
+
+/**
+ * F26 locks — exact port of `tests/wave5_genre_locks.test.ts`:
+ * deterministic seeded map, literal radii bands, measured separation,
+ * mulberry32 sequence, affine view transform, tap classification and
+ * the cached negative art probe.
+ */
+class GenreMapTest {
+
+    @Test
+    @DisplayName("F26: same genres + same seed produce the identical map bubble for bubble")
+    fun mapIsDeterministic() {
+        val a = genreMapLayout(null, 1994)
+        val b = genreMapLayout(null, 1994)
+        assertEquals(26, a.size)
+        assertEquals(26, GENRE_PRIORS.size)
+        for ((genre, bubble) in a) {
+            val twin = b.getValue(genre)
+            assertEquals(bubble.x, twin.x, 0.0)
+            assertEquals(bubble.y, twin.y, 0.0)
+            assertEquals(bubble.radius, twin.radius, 0.0)
+        }
+    }
+
+    @Test
+    @DisplayName("F26: a different seed moves the map (the seed is load-bearing)")
+    fun differentSeedMovesMap() {
+        val a = genreMapLayout(null, 1994)
+        val b = genreMapLayout(null, 777)
+        val moved = GENRE_PRIORS.keys.any { g ->
+            a.getValue(g).x != b.getValue(g).x || a.getValue(g).y != b.getValue(g).y
+        }
+        assertTrue(moved)
+    }
+
+    @Test
+    @DisplayName("F26: explicit subset places exactly those bubbles and uses the neutral prior")
+    fun explicitSubsetAndNeutralPrior() {
+        val map = genreMapLayout(listOf("metal", "not-a-genre"), 5)
+        assertEquals(2, map.size)
+        assertEquals(48.0 + 52.0 * 0.9, map.getValue("metal").radius, 1e-9)
+        assertEquals(48.0 + 52.0 * 0.5, map.getValue("not-a-genre").radius, 1e-9)
+        assertEquals(0.5, map.getValue("not-a-genre").energy, 1e-9)
+        assertEquals(0.5, map.getValue("not-a-genre").valence, 1e-9)
+    }
+
+    @Test
+    @DisplayName("F26: every bubble sits inside the map and relaxation leaves positive clearance")
+    fun wallsAndSeparation() {
+        val map = genreMapLayout(null, 1994)
+        for (b in map.values) {
+            assertTrue(b.x >= b.radius)
+            assertTrue(b.x <= GenreExplorerSpec.SPACE - b.radius)
+            assertTrue(b.y >= b.radius)
+            assertTrue(b.y <= GenreExplorerSpec.SPACE - b.radius)
+        }
+        val bubbles = map.values.toList()
+        var worst = Double.POSITIVE_INFINITY
+        for (i in bubbles.indices) {
+            for (j in i + 1 until bubbles.size) {
+                val a = bubbles[i]
+                val b = bubbles[j]
+                val dist = hypot(a.x - b.x, a.y - b.y)
+                worst = minOf(worst, dist - (a.radius + b.radius))
+            }
+        }
+        assertTrue(worst > 0.0, "worst clearance was $worst")
+    }
+
+    @Test
+    @DisplayName("F26: radii follow the energy prior literal bands")
+    fun radiiFollowEnergyPrior() {
+        val map = genreMapLayout(null, 1994)
+        assertEquals(94.8, map.getValue("metal").radius, 1e-9)
+        assertEquals(76.6, map.getValue("bollywood").radius, 1e-9)
+        assertEquals(54.24, map.getValue("sleep").radius, 1e-9)
+        assertTrue(map.getValue("metal").radius > map.getValue("bollywood").radius)
+        assertTrue(map.getValue("bollywood").radius > map.getValue("sleep").radius)
+    }
+
+    @Test
+    @DisplayName("F26: mulberry32 is a literal reproducible sequence")
+    fun mulberry32Sequence() {
+        val rand = mulberry32(1)
+        assertEquals(0.6270739405881613, rand(), 1e-15)
+        assertEquals(0.002735721180215478, rand(), 1e-15)
+        assertEquals(0.5274470399599522, rand(), 1e-15)
+    }
+
+    @Test
+    @DisplayName("F26: mapToScreen is the documented affine math")
+    fun mapToScreenAffineMath() {
+        val bubble = GenreBubble("x", x = 500.0, y = 400.0, radius = 95.0, energy = 0.5, valence = 0.5)
+        val at = mapToScreen(bubble, 1.0, 0.0, 0.0, 340.0)
+        assertEquals(95.0 * 2.0 * 0.34, at.size, 1e-9)
+        assertEquals((500.0 - 95.0) * 0.34, at.left, 1e-9)
+        assertEquals((400.0 - 95.0) * 0.34, at.top, 1e-9)
+        val zoomed = mapToScreen(bubble, 2.0, 10.0, -20.0, 340.0)
+        assertEquals(95.0 * 2.0 * 0.68, zoomed.size, 1e-9)
+        assertEquals((500.0 - 95.0) * 0.68 + 10.0, zoomed.left, 1e-9)
+        assertEquals((400.0 - 95.0) * 0.68 - 20.0, zoomed.top, 1e-9)
+    }
+
+    @Test
+    @DisplayName("F26: tap classification uses both double thresholds and hit-testing uses the same transform")
+    fun tapClassificationAndHitTest() {
+        assertTrue(isTap(6.0, 500L))
+        assertFalse(isTap(6.01, 100L))
+        assertFalse(isTap(1.0, 501L))
+        val map = genreMapLayout(listOf("bollywood"), 1994)
+        val bubble = map.getValue("bollywood")
+        val screen = mapToScreen(bubble, 1.0, 0.0, 0.0, 340.0)
+        val cx = screen.left + screen.size / 2.0
+        val cy = screen.top + screen.size / 2.0
+        assertEquals(bubble, hitTestGenreBubble(map, cx, cy, 1.0, 0.0, 0.0, 340.0))
+        assertNull(hitTestGenreBubble(map, cx + screen.size, cy + screen.size, 1.0, 0.0, 0.0, 340.0))
+        val (px, py) = clampPan(999.0, -999.0)
+        assertEquals(260.0, px, 0.0)
+        assertEquals(-260.0, py, 0.0)
+    }
+
+    @Test
+    @DisplayName("F26: genre art cache records misses as truth and never re-probes")
+    fun artCacheNegativeCaching() {
+        val cache = mutableMapOf<String, String>()
+        val first = cachedGenreArt(cache, "metal")
+        assertEquals("", first.uri)
+        assertTrue(first.needsProbe)
+        storeGenreArt(cache, "metal", null)
+        val second = cachedGenreArt(cache, "metal")
+        assertFalse(second.needsProbe)
+        assertEquals("", second.uri)
+        storeGenreArt(cache, "bollywood", "https://example.test/art.jpg")
+        assertEquals("https://example.test/art.jpg", cachedGenreArt(cache, "bollywood").uri)
+        assertNotNull(cache["metal"])
+    }
+
+    @Test
+    @DisplayName("F26: genre explorer constants pin the shipped literal table")
+    fun constantsAreLiteral() {
+        assertEquals(1000.0, GenreExplorerSpec.SPACE, 0.0)
+        assertEquals(340.0, GenreExplorerSpec.VIEWPORT, 0.0)
+        assertEquals(1994, GenreExplorerSpec.MAP_SEED)
+        assertEquals(0.6, GenreExplorerSpec.MIN_ZOOM, 0.0)
+        assertEquals(3.0, GenreExplorerSpec.MAX_ZOOM, 0.0)
+        assertEquals(0.15, GenreExplorerSpec.PAN_DAMPING, 0.0)
+        assertEquals(260.0, GenreExplorerSpec.PAN_CLAMP_PX, 0.0)
+        assertEquals(6.0, GenreExplorerSpec.TAP_SLOP_PX, 0.0)
+        assertEquals(500L, GenreExplorerSpec.TAP_MAX_MS)
+        assertEquals(48.0, GenreExplorerSpec.MIN_RADIUS, 0.0)
+        assertEquals(100.0, GenreExplorerSpec.MAX_RADIUS, 0.0)
+        assertEquals(40, GenreExplorerSpec.RELAX_PASSES)
+        assertEquals(12.0, GenreExplorerSpec.RELAX_GAP, 0.0)
+        assertEquals(16, GenreExplorerSpec.ROWS_PER_GENRE)
+        assertEquals(44.0, GenreExplorerSpec.ART_MIN_SIZE, 0.0)
+        assertEquals(7919, GenreExplorerSpec.ART_PROBE_SEED)
+    }
+}

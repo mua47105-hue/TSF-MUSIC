@@ -1,0 +1,587 @@
+package com.tsf.music.feature.ai
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.tsf.music.core.designsystem.MonoText
+import com.tsf.music.core.designsystem.PulseColors
+import com.tsf.music.core.designsystem.PulseTypeStyles
+import com.tsf.music.core.model.ReasonCode
+import com.tsf.music.core.model.ReasonLines
+import java.util.Locale
+import kotlin.math.max
+
+/**
+ * Taste DNA (F22) — the transparency surface.
+ *
+ * Ported from `src/screens/TasteScreen.tsx`: serverless DNA blend card
+ * (share/paste/create with honest per-status messages), belief glance
+ * (sessions/artists/exploration), artist weight bars + boost/mute +
+ * MUTED tags, genre/language grids, 5-card daypart matrix, the 7-code
+ * reason vocabulary, kill switch, data saver, JSON export and reset.
+ */
+@Composable
+fun TasteScreen(
+    state: TasteUiState,
+    onBack: () -> Unit,
+    onShareCode: (String) -> Unit = {},
+    onBlendCreated: (TasteBlend) -> Unit = {},
+    onBoostArtist: (String) -> Unit = {},
+    onToggleMute: (String, Boolean) -> Unit = { _, _ -> },
+    onToggleKill: (Boolean) -> Unit = {},
+    onToggleDataSaver: (Boolean) -> Unit = {},
+    onExportJson: (String) -> Unit = {},
+    onReset: () -> Unit = {},
+    onToast: (String) -> Unit = {},
+    modifier: Modifier = Modifier,
+) {
+    AiScreenSurface(modifier = modifier) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            AiBackButton(onBack = onBack, tag = "taste-back")
+            Text(
+                text = TasteSpec.TITLE,
+                color = PulseColors.ink,
+                style = PulseTypeStyles.title,
+            )
+            Spacer(modifier = Modifier.width(26.dp))
+        }
+
+        val profile = state.profile
+        if (profile == null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentAlignment = Alignment.Center,
+            ) {
+                MonoText(
+                    text = TasteSpec.LOADING,
+                    size = 10.sp,
+                    color = PulseColors.orange,
+                    bold = true,
+                    letterSpacing = 1.6.sp,
+                )
+            }
+        } else {
+            TasteContent(
+                state = state,
+                profile = profile,
+                modifier = Modifier.weight(1f),
+                onShareCode = onShareCode,
+                onBlendCreated = onBlendCreated,
+                onBoostArtist = onBoostArtist,
+                onToggleMute = onToggleMute,
+                onToggleKill = onToggleKill,
+                onToggleDataSaver = onToggleDataSaver,
+                onExportJson = onExportJson,
+                onReset = onReset,
+                onToast = onToast,
+            )
+        }
+    }
+}
+
+@Composable
+private fun TasteContent(
+    state: TasteUiState,
+    profile: TasteProfileUi,
+    modifier: Modifier = Modifier,
+    onShareCode: (String) -> Unit,
+    onBlendCreated: (TasteBlend) -> Unit,
+    onBoostArtist: (String) -> Unit,
+    onToggleMute: (String, Boolean) -> Unit,
+    onToggleKill: (Boolean) -> Unit,
+    onToggleDataSaver: (Boolean) -> Unit,
+    onExportJson: (String) -> Unit,
+    onReset: () -> Unit,
+    onToast: (String) -> Unit,
+) {
+    var blendCode by rememberSaveable { mutableStateOf("") }
+    var confirmReset by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 18.dp)
+            .padding(bottom = 120.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        // ── Taste DNA Blend card ──
+        AiCard(modifier = Modifier.testTag("taste-blend-card")) {
+            Text(
+                text = TasteSpec.BLEND_TITLE,
+                color = PulseColors.ink,
+                style = PulseTypeStyles.title,
+            )
+            MonoText(
+                text = TasteSpec.BLEND_SUB,
+                modifier = Modifier.padding(top = 4.dp),
+                size = 10.sp,
+                color = PulseColors.ink60,
+                letterSpacing = 0.4.sp,
+            )
+            AiButton(
+                text = TasteSpec.SHARE_BTN,
+                onClick = {
+                    when (val res = TasteDnaActions.shareCode(state.myDna)) {
+                        is DnaShareResult.Code -> onShareCode(res.code)
+                        DnaShareResult.TooYoung -> onToast(TasteDnaActions.TOO_YOUNG_SHARE)
+                    }
+                },
+                modifier = Modifier.padding(top = 12.dp),
+                testTag = "share-dna-btn",
+                shadow = 2.dp,
+            )
+            AiTextField(
+                value = blendCode,
+                onValueChange = { blendCode = it },
+                placeholder = TasteSpec.BLEND_INPUT_PLACEHOLDER,
+                modifier = Modifier.padding(top = 10.dp),
+                testTag = "taste-dna-input",
+                singleLine = false,
+                minHeight = 56.dp,
+            )
+            AiButton(
+                text = if (state.blending) TasteSpec.BLENDING else TasteSpec.BLEND_BTN,
+                onClick = {
+                    if (blendCode.trim().isEmpty() || state.blending) return@AiButton
+                    when (val res = TasteDnaActions.createBlend(state.myDna, blendCode)) {
+                        is DnaBlendResult.Ready -> {
+                            onToast(res.message)
+                            onBlendCreated(res.blend)
+                        }
+                        DnaBlendResult.TooYoung -> onToast(TasteDnaActions.TOO_YOUNG_BLEND)
+                        DnaBlendResult.BadCode -> onToast(TasteDnaActions.BAD_CODE)
+                    }
+                },
+                modifier = Modifier.padding(top = 10.dp),
+                testTag = "create-blend-btn",
+                enabled = !state.blending,
+                shadow = 2.dp,
+            )
+        }
+
+        // ── belief glance ──
+        AiCard(modifier = Modifier.testTag("taste-glance")) {
+            Text(
+                text = TasteSpec.GLANCE_TITLE,
+                color = PulseColors.ink,
+                style = PulseTypeStyles.title,
+            )
+            MonoText(
+                text = "${profile.sessionCount} sessions learned · ${profile.artistCount} artists · " +
+                    "${Math.round(profile.epsilon * 100)}% exploration",
+                modifier = Modifier.padding(top = 4.dp),
+                size = 10.sp,
+                color = PulseColors.ink60,
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 10.dp)
+                    .height(10.dp)
+                    .border(1.5.dp, PulseColors.ink),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(max(0.08f, profile.epsilon.toFloat()).coerceAtLeast(0.08f))
+                        .height(10.dp)
+                        .background(PulseColors.orange),
+                )
+                Box(
+                    modifier = Modifier
+                        .weight(max(0.08f, (1.0 - profile.epsilon).toFloat()).coerceAtLeast(0.08f))
+                        .height(10.dp)
+                        .background(PulseColors.paper2),
+                )
+            }
+            MonoText(
+                text = TasteSpec.explorationLabel(profile.epsilon),
+                modifier = Modifier.padding(top = 6.dp),
+                size = 9.sp,
+                color = PulseColors.ink40,
+            )
+        }
+
+        // ── artists with weights + boost/mute ──
+        AiSectionLabel(text = TasteSpec.ARTISTS_TITLE)
+        if (profile.artists.isEmpty()) {
+            MonoText(text = TasteSpec.ARTISTS_EMPTY, size = 10.sp, color = PulseColors.ink60)
+        } else {
+            val maxWeight = max(0.001, profile.artists.maxOf { it.weight })
+            profile.artists.forEach { artist ->
+                val isMuted = artist.artist in profile.mutedArtists
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.5.dp, PulseColors.ink)
+                        .background(PulseColors.paper)
+                        .padding(10.dp)
+                        .testTag("taste-artist-${artist.artist}"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = TasteSpec.titleCase(artist.artist),
+                                color = if (isMuted) PulseColors.ink40 else PulseColors.ink,
+                                style = PulseTypeStyles.body.copy(fontWeight = FontWeight.W600),
+                                maxLines = 1,
+                            )
+                            if (isMuted) {
+                                Box(
+                                    modifier = Modifier
+                                        .padding(start = 6.dp)
+                                        .background(PulseColors.ink)
+                                        .padding(horizontal = 5.dp, vertical = 2.dp)
+                                        .testTag("muted-tag-${artist.artist}"),
+                                ) {
+                                    MonoText(
+                                        text = TasteSpec.MUTED_TAG,
+                                        size = 7.5.sp,
+                                        color = PulseColors.onInk,
+                                        bold = true,
+                                        letterSpacing = 1.sp,
+                                    )
+                                }
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 6.dp)
+                                .height(8.dp)
+                                .background(PulseColors.paper2)
+                                .border(1.dp, PulseColors.ink),
+                        ) {
+                            val fraction = (max(6.0, (artist.weight / maxWeight) * 100.0) / 100.0)
+                                .toFloat().coerceIn(0.06f, 1f)
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(fraction)
+                                    .height(8.dp)
+                                    .background(if (isMuted) PulseColors.ink40 else PulseColors.ink),
+                            )
+                        }
+                    }
+                    AiButton(
+                        text = "↑",
+                        onClick = { onBoostArtist(artist.artist) },
+                        testTag = "boost-${artist.artist}",
+                        enabled = !state.busy,
+                        shadow = 0.dp,
+                    )
+                    AiButton(
+                        text = if (isMuted) "UNMUTE" else "MUTE",
+                        onClick = { onToggleMute(artist.artist, isMuted) },
+                        testTag = "mute-${artist.artist}",
+                        enabled = !state.busy,
+                        shadow = 0.dp,
+                    )
+                }
+            }
+        }
+
+        // ── moods/genres + languages ──
+        if (profile.genres.isNotEmpty()) {
+            AiSectionLabel(text = TasteSpec.GENRES_TITLE)
+            PillGrid(profile.genres)
+        }
+        if (profile.languages.isNotEmpty()) {
+            AiSectionLabel(text = TasteSpec.LANGUAGES_TITLE)
+            PillGrid(profile.languages)
+        }
+
+        // ── daypart matrix (adaptive columns) ──
+        AiSectionLabel(text = TasteSpec.DAY_TITLE)
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val columns = adaptiveColumns(maxWidth.value)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                chunkRows(TasteSpec.BLOCK_LABELS, columns).forEach { row ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        row.forEach { (block, label) ->
+                            val cell = profile.daypart[TasteSpec.daypartKey(block)]
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .border(1.5.dp, PulseColors.ink)
+                                    .background(PulseColors.paper)
+                                    .padding(10.dp)
+                                    .testTag("daypart-$block"),
+                            ) {
+                                MonoText(
+                                    text = label,
+                                    size = 9.sp,
+                                    color = PulseColors.ink60,
+                                    bold = true,
+                                    letterSpacing = 1.2.sp,
+                                )
+                                if (cell != null && cell.topArtists.isNotEmpty()) {
+                                    Text(
+                                        text = cell.topArtists.joinToString(" · ") { TasteSpec.titleCase(it) },
+                                        modifier = Modifier.padding(top = 4.dp),
+                                        color = PulseColors.ink,
+                                        style = PulseTypeStyles.caption.copy(fontWeight = FontWeight.W600),
+                                        maxLines = 2,
+                                    )
+                                    MonoText(
+                                        text = String.format(
+                                            Locale.US,
+                                            "energy %.2f · %d sessions",
+                                            cell.energyMean,
+                                            cell.sessionCount,
+                                        ),
+                                        modifier = Modifier.padding(top = 2.dp),
+                                        size = 8.5.sp,
+                                        color = PulseColors.ink40,
+                                    )
+                                } else {
+                                    MonoText(
+                                        text = TasteSpec.DAY_EMPTY,
+                                        modifier = Modifier.padding(top = 4.dp),
+                                        size = 9.sp,
+                                        color = PulseColors.ink40,
+                                    )
+                                }
+                            }
+                        }
+                        repeat(columns - row.size) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        }
+
+        // ── reason vocabulary ──
+        AiSectionLabel(text = TasteSpec.REASONS_TITLE)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.5.dp, PulseColors.ink)
+                .background(PulseColors.paper)
+                .padding(12.dp)
+                .testTag("taste-reasons"),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            TasteSpec.REASON_CODES.forEach { code: ReasonCode ->
+                MonoText(
+                    text = "\"${ReasonLines.forCode(code, "an artist")}\"",
+                    size = 9.5.sp,
+                    color = PulseColors.ink,
+                )
+            }
+            MonoText(
+                text = TasteSpec.REASONS_FOOT,
+                modifier = Modifier.padding(top = 4.dp),
+                size = 8.5.sp,
+                color = PulseColors.ink40,
+            )
+        }
+
+        // ── controls ──
+        AiSectionLabel(text = TasteSpec.CONTROLS_TITLE)
+        ControlCard(
+            title = TasteSpec.KILL_TITLE,
+            sub = TasteSpec.KILL_SUB,
+            checked = state.recsOff,
+            testTag = "taste-kill-switch",
+            onClick = {
+                onToggleKill(!state.recsOff)
+                onToast(if (state.recsOff) TasteSpec.KILL_ON_MSG else TasteSpec.KILL_OFF_MSG)
+            },
+        )
+        ControlCard(
+            title = TasteSpec.EXPORT_TITLE,
+            sub = TasteSpec.EXPORT_SUB,
+            testTag = "taste-export",
+            onClick = {
+                onExportJson(TasteExport.profileJson(profile))
+                onToast(TasteSpec.EXPORT_DONE_MSG)
+            },
+        )
+        ControlCard(
+            title = TasteSpec.DATA_SAVER_TITLE,
+            sub = if (state.dataSaver) TasteSpec.DATA_SAVER_ON_SUB else TasteSpec.DATA_SAVER_OFF_SUB,
+            checked = state.dataSaver,
+            testTag = "taste-data-saver",
+            onClick = {
+                onToggleDataSaver(!state.dataSaver)
+                onToast(if (state.dataSaver) TasteSpec.DATA_SAVER_OFF_MSG else TasteSpec.DATA_SAVER_ON_MSG)
+            },
+        )
+        ControlCard(
+            title = TasteSpec.RESET_TITLE,
+            sub = TasteSpec.RESET_SUB,
+            testTag = "taste-reset",
+            danger = true,
+            onClick = { confirmReset = true },
+        )
+        if (confirmReset) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(2.dp, PulseColors.ink)
+                    .background(PulseColors.paper2)
+                    .padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                MonoText(
+                    text = "RESET TASTE MODEL?",
+                    modifier = Modifier.weight(1f),
+                    size = 9.5.sp,
+                    color = PulseColors.ink,
+                    bold = true,
+                    letterSpacing = 1.sp,
+                )
+                AiButton(
+                    text = "CANCEL",
+                    onClick = { confirmReset = false },
+                    testTag = "reset-cancel",
+                    shadow = 0.dp,
+                )
+                AiButton(
+                    text = "RESET",
+                    onClick = {
+                        confirmReset = false
+                        onReset()
+                        onToast(TasteSpec.RESET_DONE_MSG)
+                    },
+                    testTag = "reset-confirm",
+                    onInk = true,
+                    shadow = 2.dp,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PillGrid(pills: List<WeightPillUi>) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        pills.forEach { pill ->
+            Row(
+                modifier = Modifier
+                    .border(1.5.dp, PulseColors.ink)
+                    .background(PulseColors.paper)
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                MonoText(
+                    text = TasteSpec.titleCase(pill.label.replace("__", "")),
+                    size = 9.sp,
+                    color = PulseColors.ink,
+                    bold = true,
+                )
+                MonoText(
+                    text = String.format(Locale.US, "%.1f", pill.weight),
+                    size = 8.5.sp,
+                    color = PulseColors.ink40,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ControlCard(
+    title: String,
+    sub: String,
+    testTag: String,
+    onClick: () -> Unit,
+    checked: Boolean? = null,
+    danger: Boolean = false,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.5.dp, PulseColors.ink)
+            .background(PulseColors.paper)
+            .clickable { onClick() }
+            .padding(12.dp)
+            .testTag(testTag)
+            .semantics {
+                contentDescription = title
+                role = Role.Button
+            },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = if (danger) PulseColors.orangeDeep else PulseColors.ink,
+                style = PulseTypeStyles.body.copy(fontWeight = FontWeight.W600),
+            )
+            MonoText(
+                text = sub,
+                modifier = Modifier.padding(top = 2.dp),
+                size = 8.5.sp,
+                color = PulseColors.ink40,
+            )
+        }
+        if (checked != null) {
+            Box(
+                modifier = Modifier
+                    .width(38.dp)
+                    .height(20.dp)
+                    .border(1.5.dp, PulseColors.ink)
+                    .background(if (checked) PulseColors.acid else PulseColors.paper2),
+                contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(14.dp)
+                        .padding(1.dp)
+                        .background(if (checked) PulseColors.ink else PulseColors.ink40),
+                )
+            }
+        }
+    }
+}
