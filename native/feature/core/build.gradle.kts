@@ -54,6 +54,7 @@ dependencies {
     implementation("androidx.compose.material3:material3-window-size-class")
     implementation(libs.compose.ui.tooling.preview)
     debugImplementation(libs.compose.ui.tooling)
+    implementation(libs.activity.compose)
     implementation(libs.kotlinx.coroutines.core)
 
     testImplementation(project(":core:testing"))
