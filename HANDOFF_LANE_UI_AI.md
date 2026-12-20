@@ -1,6 +1,6 @@
 # HANDOFF — lane/ui-ai (Wave 6b)
 
-- **UTC timestamp:** 2026-12-20 19:01 UTC
+- **UTC timestamp:** 2026-12-20 19:11 UTC
 - **Branch:** `lane/ui-ai`
 - **Allowed paths touched:** `native/feature/ai/`, `HANDOFF_LANE_UI_AI.md` only.
 - **No shared contracts changed.** `:core:model`, `:core:designsystem`, Gradle catalogs, settings, `WHATS_NOT_BUILT.md`, and workflows were not edited.
@@ -14,6 +14,8 @@ Continuation hardening (2026-12-20 18:29 UTC): added two Compose/Robolectric loc
 Stats/Taste parity hardening (2026-12-20 19:01 UTC): restored the TS Stats loading branch with an honest `StatsUiState.loading` state rendering `StatsSpec.LOADING` ("CRUNCHING YOUR LISTENING DATA…") instead of fabricated zeros, and restored the radar share in-flight branch (`StatsUiState.radarSharing`: `SHARING…` label, disabled repeat taps) matching `src/screens/StatsScreen.tsx`. Fixed the Taste artist weight-bar fill to the TS acid color (`PulseColors.acid`, always, muted or not). Added two `@DisplayName("F21: ...")` Compose/Robolectric locks for the loading and radar-sharing states (67 lane tests total). Re-audited Wire/Taste/Genre/Premium surfaces; no other behavioral gaps found in allowed paths.
 
 Export parity fix (2026-12-20 18:43 UTC): removed the lane-invented aggregate-only `{v:1,...}` Taste export and wired `TasteScreen` to the shipped `:core:mindbeat` L6 `exportProfileJson` encoder (C48), restoring the exact `mindbeat.exportJSON()` payload `{profile, listens, sessions, exportedAt}` used by `src/screens/TasteScreen.tsx`. `TasteUiState` now carries host-supplied `coreProfile: TasteProfile?`, `listens: List<ListenRecord>`, `sessions: List<SessionRecord>`; missing core data refuses to fabricate a partial export (honest `Export failed` toast, callback not called), and synchronous callback failures still toast the exact failure copy while rethrowing `CancellationException`. Added `api(project(":core:mindbeat"))` to the lane's own `build.gradle.kts` (no shared contract or catalog edit) because the lane's public state model exposes those core types. Updated/added lock tests: F22 export schema + ISO timestamp + deterministic/privacy scan, Robolectric export-callback schema and missing-profile refusal (65 lane tests total).
+
+Gate re-verification (2026-12-20 19:11 UTC): re-ran the full shared gate on the exact lane tip `9446da4` (fast-forwardable onto `native-kotlin-compose` at `d320a81`, clean working tree, allowed paths only). No behavior changed this pass; all claims below re-confirmed from fresh JUnit XML.
 
 ### Shipped code (`native/feature/ai/src/main/kotlin/com/tsf/music/feature/ai/`)
 
@@ -68,10 +70,10 @@ Export parity fix (2026-12-20 18:43 UTC): removed the lane-invented aggregate-on
 
 ## Build / Test Status
 
-- `cd native && ./gradlew testDebugUnitTest assembleDebug --no-daemon --stacktrace` — **BUILD SUCCESSFUL** in 1m57s (328 tasks: 276 executed, 52 up-to-date) on the exact final tree; `:feature:ai:bundleDebugAar` and debug APK assembled.
-- `:feature:ai:testDebugUnitTest`: **67 passed / 67 total, 0 failed, 0 skipped** across 5 XML reports (includes the two new F21 loading/radar-sharing tests).
-- `python3 .github/scripts/verify_invariants.py` — **PASS**: 206/220 verified, F slice 25/32 (this lane tests F9, F12, F18, F21, F22, F23, F26, F28), anti-cheat gate PASS (0 stubs, 0 forbidden RNG); script reports JUnit suite 600/600 passed across 103 XML reports, 0 failed/skipped.
-- Earlier `:feature:ai:testDebugUnitTest` exposed a test scroll issue in the new radar-share lock (fixed by `performScrollTo()`); final full gate is green. No compile warnings introduced in lane main sources.
+- `cd native && ./gradlew testDebugUnitTest assembleDebug --no-daemon --stacktrace` — **BUILD SUCCESSFUL** in 2m (341 tasks: 341 executed) on the exact final tree at `9446da4`; `:feature:ai:bundleDebugAar` and debug APK assembled.
+- `:feature:ai:testDebugUnitTest`: **67 passed / 67 total, 0 failed, 0 skipped** across 5 XML reports (`AiScreensRobolectricTest` 17, `ConcertTest` 9, `GenreMapTest` 14, `ScreenSpecsTest` 16, `TasteDnaTest` 11).
+- `python3 .github/scripts/verify_invariants.py` — **PASS**: 206/220 verified, F slice 25/32 (this lane tests F9, F12, F18, F21, F22, F23, F26, F28), anti-cheat gate PASS (0 stubs, 0 forbidden RNG); script reports JUnit suite 618/618 passed across 108 XML reports, 0 failed/skipped.
+- No compile warnings introduced in lane main sources; working tree clean at commit.
 
 ## Blockers
 
