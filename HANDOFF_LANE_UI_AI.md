@@ -1,6 +1,6 @@
 # HANDOFF — lane/ui-ai (Wave 6b)
 
-- **UTC timestamp:** 2026-12-20 18:10 UTC
+- **UTC timestamp:** 2026-12-20 18:19 UTC
 - **Branch:** `lane/ui-ai`
 - **Allowed paths touched:** `native/feature/ai/`, `HANDOFF_LANE_UI_AI.md` only.
 - **No shared contracts changed.** `:core:model`, `:core:designsystem`, Gradle catalogs, settings, `WHATS_NOT_BUILT.md`, and workflows were not edited.
@@ -62,10 +62,11 @@ Completed the Wave 6b PULSE brutalist Compose surfaces in `:feature:ai`, then cl
 
 ## Build / Test Status
 
-- `cd native && ./gradlew testDebugUnitTest assembleDebug --no-daemon` — **BUILD SUCCESSFUL**; debug APK generated (`native/app/build/outputs/apk/debug/app-debug.apk`, 2026-12-20 18:08 UTC).
-- Full JUnit suite: **507 passed / 507 total, 0 failed, 0 skipped** across 92 XML reports.
-- `:feature:ai:testDebugUnitTest`: **62 passed / 62 total, 0 failed, 0 skipped**.
+- `cd native && ./gradlew testDebugUnitTest assembleDebug --no-daemon --stacktrace` — **BUILD SUCCESSFUL** (328 tasks, 2m 10s); debug APK generated (`native/app/build/outputs/apk/debug/app-debug.apk`, 2026-12-20 18:18 UTC).
+- Full JUnit suite: **533 passed / 533 total, 0 failed, 0 skipped** across 96 XML reports.
+- `:feature:ai:testDebugUnitTest`: **62 passed / 62 total, 0 failed, 0 skipped** across 5 XML reports.
 - `python3 .github/scripts/verify_invariants.py` — **PASS**: 161/220 verified, F slice 24/32 (this lane tests F9, F12, F18, F21, F22, F23, F26, F28), anti-cheat gate PASS (0 stubs, 0 forbidden RNG).
+- Open issue **#14** (P1, GenreMap opacity/probe-row mismatch) verified fixed in `1de34e3c66dc7a3b39aaf597fe197c509fdfc7ad` and closed with TS-vector evidence.
 
 ## Blockers
 
