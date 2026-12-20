@@ -15,6 +15,8 @@ EXTRA_INSTRUCTION="${EXTRA_INSTRUCTION_INPUT:-}"
 FORCE_RUN="${FORCE_RUN_INPUT:-false}"
 BUDGET_MINUTES="${OPENCODE_BUDGET_MINUTES:-110}"
 CHAIN_DEPTH="${CHAIN_DEPTH_INPUT:-0}"
+ZERO_STREAK="${ZERO_STREAK_INPUT:-0}"
+MAX_ZERO_STREAK=3
 MAX_CHAIN="${MAX_CHAIN_VAR:-10}"
 CRITIC_EVERY_N="${CRITIC_EVERY_N_VAR:-4}"
 BUILDER_PAUSED="${BUILDER_PAUSED_VAR:-false}"
@@ -26,6 +28,7 @@ REPO_URL="${GITHUB_SERVER_URL:-https://github.com}/${REPO}"
 INITIAL_HEAD="$(git rev-parse HEAD 2>/dev/null || echo '')"
 
 [[ "$CHAIN_DEPTH" =~ ^[0-9]+$ ]] || CHAIN_DEPTH=0
+[[ "$ZERO_STREAK" =~ ^[0-9]+$ ]] || ZERO_STREAK=0
 [[ "$MAX_CHAIN" =~ ^[0-9]+$ ]] || MAX_CHAIN=10
 [[ "$CRITIC_EVERY_N" =~ ^[0-9]+$ ]] || CRITIC_EVERY_N=4
 [[ "$BUDGET_MINUTES" =~ ^[0-9]+$ ]] || BUDGET_MINUTES=110
@@ -159,6 +162,11 @@ if [ "$OC_RC" -ne 0 ] && [ "$ELAPSED" -lt 60 ] && echo "$ACTIVE_MODEL" | grep -q
 fi
 echo "=== OpenCode finished (mode=${RUN_MODE}, exit=${OC_RC}, elapsed=${ELAPSED}s) ==="
 
+RATE_LIMITED=0
+if grep -qiE 'provider\.free-limit|Free usage limit reached|"status":\s*429|status.: 429' /tmp/opencode-events.jsonl /tmp/opencode-stderr.log 2>/dev/null; then
+  RATE_LIMITED=1
+fi
+
 # 6. Independent Gradle gate
 GRC=0
 : > /tmp/gradle-gate.log
@@ -196,7 +204,21 @@ if [ -f ".github/scripts/verify_invariants.py" ]; then
 fi
 
 # 7. Auto-checkpoint uncommitted files (including updated telemetry dashboard)
-if [ "$REAL_PROGRESS" -eq 1 ] && [ -n "$(git status --porcelain)" ]; then
+if [ "$REAL_PROGRESS" -eq 1 ] && { [ -n "$(git status --porcelain)" ] || [ "$OC_RC" -ne 0 ]; }; then
+  if [ "$OC_RC" -ne 0 ]; then
+    {
+      printf '\n### Auto-Checkpoint Continuity (run %s, oc=%s, rate_limited=%s)\n' "$RUN_ID" "$OC_RC" "$RATE_LIMITED"
+      printf '\nUTC timestamp: %s\n\n' "$(date -u '+%Y-%m-%d %H:%M:%S UTC')"
+      printf 'Files modified/created in this run (top 25 lines):\n```text\n'
+      git diff --stat "$BASE_COMMIT" | head -n 25
+      printf '```\n'
+      if [ -f /tmp/invariant-summary.md ]; then
+        printf '\nInvariant telemetry:\n'
+        grep '^- ' /tmp/invariant-summary.md | head -n 4
+      fi
+      printf '\nNext run: inspect the files listed above and continue the active wave without redoing completed work.\n'
+    } >> HANDOFF.md
+  fi
   git add -A
   git commit -m "chore(opencode-${RUN_MODE}): auto-checkpoint run ${RUN_ID} (oc=${OC_RC}, gradle=${GRC}, cheat=${VRC}) [skip ci]" || true
 fi
@@ -314,42 +336,63 @@ done < <(gh api --paginate "repos/${REPO}/actions/artifacts?per_page=100" \
 echo "Pruned ${PRUNED} old artifact(s)."
 
 # 10. Decide whether to immediately chain the next run (24/7 loop with all safety brakes)
-NEXT_ACTION="waiting-for-3h-cron"
+NEXT_ACTION="waiting-for-hourly-cron"
 REMAINING_WAVES_AFTER="$(grep -c '^- \[ \] \*\*Wave ' WHATS_NOT_BUILT.md 2>/dev/null || echo 1)"
 NEXT_DEPTH=$((CHAIN_DEPTH + 1))
+NEXT_ZERO_STREAK="$ZERO_STREAK"
+DISPATCH_DEPTH="$NEXT_DEPTH"
+WAIT_SECONDS="$COOLDOWN_SECONDS"
 
 if [ -z "${CHAIN_DISPATCH_TOKEN:-}" ]; then
-  NEXT_ACTION="no-chain-token (add CHAIN_DISPATCH_TOKEN secret; 3h cron active)"
+  NEXT_ACTION="no-chain-token (add CHAIN_DISPATCH_TOKEN secret; hourly cron active)"
 elif [ "$BUILDER_PAUSED" = "true" ]; then
   NEXT_ACTION="halted (BUILDER_PAUSED=true)"
 elif [ "$REMAINING_WAVES_AFTER" -eq 0 ]; then
   NEXT_ACTION="completed (all 7 waves done!)"
 elif [ "$NEXT_DEPTH" -gt "$MAX_CHAIN" ]; then
-  NEXT_ACTION="chain-cap-reached (${CHAIN_DEPTH}/${MAX_CHAIN}; resets on next 3h cron)"
-elif [ "$REAL_PROGRESS" -eq 0 ] && [ "$RUN_MODE" = "build" ]; then
-  NEXT_ACTION="zero-progress-brake (0 commits; waiting for 3h cron)"
-elif [ "$ELAPSED" -lt 180 ]; then
-  NEXT_ACTION="fast-exit-brake (${ELAPSED}s < 180s; waiting for 3h cron)"
+  NEXT_ACTION="chain-cap-reached (${CHAIN_DEPTH}/${MAX_CHAIN}; resets on next hourly :17 cron)"
 else
   OPEN_BREAKERS_AFTER="$(gh issue list --state open --label "P0-blocker" --label "opencode-builder" --json number --limit 20 2>/dev/null || echo '[]')"
   BREAKER_AFTER="$(python3 -c 'import sys,json; print(len(json.loads(sys.stdin.read())))' <<< "$OPEN_BREAKERS_AFTER" 2>/dev/null || echo 0)"
   if [ "$BREAKER_AFTER" -ge 2 ]; then
     NEXT_ACTION="circuit-breaker-tripped (${BREAKER_AFTER} open P0-blockers)"
   else
-    echo "=== Cooldown (${COOLDOWN_SECONDS}s) before dispatching chained run ${NEXT_DEPTH}/${MAX_CHAIN} ==="
-    sleep "$COOLDOWN_SECONDS"
-    DISPATCH_CODE="$(curl -s -o /tmp/chain-dispatch.out -w "%{http_code}" \
-      -X POST \
-      -H "Accept: application/vnd.github+json" \
-      -H "Authorization: Bearer ${CHAIN_DISPATCH_TOKEN}" \
-      "https://api.github.com/repos/${REPO}/actions/workflows/opencode-builder.yml/dispatches" \
-      -d "{\"ref\":\"${BRANCH}\",\"inputs\":{\"model\":\"${REQUESTED_MODEL}\",\"budget_minutes\":\"${BUDGET_MINUTES}\",\"chain_depth\":\"${NEXT_DEPTH}\",\"mode\":\"auto\"}}")"
-    if [ "$DISPATCH_CODE" = "204" ]; then
-      NEXT_ACTION="chained-run-${NEXT_DEPTH}-dispatched"
-      echo "=== Dispatched next chained run (depth=${NEXT_DEPTH}/${MAX_CHAIN}) ==="
+    if [ "$RUN_MODE" = "build" ] && { [ "$REAL_PROGRESS" -eq 0 ] || [ "$ELAPSED" -lt 180 ]; }; then
+      NEXT_ZERO_STREAK=$((ZERO_STREAK + 1))
+      if [ "$NEXT_ZERO_STREAK" -gt "$MAX_ZERO_STREAK" ]; then
+        NEXT_ACTION="zero-progress-backoff-exhausted (${NEXT_ZERO_STREAK}/${MAX_ZERO_STREAK}; waiting for hourly :17 cron)"
+      else
+        DISPATCH_DEPTH="$CHAIN_DEPTH"
+        case "$NEXT_ZERO_STREAK" in
+          1) WAIT_SECONDS=900 ;;
+          2) WAIT_SECONDS=1500 ;;
+          *) WAIT_SECONDS=2100 ;;
+        esac
+      fi
     else
-      NEXT_ACTION="chain-dispatch-failed (HTTP ${DISPATCH_CODE}; 3h cron fallback)"
-      echo "::warning::Chain dispatch returned HTTP ${DISPATCH_CODE}: $(cat /tmp/chain-dispatch.out)"
+      NEXT_ZERO_STREAK=0
+      DISPATCH_DEPTH="$NEXT_DEPTH"
+      if [ "$RATE_LIMITED" -eq 1 ]; then
+        WAIT_SECONDS=900
+      fi
+    fi
+
+    if [ "$NEXT_ACTION" = "waiting-for-hourly-cron" ]; then
+      echo "=== Cooldown (${WAIT_SECONDS}s) before dispatching chained run ${DISPATCH_DEPTH}/${MAX_CHAIN} (zero streak ${NEXT_ZERO_STREAK}/${MAX_ZERO_STREAK}) ==="
+      sleep "$WAIT_SECONDS"
+      DISPATCH_CODE="$(curl -s -o /tmp/chain-dispatch.out -w "%{http_code}" \
+        -X POST \
+        -H "Accept: application/vnd.github+json" \
+        -H "Authorization: Bearer ${CHAIN_DISPATCH_TOKEN}" \
+        "https://api.github.com/repos/${REPO}/actions/workflows/opencode-builder.yml/dispatches" \
+        -d "{\"ref\":\"${BRANCH}\",\"inputs\":{\"model\":\"${REQUESTED_MODEL}\",\"budget_minutes\":\"${BUDGET_MINUTES}\",\"chain_depth\":\"${DISPATCH_DEPTH}\",\"zero_streak\":\"${NEXT_ZERO_STREAK}\",\"mode\":\"auto\"}}")"
+      if [ "$DISPATCH_CODE" = "204" ]; then
+        NEXT_ACTION="chained-run-${DISPATCH_DEPTH}-dispatched"
+        echo "=== Dispatched next chained run (depth=${DISPATCH_DEPTH}/${MAX_CHAIN}, zero streak ${NEXT_ZERO_STREAK}/${MAX_ZERO_STREAK}) ==="
+      else
+        NEXT_ACTION="chain-dispatch-failed (HTTP ${DISPATCH_CODE}; hourly :17 cron fallback)"
+        echo "::warning::Chain dispatch returned HTTP ${DISPATCH_CODE}: $(cat /tmp/chain-dispatch.out)"
+      fi
     fi
   fi
 fi
@@ -363,6 +406,8 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     echo "| Mode | \`${RUN_MODE}\` |"
     echo "| Model | \`${ACTIVE_MODEL}\` (cross-model-healing: \`${HEALING_ACTIVE}\`) |"
     echo "| Chain Depth | \`${CHAIN_DEPTH} / ${MAX_CHAIN}\` (Critic every ${CRITIC_EVERY_N}) |"
+    echo "| Rate Limited | \`$([ "$RATE_LIMITED" -eq 1 ] && echo yes || echo no)\` |"
+    echo "| Zero Streak | \`${ZERO_STREAK}/${MAX_ZERO_STREAK}\` |"
     echo "| Elapsed | \`${ELAPSED}s\` (OpenCode exit \`${OC_RC}\`) |"
     echo "| Gates | Gradle \`exit ${GRC}\` · Anti-Cheat \`exit ${VRC}\` |"
     echo "| Commits / Push | \`${AHEAD}\` commits → \`${PUSH_STATUS}\` |"
