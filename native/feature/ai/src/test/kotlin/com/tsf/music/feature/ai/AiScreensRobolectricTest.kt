@@ -1,0 +1,299 @@
+package com.tsf.music.feature.ai
+
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
+import com.tsf.music.core.model.ListeningStats
+import com.tsf.music.core.model.PlayCountEntry
+import com.tsf.music.core.model.TopArtist
+import com.tsf.music.core.model.Track
+import com.tsf.music.core.model.TrackSource
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/**
+ * Compose/Robolectric screen locks for the Wave 6b `:feature:ai`
+ * screens. These drive the real composables against `:core:model`
+ * interfaces (no shipped logic is mocked) and pin the F-invariant
+ * visible copy + callbacks.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33])
+class AiScreensRobolectricTest {
+
+    @get:Rule
+    val compose = createComposeRule()
+
+    @Test
+    fun premiumScreenRendersHonestCopyAndWiresActions() {
+        val toasts = mutableListOf<String>()
+        var statsOpened = 0
+        compose.setContent {
+            PremiumScreen(
+                onBack = {},
+                onOpenStats = { statsOpened += 1 },
+                onToast = { toasts.add(it) },
+            )
+        }
+        compose.onNodeWithText(PremiumSpec.HONEST_COPY).assertExists()
+        compose.onNodeWithText("Ad-free music, forever").assertExists()
+        compose.onNodeWithText("Full 320 kbps audio on every track").assertExists()
+        compose.onNodeWithTag("premium-cta").performScrollTo().performClick()
+        assertEquals(listOf(PremiumSpec.CTA_TOAST), toasts)
+        compose.onNodeWithTag("premium-sound-btn").performScrollTo().performClick()
+        assertEquals(1, statsOpened)
+    }
+
+    @Test
+    fun wireScreenShowsPipelineAndChecksKillSwitchFreshAtPress() {
+        val runs = mutableListOf<String>()
+        val journeys = mutableListOf<MoodJourneySpec>()
+        val toasts = mutableListOf<String>()
+        val state = mutableStateOf(WireUiState(busy = true, stage = 1, recsOff = true))
+        compose.setContent {
+            MindbeatWireScreen(
+                state = state.value,
+                onRun = { runs.add(it) },
+                onMoodJourney = { journeys.add(it) },
+                onToast = { toasts.add(it) },
+            )
+        }
+        compose.onNodeWithText(WireSpec.KICKER).assertExists()
+        compose.onNodeWithText("UNDERSTANDING YOUR VIBE").assertExists()
+        compose.onNodeWithText("HUNTING THE CATALOG").assertExists()
+        compose.runOnIdle { state.value = state.value.copy(busy = false) }
+        compose.onNodeWithTag("wire-send").performClick()
+        assertEquals(WireSpec.EMPTY_PROMPT_TOAST, toasts.last())
+
+        compose.onNodeWithTag("wire-idea-1").performClick()
+        assertEquals(listOf("Punjabi gym bangers"), runs)
+
+        compose.onNodeWithTag("journey-anxious").performScrollTo().performClick()
+        assertTrue(journeys.isEmpty())
+        assertEquals(WireSpec.MOOD_JOURNEY_BRAIN_OFF, toasts.last())
+    }
+
+    @Test
+    fun tasteScreenBlendHonestStatusesAndExport() {
+        val toasts = mutableListOf<String>()
+        val sharedCodes = mutableListOf<String>()
+        val blends = mutableListOf<TasteBlend>()
+        val exports = mutableListOf<String>()
+        val boosted = mutableListOf<String>()
+        val muted = mutableListOf<Pair<String, Boolean>>()
+        val dna = TasteDna(
+            version = 1,
+            artists = listOf(
+                DnaWeight("arijit singh", 4.0),
+                DnaWeight("pritam", 2.0),
+                DnaWeight("dua lipa", 1.0),
+            ),
+            genres = listOf(DnaWeight("bollywood", 3.0)),
+            energy = 0.62,
+            valence = 0.48,
+            at = 0L,
+        )
+        val profile = TasteProfileUi(
+            sessionCount = 3,
+            artistCount = 3,
+            epsilon = 0.25,
+            artists = listOf(
+                ArtistWeightUi("arijit singh", 4.0),
+                ArtistWeightUi("pritam", 2.0),
+            ),
+            genres = listOf(WeightPillUi("bollywood", 3.0)),
+            languages = listOf(WeightPillUi("hindi", 2.0)),
+            daypart = mapOf(
+                TasteSpec.daypartKey("night") to DaypartCellUi(listOf("arijit singh"), 0.42, 2),
+            ),
+            mutedArtists = setOf("pritam"),
+        )
+        compose.setContent {
+            TasteScreen(
+                state = TasteUiState(profile = profile, myDna = dna),
+                onBack = {},
+                onShareCode = { sharedCodes.add(it) },
+                onBlendCreated = { blends.add(it) },
+                onBoostArtist = { boosted.add(it) },
+                onToggleMute = { artist, wasMuted -> muted.add(artist to wasMuted) },
+                onExportJson = { exports.add(it) },
+                onToast = { toasts.add(it) },
+            )
+        }
+        compose.onNodeWithTag("muted-tag-pritam").assertExists()
+        compose.onNodeWithTag("boost-arijit singh").performScrollTo().performClick()
+        assertEquals(listOf("arijit singh"), boosted)
+        compose.onNodeWithTag("mute-pritam").performScrollTo().performClick()
+        assertEquals(listOf("pritam" to true), muted)
+
+        compose.onNodeWithTag("share-dna-btn").performScrollTo().performClick()
+        assertEquals(1, sharedCodes.size)
+        assertEquals(dna, decodeTasteDna(sharedCodes.first()))
+
+        compose.onNodeWithTag("taste-dna-input").performScrollTo().performTextInput("garbage!!!")
+        compose.onNodeWithTag("create-blend-btn").performScrollTo().performClick()
+        assertEquals(TasteDnaActions.BAD_CODE, toasts.last())
+        assertTrue(blends.isEmpty())
+
+        compose.onNodeWithTag("taste-export").performScrollTo().performClick()
+        assertEquals(1, exports.size)
+        assertTrue(exports.first().contains("\"v\":1"))
+        assertTrue(exports.first().contains("\"artists\""))
+        assertFalse(exports.first().contains("trackId"))
+    }
+
+    private fun statsFixture(): ListeningStats = ListeningStats(
+        totalPlays = 42,
+        distinctTracks = 17,
+        topArtists = listOf(
+            TopArtist("arijit singh", 12),
+            TopArtist("pritam", 5),
+        ),
+        topTracks = listOf(
+            PlayCountEntry(
+                track = Track(
+                    id = "t1",
+                    title = "Kesariya",
+                    artist = "Arijit Singh",
+                    artwork = "",
+                    duration = 240.0,
+                    source = TrackSource.SAAVN,
+                ),
+                count = 8,
+                lastAt = 1_000L,
+            ),
+        ),
+        minutesEstimate = 125.0,
+    )
+
+    private fun summaryFixture(): RewindSummaryUi = RewindSummaryUi(
+        streams = 1234,
+        minutes = 5678,
+        topArtist = RewindPersonUi("Arijit Singh", 120),
+        topTrack = RewindTrackUi("Kesariya", "Arijit Singh", 90),
+        midnight = RewindTrackUi("Tum Hi Ho", "Arijit Singh", 12),
+        aura = RewindAuraUi("GOLDEN_HOUR", 0.8, 0.7),
+        streakDays = 3,
+        streakEndTs = 1_772_000_000_000L,
+    )
+
+    @Test
+    fun statsScreenRendersRewindRadarClockAndWires() {
+        val rewindShares = mutableListOf<String>()
+        val radarShares = mutableListOf<String>()
+        var tasteOpened = 0
+        var playedTrack = -1
+        val byHour = MutableList(24) { 0 }
+        byHour[0] = 5
+        byHour[12] = 10
+        byHour[23] = 2
+        val state = StatsUiState(
+            stats = statsFixture(),
+            rewind = RewindUiState.Summary(summaryFixture()),
+            radar = RadarAxesUi(0.9, 0.8, 0.7, 0.6, 0.5, 0.4),
+            byHour = byHour,
+            streakDays = 3,
+            skipRate = 0.12,
+            sessionCount = 4,
+        )
+        compose.setContent {
+            StatsScreen(
+                state = state,
+                onBack = {},
+                onOpenTaste = { tasteOpened += 1 },
+                onShareRewind = { rewindShares.add(it) },
+                onShareRadar = { radarShares.add(it) },
+                onPlayTrack = { playedTrack = it },
+            )
+        }
+        compose.onNodeWithText(StatsSpec.WINDOW_LABEL).assertExists()
+        compose.onNodeWithText("THE HEADLINER").assertExists()
+        compose.onNodeWithText(StatsSpec.streakLine(3, 0.12, 4)).assertExists()
+        compose.onNodeWithTag("taste-radar").assertExists()
+        compose.onNodeWithContentDescription("TROPHY #1").assertExists()
+        compose.onNodeWithTag("listening-clock").assertExists()
+        compose.onNodeWithTag("clock-bar-12").assertExists()
+
+        compose.onNodeWithTag("radar-share").performScrollTo().performClick()
+        assertEquals(
+            listOf(RadarAxesUi(0.9, 0.8, 0.7, 0.6, 0.5, 0.4).shareText()),
+            radarShares,
+        )
+        compose.onNodeWithTag("rewind-share-0").performScrollTo().performClick()
+        assertTrue(rewindShares.single().startsWith("MY MONTH IN MUSIC · TSF REWIND"))
+        compose.onNodeWithTag("top-track-0").performScrollTo().performClick()
+        assertEquals(0, playedTrack)
+        compose.onNodeWithTag("stats-dna-entry").performScrollTo().performClick()
+        assertEquals(1, tasteOpened)
+    }
+
+    @Test
+    fun statsRewindTriStateKeepsUnavailableDistinctFromEmpty() {
+        val rewind = mutableStateOf<RewindUiState>(RewindUiState.Unavailable)
+        val radar = mutableStateOf<RadarAxesUi?>(null)
+        compose.setContent {
+            StatsScreen(
+                state = StatsUiState(
+                    stats = statsFixture(),
+                    rewind = rewind.value,
+                    radar = radar.value,
+                ),
+                onBack = {},
+            )
+        }
+        compose.onNodeWithTag("rewind-unavailable").assertExists()
+        compose.onNodeWithTag("rewind-empty").assertDoesNotExist()
+        compose.onNodeWithText(StatsSpec.RADAR_EMPTY_UNAVAILABLE).assertExists()
+
+        compose.runOnIdle {
+            rewind.value = RewindUiState.Empty
+            radar.value = RadarAxesUi(0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+        }
+        compose.onNodeWithTag("rewind-empty").assertExists()
+        compose.onNodeWithTag("rewind-unavailable").assertDoesNotExist()
+        compose.onNodeWithText(StatsSpec.REWIND_EMPTY_TITLE).assertExists()
+        compose.onNodeWithText(StatsSpec.RADAR_EMPTY_COLD).assertExists()
+    }
+
+    @Test
+    fun genreExplorerBubblesAreClickable() {
+        val played = mutableListOf<String>()
+        compose.setContent {
+            GenreExplorerScreen(
+                onBack = {},
+                onPlayGenre = { played.add(it) },
+            )
+        }
+        compose.onNodeWithText("GENRE EXPLORER").assertExists()
+        compose.onNodeWithTag("genre-map").assertExists()
+        compose.onNodeWithTag("genre-bollywood").assertExists().performClick()
+        assertEquals(listOf("bollywood"), played)
+        compose.onNodeWithTag("genre-metal").assertExists()
+    }
+
+    @Test
+    fun aiScreenDeepLinksToWireWithBack() {
+        var backs = 0
+        compose.setContent {
+            AiScreen(
+                state = WireUiState(),
+                onBack = { backs += 1 },
+            )
+        }
+        compose.onNodeWithText(WireSpec.KICKER).assertIsDisplayed()
+        compose.onNodeWithTag("ai-back").performClick()
+        assertEquals(1, backs)
+    }
+}
