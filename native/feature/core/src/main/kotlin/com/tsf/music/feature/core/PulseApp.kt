@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -529,10 +531,15 @@ fun PulseApp(modifier: Modifier = Modifier) {
     val activeShown = uiState.active ?: uiState.optimistic
     val top = overlays.lastOrNull()
 
-    Box(modifier = modifier.fillMaxSize().background(PulseColors.paper)) {
+    BoxWithConstraints(modifier = modifier.fillMaxSize().background(PulseColors.paper)) {
+        val windowSizeClass = pulseWindowSizeClass(maxWidth, maxHeight)
+        val wideLayout = windowSizeClass.isWideLayout()
         if (top == null) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            PulseShellLayout(
+                wide = wideLayout,
+                current = tab,
+                onSelect = { tab = it },
+            ) {
                     when (tab) {
                         PulseTab.HOME -> HomeScreen(
                             data = DemoCatalog.homeData.copy(
@@ -618,11 +625,6 @@ fun PulseApp(modifier: Modifier = Modifier) {
                         )
                     }
                 }
-                PulseTabBar(
-                    current = tab,
-                    onSelect = { tab = it },
-                )
-            }
 
             if (activeShown != null) {
                 MiniPlayer(
@@ -639,7 +641,14 @@ fun PulseApp(modifier: Modifier = Modifier) {
                     onNext = { controller.next() },
                     modifier = Modifier
                         .align(Alignment.BottomStart)
-                        .padding(bottom = MiniSpec.FLOAT_BOTTOM_OFFSET_DP.dp),
+                        .padding(start = if (wideLayout) PulseAdaptiveSpec.NAV_RAIL_WIDTH_DP.dp else 0.dp)
+                        .padding(
+                            bottom = if (wideLayout) {
+                                PulseAdaptiveSpec.WIDE_BOTTOM_OFFSET_DP.dp
+                            } else {
+                                MiniSpec.FLOAT_BOTTOM_OFFSET_DP.dp
+                            },
+                        ),
                 )
             }
         } else {
@@ -780,6 +789,90 @@ fun PulseApp(modifier: Modifier = Modifier) {
 }
 
 @Composable
+private fun PulseShellLayout(
+    wide: Boolean,
+    current: PulseTab,
+    onSelect: (PulseTab) -> Unit,
+    content: @Composable () -> Unit,
+) {
+    if (wide) {
+        Row(modifier = Modifier.fillMaxSize()) {
+            PulseNavRail(current = current, onSelect = onSelect)
+            Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                content()
+            }
+        }
+    } else {
+        Column(modifier = Modifier.fillMaxSize()) {
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                content()
+            }
+            PulseTabBar(
+                current = current,
+                onSelect = onSelect,
+            )
+        }
+    }
+}
+
+@Composable
+private fun PulseNavRail(
+    current: PulseTab,
+    onSelect: (PulseTab) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .width(PulseAdaptiveSpec.NAV_RAIL_WIDTH_DP.dp)
+            .fillMaxHeight()
+            .background(PulseColors.paper)
+            .border(2.dp, PulseColors.ink)
+            .testTag("pulse-nav-rail")
+            .padding(vertical = 18.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        PulseTab.entries.forEach { tab ->
+            val active = tab == current
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(64.dp)
+                    .testTag("tab-${tab.name.lowercase()}")
+                    .clickable { onSelect(tab) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = tab.glyph,
+                        color = if (active) PulseColors.ink else PulseColors.ink40,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center,
+                    )
+                    MonoText(
+                        text = tab.label,
+                        size = 8.5.sp,
+                        bold = true,
+                        color = if (active) PulseColors.ink else PulseColors.ink40,
+                        letterSpacing = 1.4.sp,
+                        modifier = Modifier.padding(top = 3.dp),
+                    )
+                }
+                if (active) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .width(5.dp)
+                            .height(5.dp)
+                            .background(PulseColors.orange),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun PulseTabBar(
     current: PulseTab,
     onSelect: (PulseTab) -> Unit,
@@ -790,7 +883,8 @@ private fun PulseTabBar(
             .background(PulseColors.ink)
             .border(2.dp, PulseColors.ink)
             .navigationBarsPadding()
-            .height(62.dp),
+            .height(62.dp)
+            .testTag("pulse-tab-bar"),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         PulseTab.entries.forEach { tab ->
