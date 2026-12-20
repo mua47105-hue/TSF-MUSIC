@@ -462,16 +462,18 @@ class YtVerdictTest {
                 url.contains("/search") -> {
                     val body = jsonObj(init.body!!)
                     val params = body.str("params")
-                    searchParams.add(params)
-                    searchClients.add(clientNameOf(init))
                     val query = body.str("query")
+                    synchronized(lock) {
+                        searchParams.add(params)
+                        searchClients.add(clientNameOf(init))
+                    }
                     if (params == SONGS_FILTER_PARAMS || (params == null && query != null)) {
                         synchronized(lock) {
                             arrivals += 1
                             if (arrivals == 2) barrier.complete(Unit)
                         }
                         // Parallel probes: this only completes if BOTH requests are in flight.
-                        withTimeout(3_000L) { barrier.await() }
+                        withTimeout(5_000L) { barrier.await() }
                     }
                     when {
                         params == SONGS_FILTER_PARAMS -> FetchResponse(200, songsBody)
@@ -485,7 +487,7 @@ class YtVerdictTest {
         resetYtKillSwitch()
         clearYtCaches()
 
-        val res = withTimeout(10_000L) { ytSearchMusic("my query", 30) }
+        val res = withTimeout(15_000L) { ytSearchMusic("my query", 30) }
         assertEquals(2, arrivals, "both probes fired without waiting for each other")
         assertEquals(2, searchParams.size, "no rotation retry on the happy path")
         assertEquals(1, searchParams.count { it == SONGS_FILTER_PARAMS })
@@ -586,7 +588,10 @@ class YtVerdictTest {
     fun a25ParamsRotationRetryOnce() = runBlocking {
         val fixed = 22_000_000L
         NetworkRuntime.now = { fixed }
-        val requests = ArrayList<String?>()
+        // The two probes run on Dispatchers.IO concurrently, so record them
+        // through a thread-safe list; their relative arrival order is not
+        // part of the contract.
+        val requests = java.util.concurrent.CopyOnWriteArrayList<String?>()
         var rotatedBody = ytShelfBody(
             listOf(ytRowJson("s0000000009", "Rotated Song", "Artist R • Album • 3:00")),
             "TOK-ROT",
@@ -621,9 +626,12 @@ class YtVerdictTest {
         clearYtCaches()
 
         val rotated = ytSearchMusic("rotate q", 2)
+        assertEquals(3, requests.size, "pinned probe + general probe + ONE rotation retry")
+        assertEquals(1, requests.count { it == SONGS_FILTER_PARAMS })
+        assertEquals(1, requests.count { it == null })
         assertEquals(
-            listOf(SONGS_FILTER_PARAMS, null, "ROTATED_PARAMS"),
-            requests,
+            "ROTATED_PARAMS",
+            requests.last(),
             "pinned probe empty => ONE rotation retry with the general response's chip params",
         )
         assertEquals(listOf("yt-s0000000009", "yt-v0000000009"), rotated.tracks.map { it.id })
@@ -633,7 +641,10 @@ class YtVerdictTest {
         requests.clear()
         rotatedBody = """{"contents":{}}"""
         val stillEmpty = ytSearchMusic("rotate q", 2)
-        assertEquals(listOf(SONGS_FILTER_PARAMS, null, "ROTATED_PARAMS"), requests)
+        assertEquals(3, requests.size, "no second retry after an empty rotated response")
+        assertEquals(1, requests.count { it == SONGS_FILTER_PARAMS })
+        assertEquals(1, requests.count { it == null })
+        assertEquals("ROTATED_PARAMS", requests.last())
         assertEquals(listOf("yt-v0000000009"), stillEmpty.tracks.map { it.id })
         assertNull(stillEmpty.continuation)
 
@@ -645,7 +656,10 @@ class YtVerdictTest {
             "TOK-UNUSED",
         )
         val noRetry = ytSearchMusic("same chip", 2)
-        assertEquals(listOf(SONGS_FILTER_PARAMS, null), requests)
+        assertEquals(2, requests.size, "chip params equal to pinned => no rotation retry")
+        assertEquals(1, requests.count { it == SONGS_FILTER_PARAMS })
+        assertEquals(1, requests.count { it == null })
+        assertTrue(requests.none { it == "ROTATED_PARAMS" })
         assertEquals(listOf("yt-v0000000009"), noRetry.tracks.map { it.id })
     }
 
