@@ -16,6 +16,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import com.tsf.music.core.mindbeat.ListenRecord
 import com.tsf.music.core.mindbeat.TasteProfile
@@ -353,6 +354,121 @@ class AiScreensRobolectricTest {
      * F12: the daypart matrix measures its real window width and re-chunks the
      * five cells (3 columns at 1000dp, 1 column at 360dp) without a remount.
      */
+    @Test
+    fun F22TastePressableScaleCardsCompressAndRestore() {
+        val toasts = mutableListOf<String>()
+        val profile = TasteProfileUi(
+            sessionCount = 1,
+            artistCount = 0,
+            epsilon = 0.25,
+            artists = emptyList(),
+            genres = emptyList(),
+            languages = emptyList(),
+            daypart = emptyMap(),
+        )
+        compose.setContent {
+            TasteScreen(
+                state = TasteUiState(profile = profile),
+                onBack = {},
+                onToast = { toasts.add(it) },
+            )
+        }
+        val export = compose.onNodeWithTag("taste-export").performScrollTo()
+        assertEquals(
+            "unpressed PressableScale starts at 1.0",
+            1f,
+            export.fetchSemanticsNode().config[PressScaleSemanticsKey],
+            0.001f,
+        )
+
+        compose.mainClock.autoAdvance = false
+        export.performTouchInput { down(center) }
+        compose.mainClock.advanceTimeBy(1_000)
+        val pressedScale = export.fetchSemanticsNode().config[PressScaleSemanticsKey]
+        assertEquals("press must settle at 0.965", 0.965f, pressedScale, 0.001f)
+
+        export.performTouchInput { up() }
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.mainClock.autoAdvance = true
+        compose.waitForIdle()
+        assertEquals(
+            "release must spring back to 1.0",
+            1f,
+            export.fetchSemanticsNode().config[PressScaleSemanticsKey],
+            0.01f,
+        )
+        assertEquals(TasteSpec.EXPORT_FAIL_MSG, toasts.last())
+    }
+
+    /**
+     * F22: the 34dp artist boost/mute actions are PressableScale surfaces
+     * (TS `styles.miniBtn`), compress on press, restore on release, and are
+     * disabled while the screen is busy.
+     */
+    @Test
+    fun F22TasteArtistMiniActionsArePressableScaleSurfaces() {
+        val boosted = mutableListOf<String>()
+        val muted = mutableListOf<Pair<String, Boolean>>()
+        val toasts = mutableListOf<String>()
+        val profile = TasteProfileUi(
+            sessionCount = 2,
+            artistCount = 1,
+            epsilon = 0.25,
+            artists = listOf(ArtistWeightUi("arijit singh", 2.0)),
+            genres = emptyList(),
+            languages = emptyList(),
+            daypart = emptyMap(),
+        )
+        var busy by mutableStateOf(false)
+        compose.setContent {
+            TasteScreen(
+                state = TasteUiState(profile = profile, busy = busy),
+                onBack = {},
+                onBoostArtist = { boosted.add(it) },
+                onToggleMute = { artist, wasMuted -> muted.add(artist to wasMuted) },
+                onToast = { toasts.add(it) },
+            )
+        }
+
+        val boost = compose.onNodeWithTag("boost-arijit singh").performScrollTo()
+        val mute = compose.onNodeWithTag("mute-arijit singh").performScrollTo()
+        assertEquals(1f, boost.fetchSemanticsNode().config[PressScaleSemanticsKey], 0.001f)
+        assertEquals(1f, mute.fetchSemanticsNode().config[PressScaleSemanticsKey], 0.001f)
+
+        compose.mainClock.autoAdvance = false
+        boost.performTouchInput { down(center) }
+        compose.mainClock.advanceTimeBy(1_000)
+        assertEquals(
+            "artist boost must settle at 0.965",
+            0.965f,
+            boost.fetchSemanticsNode().config[PressScaleSemanticsKey],
+            0.001f,
+        )
+        boost.performTouchInput { up() }
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.mainClock.autoAdvance = true
+        compose.waitForIdle()
+        assertEquals(
+            "release must spring back to 1.0",
+            1f,
+            boost.fetchSemanticsNode().config[PressScaleSemanticsKey],
+            0.01f,
+        )
+        assertEquals(listOf("arijit singh"), boosted)
+        assertEquals("Arijit Singh boosted", toasts.last())
+
+        compose.onNodeWithTag("mute-arijit singh").performScrollTo().performClick()
+        assertEquals(listOf("arijit singh" to false), muted)
+        assertEquals("Arijit Singh muted", toasts.last())
+
+        compose.runOnIdle { busy = true }
+        compose.waitForIdle()
+        compose.onNodeWithTag("boost-arijit singh").assertIsNotEnabled()
+        compose.onNodeWithTag("mute-arijit singh").assertIsNotEnabled()
+        compose.onNodeWithTag("boost-arijit singh").performClick()
+        assertEquals("disabled boost must not fire", listOf("arijit singh"), boosted)
+    }
+
     @Test
     fun F12TasteDaypartMatrixUsesWindowWidthAdaptiveColumns() {
         val profile = TasteProfileUi(

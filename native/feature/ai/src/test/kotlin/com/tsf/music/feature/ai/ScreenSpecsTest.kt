@@ -427,6 +427,16 @@ class ScreenSpecsTest {
     // ── F22 Taste surface literals ──────────────────────────────────────
 
     @Test
+    @DisplayName("F22: PressableScale press compression is 0.965 over 110ms and never scales when disabled")
+    fun tastePressableScaleSpec() {
+        assertEquals(0.965f, PressScaleSpec.SCALE_TO)
+        assertEquals(110, PressScaleSpec.PRESS_IN_MS)
+        assertEquals(0.965f, PressScaleSpec.target(pressed = true))
+        assertEquals(1f, PressScaleSpec.target(pressed = false))
+        assertEquals(1f, PressScaleSpec.target(pressed = true, enabled = false))
+    }
+
+    @Test
     @DisplayName("F22: Taste DNA surface carries the 7-code reason vocabulary and blend copy")
     fun tasteSurfaceLiterals() {
         assertEquals(7, TasteSpec.REASON_CODES.size)
