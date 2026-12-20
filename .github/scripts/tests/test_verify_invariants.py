@@ -117,21 +117,23 @@ def junit_xml(cases):
     ("FailTest", "B2: should fail", "fail"),
     ("SkipTest", "D1: skipped", "skip"),
     ("RevTest", "A33: webview minter", "pass"),
+    ("UnwiredTest", "F18: search screen", "pass"),
 ]))
 # same (classname,name) in a second XML (Android `test` + `testDebugUnitTest` duplication)
 tr2 = nd / "core" / "demo" / "build" / "test-results" / "test"
 tr2.mkdir(parents=True, exist_ok=True)
 (tr2 / "TEST-a.xml").write_text(junit_xml([("FooTest", "A1: decrypt works", "pass")]))
 
-canonical = {"A1", "A47", "B2", "C1", "C3", "D1", "A33", "G8"}
+canonical = {"A1", "A47", "B2", "C1", "C3", "D1", "A33", "G8", "F18"}
 res = vi.parse_junit_results(nd, canonical)
-check_eq("deduped total (5 unique cases)", 5, res["total"])
+check_eq("deduped total (6 unique cases)", 6, res["total"])
 check_eq("failed counted", 1, res["failed"])
 check_eq("skipped counted", 1, res["skipped"])
-check_eq("passed = total-failed-skipped", 3, res["passed"])
-check_eq("verified IDs exclude failed/skipped/reverted", ["A1", "C1"], res["verified_ids"])
+check_eq("passed = total-failed-skipped", 4, res["passed"])
+check_eq("verified IDs exclude failed/skipped/reverted", ["A1", "A33", "C1"], res["verified_ids"])
 check("C3 trailing-slash NOT credited", "C3" not in res["verified_ids"])
-check("A33 REVERTED_IDS exclusion", "A33" not in res["verified_ids"])
+check("A33 restored and credited", "A33" in res["verified_ids"])
+check("F18 unverified exclusion (#28)", "F18" not in res["verified_ids"])
 
 # ---------------- build_summary_md / make_bar ----------------
 print("== build_summary_md / make_bar ==")

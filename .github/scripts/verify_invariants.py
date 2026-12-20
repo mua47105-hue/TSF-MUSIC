@@ -35,19 +35,18 @@ APK_RELEASE_URL = "https://github.com/mua47105-hue/TSF-MUSIC/releases/tag/nightl
 START_MARKER = "<!-- TELEMETRY:START -->"
 END_MARKER = "<!-- TELEMETRY:END -->"
 
-# Audit-reverted IDs (AUDIT_LOG.md @ 2f31996). A passing display name alone is
-# NOT evidence: these IDs remain uncounted until the owning module ships real
-# Kotlin code AND a lock test exercising the full clause. Remove an ID from
-# this set only in the same commit that restores its [x] in WHATS_NOT_BUILT.md.
-# Restored 2026-12-19 with the Android-library migration (P0 #3): E1/E3/E4/
-# E5/E8/E9/E12 now have full Kotlin implementations + lock tests on the real
-# Android SQLite backend, and A47 has real boot wiring. C3 was restored with
-# real blame splits. G8 was restored 2026-12-20 with real defensive-parse lock
-# tests in network/audio/database/mindbeat (#11). A33 was restored 2026-12-20
-# after the hidden WebView host + BotGuard minter landed (e4b5744) with real
-# bridge/host tests; the #29 dead-page cache bypass is fixed by its regression
-# lock. No audit-reverted IDs remain.
-REVERTED_IDS: set[str] = set()
+# IDs that must NOT be credited from a passing display name because the full
+# clause has not shipped real Kotlin behavior yet. A passing name alone is NOT
+# evidence: remove an ID only in the same commit that ships the missing
+# behavior + lock test and restores its [x] in WHATS_NOT_BUILT.md.
+# All audit-reverted IDs are restored: E1/E3/E4/E5/E8/E9/E12/A47 (2026-12-19
+# Android migration), C3 (blame splits), G8 (2026-12-20 defensive-parse locks),
+# and A33 (WebView/minter host e4b5744 + #29 dead-page liveness guard).
+# F18 (#28 P1): Search UI layout/source locks and mislabeled Concert tests
+# carry F18 names, but the shipped Index tab still substring-filters the local
+# 8-track DemoCatalog — searchMusicV2/verifyLyrics/prefetch/seatbelt/FTS/page-2
+# are unwired, so the full F18 clause is NOT verified yet.
+REVERTED_IDS: set[str] = {"F18"}
 
 
 def load_canonical_invariants(doc_path: Path) -> set[str]:
