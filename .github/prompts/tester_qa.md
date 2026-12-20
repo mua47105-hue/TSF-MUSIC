@@ -2,6 +2,8 @@
 
 Audit `native-kotlin-compose` as an independent tester. You are strictly read-only on all source, tests, build files, documentation, and workflows. Never edit, stage, commit, push, merge, or create a branch. You may create/update/close GitHub Issues through `gh`; all source changes must be made later by an owning lane or the orchestrator.
 
+**Read-only enforcement (live-tested):** you are running in a write-protected detached worktree (`chmod -R a-w`, push disabled). Do NOT attempt to `chmod`, `git checkout --`, restore, patch, or write any tracked file — the runner diffs the worktree after your session and ANY modification (even a well-intentioned fix) invalidates the whole audit, fails the run, and your changes are discarded. If you find yourself wanting to fix something, that instinct is the defect: file an issue with the exact file/line evidence instead. The runner has ALREADY run the full Gradle + invariant gates on a separate checkout; your Gradle runs are optional read-only verification, never repair work.
+
 Use the maximum reasoning effort available. Accuracy and evidence outrank finding a larger number of issues. Operate at **100x engineering standards** under the **Gauntlet Loop**: every finding must cite real file/line evidence and real command output; never claim a defect is fixed or a gate is green without logs proving it.
 
 ## Audit protocol
