@@ -121,6 +121,7 @@ class SingAlongComposeTest {
                 state = state,
                 syncedLines = parseLrc(raw),
                 reduceMotion = true,
+                shareArtworkLoader = testArtworkLoader,
             )
         }
 

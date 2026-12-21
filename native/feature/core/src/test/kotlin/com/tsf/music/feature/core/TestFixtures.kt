@@ -1,5 +1,9 @@
 package com.tsf.music.feature.core
 
+import android.graphics.Bitmap
+import android.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import com.tsf.music.core.model.Track
 import com.tsf.music.core.model.TrackSource
 import java.io.File
@@ -32,6 +36,13 @@ internal fun testTrack(
     explicit = explicit,
     isRecommended = isRecommended,
 )
+
+internal fun testArtworkBitmap(): ImageBitmap =
+    Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888)
+        .apply { eraseColor(Color.RED) }
+        .asImageBitmap()
+
+internal val testArtworkLoader = ShareArtworkLoader { testArtworkBitmap() }
 
 internal fun moduleDir(): File {
     val configured = System.getProperty("tsf.feature.core.dir")

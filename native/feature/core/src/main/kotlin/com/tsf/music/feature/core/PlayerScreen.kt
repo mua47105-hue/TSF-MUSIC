@@ -139,6 +139,7 @@ fun PlayerScreen(
      * OS share chooser; tests/hosts may inject a fake.
      */
     shareHost: PlayerShareHost? = null,
+    shareArtworkLoader: ShareArtworkLoader = HttpShareArtworkLoader,
     onCast: () -> Unit = {},
     onSave: () -> Unit = {},
     onArmFocus: (Int) -> Unit = { controller.armFocus(it) },
@@ -268,6 +269,7 @@ fun PlayerScreen(
             active = shown,
             lyricLine = shareLine,
             onArtworkSettled = { shareArtworkSettled = it },
+            artworkLoader = shareArtworkLoader,
             modifier = Modifier
                 .clearAndSetSemantics {}
                 .offset { IntOffset(-10_000, 0) }

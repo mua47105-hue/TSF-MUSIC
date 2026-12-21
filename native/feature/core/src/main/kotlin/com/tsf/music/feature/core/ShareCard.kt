@@ -5,10 +5,12 @@ import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Rect
 import android.net.Uri
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -26,13 +28,20 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -46,9 +55,14 @@ import com.tsf.music.core.designsystem.PulseColors
 import com.tsf.music.core.designsystem.PulseFonts
 import com.tsf.music.core.designsystem.hardShadow
 import com.tsf.music.core.model.Track
+import com.tsf.music.core.network.NetworkRuntime
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
 
 /**
  * PULSE share artifact — pure spec + Compose card + capture/handoff
@@ -69,6 +83,7 @@ enum class ShareOutcome { CARD, TEXT, CANCEL }
 
 object ShareSpec {
     const val CARD_TAG = "share-card"
+    const val ART_TAG = "share-artwork"
     const val CARD_SIZE_DP = 540
     const val CARD_BORDER_DP = 3
     const val CARD_PADDING_DP = 24
@@ -113,6 +128,7 @@ object ShareSpec {
     const val FILE_DIR = "share"
     const val SETTLE_POLL_MS = 120L
     const val SETTLE_TIMEOUT_MS = 2000L
+    const val ARTWORK_TIMEOUT_MS = 5_000
     const val MIME_PNG = "image/png"
     const val MIME_TEXT = "text/plain"
     const val DIALOG_TITLE = "TSF MUSIC"
@@ -239,6 +255,40 @@ suspend fun shareNowPlaying(
 }
 
 /**
+ * Loads cover art for the share card. Production uses [HttpShareArtworkLoader]
+ * over the real artwork URL; tests inject a deterministic loader to lock
+ * load-success / load-failure settle ordering.
+ */
+fun interface ShareArtworkLoader {
+    suspend fun load(url: String): ImageBitmap?
+}
+
+/** Real HTTP + BitmapFactory artwork loader matching the TS `<Image uri>`. */
+object HttpShareArtworkLoader : ShareArtworkLoader {
+    override suspend fun load(url: String): ImageBitmap? = withContext(Dispatchers.IO) {
+        var connection: HttpURLConnection? = null
+        try {
+            connection = (URL(url).openConnection() as? HttpURLConnection) ?: return@withContext null
+            connection.requestMethod = "GET"
+            connection.connectTimeout = ShareSpec.ARTWORK_TIMEOUT_MS
+            connection.readTimeout = ShareSpec.ARTWORK_TIMEOUT_MS
+            connection.setRequestProperty("Accept", "image/jpeg,image/png,image/webp")
+            if (connection.responseCode !in 200..299) return@withContext null
+            connection.inputStream.use { input ->
+                BitmapFactory.decodeStream(input)?.asImageBitmap()
+            }
+        } catch (c: CancellationException) {
+            throw c
+        } catch (t: Throwable) {
+            NetworkRuntime.bestEffortFailure("share.artwork", t)
+            null
+        } finally {
+            connection?.disconnect()
+        }
+    }
+}
+
+/**
  * Off-screen 540×540 PULSE share card (`src/share/ShareCard.tsx`): paper
  * canvas, ink frame, mono kickers, artwork-owned middle, the exact synced
  * line right now, fitted Archivo Black title, artist, rule + provenance.
@@ -249,16 +299,31 @@ fun ShareCard(
     lyricLine: String?,
     modifier: Modifier = Modifier,
     onArtworkSettled: (Boolean) -> Unit = {},
+    artworkLoader: ShareArtworkLoader = HttpShareArtworkLoader,
 ) {
     val line = remember(lyricLine) { ShareSpec.sanitizeLyricLine(lyricLine) }
     val title = remember(active?.title) { (active?.title ?: "").trim() }
     val artist = remember(active?.artist) { (active?.artist ?: "").trim() }
     val titleSize = remember(title) { ShareSpec.fitTitleSize(title) }
-    val hasArtwork = !active?.artwork.isNullOrBlank()
+    val artworkUrl = active?.artwork?.takeIf { it.isNotBlank() }
+    val hasArtwork = artworkUrl != null
     val palette = remember(active?.id) { PaletteEngine.fallbackPalette(active?.id ?: "share") }
+    var artwork by remember(artworkUrl) { mutableStateOf<ImageBitmap?>(null) }
+    val reportSettled by rememberUpdatedState(onArtworkSettled)
 
-    LaunchedEffect(active?.artwork) {
-        if (hasArtwork) onArtworkSettled(true)
+    LaunchedEffect(artworkUrl, artworkLoader) {
+        artwork = null
+        if (artworkUrl == null) return@LaunchedEffect
+        val loaded = try {
+            artworkLoader.load(artworkUrl)
+        } catch (c: CancellationException) {
+            throw c
+        } catch (t: Throwable) {
+            NetworkRuntime.bestEffortFailure("share.artwork.compose", t)
+            null
+        }
+        artwork = loaded
+        reportSettled(loaded != null)
     }
 
     Column(
@@ -308,7 +373,15 @@ fun ShareCard(
                 .background(PulseColors.paper2),
             contentAlignment = Alignment.Center,
         ) {
-            if (hasArtwork) {
+            val loadedArtwork = artwork
+            if (loadedArtwork != null) {
+                Image(
+                    bitmap = loadedArtwork,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize().testTag(ShareSpec.ART_TAG),
+                )
+            } else if (hasArtwork) {
                 Box(
                     modifier = Modifier.fillMaxSize().drawBehind {
                         drawRect(
@@ -399,12 +472,20 @@ fun ShareCard(
  */
 class AndroidShareHost(
     private val context: Context,
+    /**
+     * Layer-to-bitmap rasterization seam. Production renders the recorded
+     * Compose [GraphicsLayer]; Robolectric lacks RenderNode readback, so the
+     * manifest/host test injects a real bitmap to exercise PNG + FileProvider.
+     */
+    private val renderLayer: suspend (GraphicsLayer) -> Bitmap = { layer ->
+        layer.toImageBitmap().asAndroidBitmap()
+    },
 ) : PlayerShareHost {
     override suspend fun isSharingAvailable(): Boolean = true // Android always owns an ACTION_SEND chooser.
 
     override suspend fun captureCard(layer: GraphicsLayer): String? {
         return try {
-            val source = layer.toImageBitmap().asAndroidBitmap()
+            val source = renderLayer(layer)
             val target = Bitmap.createBitmap(ShareSpec.CAPTURE_PX, ShareSpec.CAPTURE_PX, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(target)
             canvas.drawBitmap(
@@ -425,7 +506,8 @@ class AndroidShareHost(
             uri.toString()
         } catch (c: CancellationException) {
             throw c
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            NetworkRuntime.bestEffortFailure("share.capture", t)
             null
         }
     }

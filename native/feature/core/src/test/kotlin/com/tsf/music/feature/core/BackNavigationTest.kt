@@ -53,6 +53,7 @@ class BackNavigationTest {
                         state = state,
                         reduceMotion = true,
                         onCancelFocus = onCancelFocus,
+                        shareArtworkLoader = testArtworkLoader,
                     )
                 }
             }

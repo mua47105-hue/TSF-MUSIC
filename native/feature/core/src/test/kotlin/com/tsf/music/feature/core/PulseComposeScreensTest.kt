@@ -349,7 +349,7 @@ class PulseComposeScreensTest {
         )
         setScreen(width = 360.dp, height = 500.dp) {
             val state by controller.state.collectAsState()
-            PlayerScreen(controller = controller, state = state, reduceMotion = true)
+            PlayerScreen(controller = controller, state = state, reduceMotion = true, shareArtworkLoader = testArtworkLoader)
         }
 
         val expectedEdge = Windowing.playerArtSize(360.0, 500.0).dp
@@ -383,6 +383,7 @@ class PulseComposeScreensTest {
                 controller = controller,
                 state = state,
                 reduceMotion = true,
+                shareArtworkLoader = testArtworkLoader,
             )
         }
 

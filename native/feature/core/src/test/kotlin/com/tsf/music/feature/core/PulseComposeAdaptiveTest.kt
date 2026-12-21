@@ -143,7 +143,7 @@ class PulseComposeAdaptiveTest {
         )
         setAdaptiveContent(width = 840.dp, height = 600.dp) {
             val state by controller.state.collectAsState()
-            PlayerScreen(controller = controller, state = state, reduceMotion = true)
+            PlayerScreen(controller = controller, state = state, reduceMotion = true, shareArtworkLoader = testArtworkLoader)
         }
 
         val expectedEdge = Windowing.playerArtSize(840.0, 600.0).dp
@@ -167,7 +167,7 @@ class PulseComposeAdaptiveTest {
         )
         setAdaptiveContent(width = 360.dp, height = 640.dp) {
             val state by controller.state.collectAsState()
-            PlayerScreen(controller = controller, state = state, reduceMotion = true)
+            PlayerScreen(controller = controller, state = state, reduceMotion = true, shareArtworkLoader = testArtworkLoader)
         }
 
         val expectedEdge = Windowing.playerArtSize(360.0, 640.0).dp
