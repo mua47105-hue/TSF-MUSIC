@@ -527,6 +527,13 @@ fun PulseApp(
      * OS share chooser from `:feature:core`.
      */
     shareHost: PlayerShareHost? = null,
+    /**
+     * #65 F18 concert-share seam: host encodes the live queue with the real
+     * `:feature:ai` `encodeConcert` codec and opens the OS share sheet.
+     * Returns null after hand-off or an honest toast message. Null in
+     * previews keeps the demo honest instead of fabricating success.
+     */
+    concertShareHost: ConcertShareHost? = null,
 ) {
     val fallbackController = remember { InMemoryPlayerController() }
     val playerController = controller ?: fallbackController
@@ -554,6 +561,7 @@ fun PulseApp(
     var verifyJob by remember { mutableStateOf<Job?>(null) }
     val searchGeneration = remember { intArrayOf(0) }
     val searchScope = rememberCoroutineScope()
+    val concertShareScope = rememberCoroutineScope()
 
     LaunchedEffect(searchBackend) {
         val backend = searchBackend ?: return@LaunchedEffect
@@ -873,7 +881,13 @@ fun PulseApp(
     }
 
     fun openCollection(collection: Collection, tracks: List<Track>? = null) {
-        open(PulseOverlay.CollectionRoute(collection, tracks ?: appRepository.tracksForCollection(collection)))
+        val resolved = tracks ?: when {
+            collection.id == "liked" ||
+                collection.id == shellSnapshot.likedCollection.id ||
+                collection.title == "Liked Songs" -> likedTracks
+            else -> appRepository.tracksForCollection(collection)
+        }
+        open(PulseOverlay.CollectionRoute(collection, resolved))
     }
 
     fun artistCollection(artist: String, artwork: String = ""): Collection = Collection(
@@ -933,9 +947,9 @@ fun PulseApp(
     }
 
     val homeData = remember(shellSnapshot.home, likedTracks) {
-        shellSnapshot.home.copy(
-            favorites = if (likedTracks.isEmpty()) shellSnapshot.home.favorites else likedTracks,
-        )
+        // Home and Library share one live favorites source (#66); an empty
+        // live set must never fall back to demo/snapshot favorites.
+        shellSnapshot.home.copy(favorites = likedTracks)
     }
     val activeShown = uiState.active ?: uiState.optimistic
     val activeSyncedLines = remember(syncedLyricsByTrack, activeShown?.id) {
@@ -1151,10 +1165,28 @@ fun PulseApp(
                             onSortByVibe = { toast = "SHUFFLE BY VIBE — THE QUEUE ENGINE IS NOT WIRED IN THIS DEMO" },
                             onSurpriseMe = { toast = "SURPRISE ME — THE MIND BEAT ENGINE IS NOT WIRED IN THIS DEMO" },
                             onConcertShare = {
-                                toast = if (uiState.queue.isEmpty()) {
-                                    "NOTHING TO SHARE YET — QUEUE SOME SONGS"
-                                } else {
-                                    "CONCERT CODE READY — SHARE SHEET OPENS FROM THE OS"
+                                val queue = uiState.queue
+                                when {
+                                    queue.isEmpty() -> {
+                                        toast = "NOTHING TO SHARE YET — QUEUE SOME SONGS"
+                                    }
+                                    concertShareHost == null -> {
+                                        toast = "COULD NOT BUILD THE CONCERT CODE"
+                                    }
+                                    else -> {
+                                        val host = concertShareHost
+                                        concertShareScope.launch {
+                                            val refusal = try {
+                                                host.shareConcert(queue)
+                                            } catch (c: CancellationException) {
+                                                throw c
+                                            } catch (t: Throwable) {
+                                                NetworkRuntime.bestEffortFailure("concert.share", t)
+                                                "COULD NOT BUILD THE CONCERT CODE"
+                                            }
+                                            if (refusal != null) toast = refusal
+                                        }
+                                    }
                                 }
                             },
                             onBookmarkSave = { sec ->

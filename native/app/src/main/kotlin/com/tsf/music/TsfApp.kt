@@ -55,6 +55,7 @@ import com.tsf.music.feature.ai.WireUiState
 import com.tsf.music.feature.ai.GeneratedMixUi
 import com.tsf.music.feature.ai.concertRowToTracks
 import com.tsf.music.feature.ai.decodeConcert
+import com.tsf.music.feature.core.AndroidShareHost
 import com.tsf.music.feature.core.OnboardingSpec
 import com.tsf.music.feature.core.PlayerController
 import com.tsf.music.feature.core.PulseApp
@@ -121,6 +122,9 @@ fun TsfApp(controllerOverride: PlayerController? = null) {
     val initialDataSaver = remember { store.getDataSaver() }
     val overlayStorage = remember(context.applicationContext) {
         SharedPreferencesOverlayStorage(context.applicationContext, "tsf.store.v1")
+    }
+    val concertShareHost = remember(context) {
+        TsfConcertShareHost { message -> AndroidShareHost(context).shareText(message) }
     }
     val overlayLedger = remember(runtime) { StoreOverlayLedger(store) }
     val overlayArtists = remember { OnboardingSpec.ARTIST_SEEDS }
@@ -422,6 +426,7 @@ fun TsfApp(controllerOverride: PlayerController? = null) {
                     }
                 },
                 syncedLyricsByTrack = syncedLyricsByTrack,
+                concertShareHost = concertShareHost,
             )
 
             TsfScreen.WIRE -> wireScreen()

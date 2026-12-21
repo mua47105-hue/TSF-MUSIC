@@ -332,6 +332,10 @@ class F24_ShareCardLockTest {
         val app = mainSourceText("PulseApp.kt")
         assertTrue(app.contains("shareHost: PlayerShareHost? = null"))
         assertTrue(app.contains("shareHost = shareHost"))
+        // P1 #65: concert sharing is a real host seam, never a fake READY toast.
+        assertTrue(app.contains("concertShareHost: ConcertShareHost? = null"))
+        assertTrue(app.contains("host.shareConcert(queue)"))
         assertFalse(allMainSourceText().contains("SHARE CARD READY"))
+        assertFalse(allMainSourceText().contains("CONCERT CODE READY"))
     }
 }

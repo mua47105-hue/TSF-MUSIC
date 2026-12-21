@@ -343,6 +343,59 @@ class PulseRepositoryComposeTest {
     }
 
     @Test
+    fun homeHidesLikedTileWhenLiveFavoritesEmptyAndLikedRouteStaysEmpty() {
+        val repository = DemoPulseAppRepository(
+            hostSnapshot().copy(
+                home = DemoCatalog.homeData.copy(
+                    userName = "Host Reader",
+                    favorites = listOf(trackA, trackB),
+                ),
+                favorites = listOf(trackA, trackB),
+            ),
+        )
+        val controller = InMemoryPlayerController(PlayerUiState(favorites = emptySet()))
+        setApp(repository, controller)
+        composeRule.waitForIdle()
+
+        // Snapshot/home.favorites are non-empty, but live likes are empty.
+        composeRule.onNodeWithText("LIKED SONGS").assertDoesNotExist()
+        composeRule.onNodeWithText("2 FILED").assertDoesNotExist()
+
+        composeRule.onNodeWithTag("tab-library").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("0 SONGS · ON DEVICE").assertExists()
+        composeRule.onNodeWithTag(PulseTestTags.LIKED_HERO).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("NOTHING FILED HERE YET").assertExists()
+        composeRule.onNodeWithText("HOST SIGNAL").assertDoesNotExist()
+        composeRule.onNodeWithText("RECOVERED CUT").assertDoesNotExist()
+    }
+
+    @Test
+    fun homeLikedTileCountsLiveFavoritesAndRoutesToRealLikedList() {
+        val repository = DemoPulseAppRepository(
+            hostSnapshot().copy(
+                home = DemoCatalog.homeData.copy(
+                    userName = "Host Reader",
+                    favorites = emptyList(),
+                ),
+            ),
+        )
+        val controller = InMemoryPlayerController(
+            PlayerUiState(favorites = setOf(trackA.id, trackB.id)),
+        )
+        setApp(repository, controller)
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("LIKED SONGS").assertExists()
+        composeRule.onNodeWithText("2 FILED").assertExists()
+        composeRule.onNodeWithText("LIKED SONGS").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("HOST SIGNAL").assertExists()
+        composeRule.onNodeWithText("RECOVERED CUT").assertExists()
+    }
+
+    @Test
     fun rememberPulsePalettePaintsFallbackFirstThenAppliesRepositoryResult() {
         val deferred = CompletableDeferred<DynamicPalette>()
         val loaderStarted = CompletableDeferred<Unit>()
