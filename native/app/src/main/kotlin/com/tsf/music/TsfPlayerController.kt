@@ -131,6 +131,12 @@ class TsfPlayerController(
         launchAudio("playQueue") { audio.playQueue(tracks, startIndex.coerceIn(0, tracks.lastIndex)) }
     }
 
+    /** Host-seam variant used by Stats/Wire/Genre to report the real resolved row count. */
+    suspend fun playQueueResolved(tracks: List<Track>, startIndex: Int): Int {
+        if (tracks.isEmpty()) return 0
+        return audio.playQueue(tracks, startIndex.coerceIn(0, tracks.lastIndex))
+    }
+
     override fun togglePlay() {
         launchAudio("togglePlay") { audio.togglePlay() }
     }

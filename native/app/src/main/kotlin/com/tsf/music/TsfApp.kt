@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -26,18 +27,26 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tsf.music.core.designsystem.MonoText
 import com.tsf.music.core.designsystem.PulseColors
+import com.tsf.music.core.mindbeat.MoodPoint
+import com.tsf.music.core.model.Track
 import com.tsf.music.core.network.NetworkRuntime
 import com.tsf.music.core.search.searchMusicV2
+import com.tsf.music.feature.ai.DecadeRadioMix
 import com.tsf.music.feature.ai.DnaBlendStatus
 import com.tsf.music.feature.ai.GenreExplorerScreen
+import com.tsf.music.feature.ai.GenrePlaybackHost
 import com.tsf.music.feature.ai.MindbeatWireScreen
+import com.tsf.music.feature.ai.MoodJourneyMix
+import com.tsf.music.feature.ai.MoodJourneySpec
 import com.tsf.music.feature.ai.PremiumScreen
 import com.tsf.music.feature.ai.RewindUiState
+import com.tsf.music.feature.ai.StatsPlaybackHost
 import com.tsf.music.feature.ai.StatsScreen
 import com.tsf.music.feature.ai.StatsUiState
 import com.tsf.music.feature.ai.TasteDnaActions
 import com.tsf.music.feature.ai.TasteScreen
 import com.tsf.music.feature.ai.TasteUiState
+import com.tsf.music.feature.ai.WireJourneyHost
 import com.tsf.music.feature.ai.WireUiState
 import com.tsf.music.feature.ai.GeneratedMixUi
 import com.tsf.music.feature.ai.concertRowToTracks
@@ -45,6 +54,7 @@ import com.tsf.music.feature.ai.decodeConcert
 import com.tsf.music.feature.core.OnboardingSpec
 import com.tsf.music.feature.core.PlayerController
 import com.tsf.music.feature.core.PulseApp
+import com.tsf.music.feature.core.SharedPreferencesOverlayStorage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -91,6 +101,16 @@ fun TsfApp(controllerOverride: PlayerController? = null) {
     val store = runtime.store
     val searchBackend = remember(runtime) { TsfSearchBackend(runtime) }
     val initialDataSaver = remember { store.getDataSaver() }
+    val overlayStorage = remember(context.applicationContext) {
+        SharedPreferencesOverlayStorage(context.applicationContext, "tsf.store.v1")
+    }
+    val overlayLedger = remember(runtime) { StoreOverlayLedger(store) }
+    val overlayArtists = remember { OnboardingSpec.ARTIST_SEEDS }
+    val mindbeatReady: suspend () -> Unit = remember(runtime) {
+        { runtime.mindbeat.mindbeat.ready() }
+    }
+    val playerUiState by controller.state.collectAsState()
+    var syncedLyricsByTrack by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
 
     var screen by remember { mutableStateOf(TsfScreen.CORE) }
     var wireState by remember { mutableStateOf(WireUiState()) }
@@ -106,6 +126,73 @@ fun TsfApp(controllerOverride: PlayerController? = null) {
         )
     }
     var toast by remember { mutableStateOf<String?>(null) }
+
+    val playResolved: suspend (List<Track>, Int) -> Int = remember(controller) {
+        { tracks, startIndex ->
+            if (tracks.isEmpty()) {
+                0
+            } else {
+                val real = controller as? TsfPlayerController
+                if (real != null) {
+                    real.playQueueResolved(tracks, startIndex)
+                } else {
+                    controller.playQueue(tracks, startIndex)
+                    tracks.size
+                }
+            }
+        }
+    }
+    val wireJourneyHost = remember(runtime, playResolved) {
+        object : WireJourneyHost {
+            override suspend fun isBrainDisabled(): Boolean =
+                runtime.mindbeat.mindbeat.isDisabled()
+
+            override suspend fun moodJourney(journey: MoodJourneySpec): MoodJourneyMix {
+                val result = runtime.mindbeat.mindbeat.moodJourney(
+                    from = MoodPoint(journey.fromEnergy, journey.fromValence),
+                    to = MoodPoint(journey.toEnergy, journey.toValence),
+                )
+                return MoodJourneyMix(
+                    tracks = result.tracks,
+                    skippedSlots = result.skippedSlots.size,
+                )
+            }
+
+            override suspend fun playQueue(tracks: List<Track>, startIndex: Int): Int =
+                playResolved(tracks, startIndex)
+        }
+    }
+    val statsPlaybackHost = remember(runtime, playResolved) {
+        object : StatsPlaybackHost {
+            override suspend fun resumeSession(sessionId: String): List<Track>? =
+                runtime.mindbeat.mindbeat.resumeSession(sessionId)
+
+            override suspend fun playQueue(tracks: List<Track>, startIndex: Int): Int =
+                playResolved(tracks, startIndex)
+
+            override suspend fun isBrainDisabled(): Boolean =
+                runtime.mindbeat.mindbeat.isDisabled()
+
+            override suspend fun decadeRadio(year: Int): DecadeRadioMix {
+                val result = runtime.mindbeat.mindbeat.decadeRadio(year)
+                return DecadeRadioMix(
+                    decadeStart = result.ladder.decadeStart,
+                    exact = result.ladder.exact,
+                    thin = result.thin,
+                    tracks = result.tracks,
+                )
+            }
+        }
+    }
+    val genrePlaybackHost = remember(playResolved) {
+        object : GenrePlaybackHost {
+            override suspend fun searchRows(query: String, limit: Int): List<Track> =
+                searchMusicV2(query).tracks.take(limit.coerceAtLeast(0))
+
+            override suspend fun playQueue(tracks: List<Track>, startIndex: Int): Int =
+                playResolved(tracks, startIndex)
+        }
+    }
 
     suspend fun refreshTasteNow() {
         val loaded = loadTasteUiState(runtime, dataSaver)
@@ -127,16 +214,30 @@ fun TsfApp(controllerOverride: PlayerController? = null) {
     }
 
     fun openStats() {
-        statsState = StatsUiState(
-            stats = store.getStats(),
-            rewind = RewindUiState.Unavailable,
-            radar = null,
-        )
         screen = TsfScreen.STATS
+        scope.launch {
+            try {
+                statsState = loadStatsUiState(runtime)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                NetworkRuntime.bestEffortFailure("app.stats.hydrate", t)
+            }
+        }
     }
 
     LaunchedEffect(Unit) {
         refreshTaste()
+    }
+
+    val activeTrack = playerUiState.active ?: playerUiState.optimistic
+    LaunchedEffect(activeTrack?.id) {
+        val track = activeTrack ?: return@LaunchedEffect
+        if (syncedLyricsByTrack.containsKey(track.id)) return@LaunchedEffect
+        val lrc = loadSyncedLyricsForTrack(runtime, track)
+        if (!lrc.isNullOrBlank()) {
+            syncedLyricsByTrack = syncedLyricsByTrack + (track.id to lrc)
+        }
     }
 
     LaunchedEffect(toast) {
@@ -228,9 +329,9 @@ fun TsfApp(controllerOverride: PlayerController? = null) {
                     }
                 }
             },
-            onMoodJourney = { journey -> runWirePrompt("${journey.label} songs", journey.label) },
             onOpenStats = { openStats() },
             onToast = { toast = it },
+            journeyHost = wireJourneyHost,
         )
     }
 
@@ -242,6 +343,11 @@ fun TsfApp(controllerOverride: PlayerController? = null) {
                 dataSaver = dataSaver,
                 wireContent = wireScreen,
                 searchBackend = searchBackend,
+                overlayStorage = overlayStorage,
+                overlayLedger = overlayLedger,
+                mindbeatReady = mindbeatReady,
+                overlayArtists = overlayArtists,
+                syncedLyricsByTrack = syncedLyricsByTrack,
             )
 
             TsfScreen.WIRE -> wireScreen()
@@ -252,8 +358,7 @@ fun TsfApp(controllerOverride: PlayerController? = null) {
                 onOpenTaste = { screen = TsfScreen.TASTE },
                 onShareRewind = { text -> shareText(context, text) },
                 onShareRadar = { text -> shareText(context, text) },
-                onResumeSession = { toast = "SESSION RESUME NEEDS THE SESSION BRAIN — NOT WIRED YET" },
-                onDecadeRadio = { year -> toast = "DECADE RADIO $year NEEDS THE CATALOG — NOT WIRED YET" },
+                playbackHost = statsPlaybackHost,
                 onPlayTrack = { index ->
                     val entries = statsState.stats.topTracks
                     val entry = entries.getOrNull(index)
@@ -272,26 +377,29 @@ fun TsfApp(controllerOverride: PlayerController? = null) {
                 onBack = { screen = TsfScreen.WIRE },
                 onShareCode = { code -> shareText(context, code) },
                 onBlendCreated = { blend ->
-                    scope.launch {
-                        try {
-                            val outcome = saveTasteBlendPlaylist(blend, store)
-                            toast = when (outcome) {
-                                is TasteBlendSaveOutcome.Saved -> TasteDnaActions.blendCreatedMessage(
-                                    added = outcome.added,
-                                    shared = outcome.shared,
-                                    partial = outcome.partial,
-                                )
-                                TasteBlendSaveOutcome.NothingResolved ->
-                                    TasteDnaActions.blendToastMessage(DnaBlendStatus.NOTHING_RESOLVED)
-                                TasteBlendSaveOutcome.Failed ->
-                                    TasteDnaActions.blendToastMessage(DnaBlendStatus.FAILED)
-                            }
-                        } catch (c: CancellationException) {
-                            throw c
-                        } catch (t: Throwable) {
-                            NetworkRuntime.bestEffortFailure("app.taste.blend", t)
-                            toast = TasteDnaActions.blendToastMessage(DnaBlendStatus.CAUGHT)
+                    tasteState = tasteState.copy(blending = true)
+                    try {
+                        val outcome = saveTasteBlendPlaylist(blend, store)
+                        toast = when (outcome) {
+                            is TasteBlendSaveOutcome.Saved -> TasteDnaActions.blendCreatedMessage(
+                                added = outcome.added,
+                                shared = outcome.shared,
+                                partial = outcome.partial,
+                            )
+                            TasteBlendSaveOutcome.NothingResolved ->
+                                TasteDnaActions.blendToastMessage(DnaBlendStatus.NOTHING_RESOLVED)
+                            TasteBlendSaveOutcome.Failed ->
+                                TasteDnaActions.blendToastMessage(DnaBlendStatus.FAILED)
                         }
+                        outcome is TasteBlendSaveOutcome.Saved
+                    } catch (c: CancellationException) {
+                        throw c
+                    } catch (t: Throwable) {
+                        NetworkRuntime.bestEffortFailure("app.taste.blend", t)
+                        toast = TasteDnaActions.blendToastMessage(DnaBlendStatus.CAUGHT)
+                        false
+                    } finally {
+                        tasteState = tasteState.copy(blending = false)
                     }
                 },
                 onBoostArtist = { artist ->
@@ -370,23 +478,8 @@ fun TsfApp(controllerOverride: PlayerController? = null) {
 
             TsfScreen.GENRE -> GenreExplorerScreen(
                 onBack = { screen = TsfScreen.WIRE },
-                onPlayGenre = { genre ->
-                    scope.launch {
-                        val tracks = try {
-                            searchMusicV2("$genre songs").tracks
-                        } catch (c: CancellationException) {
-                            throw c
-                        } catch (t: Throwable) {
-                            NetworkRuntime.bestEffortFailure("app.genre.play", t)
-                            emptyList()
-                        }
-                        if (tracks.isEmpty()) {
-                            toast = "NO SONGS FOUND FOR ${genre.uppercase(Locale.ROOT)}"
-                        } else {
-                            controller.playQueue(tracks, 0)
-                        }
-                    }
-                },
+                playbackHost = genrePlaybackHost,
+                onToast = { toast = it },
             )
 
             TsfScreen.PREMIUM -> PremiumScreen(

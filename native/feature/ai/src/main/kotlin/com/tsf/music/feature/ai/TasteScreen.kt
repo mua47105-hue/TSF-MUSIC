@@ -23,6 +23,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -42,6 +43,7 @@ import com.tsf.music.core.designsystem.PulseFonts
 import com.tsf.music.core.designsystem.PulseTypeStyles
 import com.tsf.music.core.model.ReasonCode
 import com.tsf.music.core.model.ReasonLines
+import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.max
 
@@ -59,7 +61,7 @@ fun TasteScreen(
     state: TasteUiState,
     onBack: () -> Unit,
     onShareCode: (String) -> Unit = {},
-    onBlendCreated: (TasteBlend) -> Unit = {},
+    onBlendCreated: suspend (TasteBlend) -> Boolean = { true },
     onBoostArtist: (String) -> Unit = {},
     onToggleMute: (String, Boolean) -> Unit = { _, _ -> },
     onToggleKill: (Boolean) -> Unit = {},
@@ -156,7 +158,7 @@ private fun TasteContent(
     profile: TasteProfileUi,
     modifier: Modifier = Modifier,
     onShareCode: (String) -> Unit,
-    onBlendCreated: (TasteBlend) -> Unit,
+    onBlendCreated: suspend (TasteBlend) -> Boolean,
     onBoostArtist: (String) -> Unit,
     onToggleMute: (String, Boolean) -> Unit,
     onToggleKill: (Boolean) -> Unit,
@@ -166,6 +168,8 @@ private fun TasteContent(
     onToast: (String) -> Unit,
 ) {
     var blendCode by rememberSaveable { mutableStateOf("") }
+    var blendInFlight by remember { mutableStateOf(false) }
+    val blendScope = rememberCoroutineScope()
     var confirmReset by remember { mutableStateOf(false) }
 
     Column(
@@ -212,13 +216,19 @@ private fun TasteContent(
                 minHeight = 56.dp,
             )
             BlendButton(
-                text = if (state.blending) TasteSpec.BLENDING else TasteSpec.BLEND_BTN,
+                text = if (state.blending || blendInFlight) TasteSpec.BLENDING else TasteSpec.BLEND_BTN,
                 onClick = {
-                    if (blendCode.trim().isEmpty() || state.blending) return@BlendButton
+                    if (blendCode.trim().isEmpty() || state.blending || blendInFlight) return@BlendButton
                     when (val res = TasteDnaActions.createBlend(state.myDna, blendCode)) {
                         is DnaBlendResult.Ready -> {
-                            blendCode = ""
-                            onBlendCreated(res.blend)
+                            blendInFlight = true
+                            blendScope.launch {
+                                try {
+                                    if (onBlendCreated(res.blend)) blendCode = ""
+                                } finally {
+                                    blendInFlight = false
+                                }
+                            }
                         }
                         DnaBlendResult.TooYoung -> onToast(TasteDnaActions.TOO_YOUNG_BLEND)
                         DnaBlendResult.BadCode -> onToast(TasteDnaActions.BAD_CODE)
@@ -226,7 +236,7 @@ private fun TasteContent(
                 },
                 modifier = Modifier.padding(top = 10.dp),
                 testTag = "create-blend-btn",
-                enabled = !state.blending,
+                enabled = !state.blending && !blendInFlight,
                 background = PulseColors.acid,
             )
         }
