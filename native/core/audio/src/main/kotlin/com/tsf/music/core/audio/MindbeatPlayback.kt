@@ -1,5 +1,6 @@
 package com.tsf.music.core.audio
 
+import android.content.Context
 import com.tsf.music.core.mindbeat.Mindbeat
 import com.tsf.music.core.mindbeat.TrackBrief
 import com.tsf.music.core.mindbeat.TrackStartMeta
@@ -44,7 +45,18 @@ interface PlaybackMindbeat {
 class MindbeatPlaybackAdapter(
     private val mindbeat: Mindbeat,
     private val legacyRadioFallback: suspend (Track, Int) -> List<Track> = { _, _ -> emptyList() },
+    private val onFailure: (String, Throwable) -> Unit = { _, _ -> },
 ) : PlaybackMindbeat {
+    private suspend fun refreshProfile(stage: String) {
+        try {
+            mindbeat.rebuildProfile()
+        } catch (c: kotlinx.coroutines.CancellationException) {
+            throw c
+        } catch (t: Throwable) {
+            onFailure(stage, t)
+        }
+    }
+
     private fun surfaceOf(raw: String?): SourceSurface =
         SourceSurface.entries.firstOrNull { it.wire == raw } ?: SourceSurface.USER_QUEUE
 
@@ -53,6 +65,7 @@ class MindbeatPlaybackAdapter(
 
     override suspend fun init() {
         mindbeat.init()
+        refreshProfile("mindbeat.adapter.init.profile")
     }
 
     override suspend fun warmHeavyTables() {
@@ -100,7 +113,9 @@ class MindbeatPlaybackAdapter(
     }
 
     override suspend fun trackFinished(skip: Boolean, cause: String) {
-        mindbeat.ledger?.finalizeTrack(skip, cause)
+        if (mindbeat.ledger?.finalizeTrack(skip, cause) != null) {
+            refreshProfile("mindbeat.adapter.trackFinished.profile")
+        }
     }
 
     override fun markPendingSkip() {
@@ -113,10 +128,12 @@ class MindbeatPlaybackAdapter(
 
     override suspend fun liked(track: Track, surface: String) {
         mindbeat.ledger?.liked(TrackBrief(track.id, track.artist, track.artistId), surfaceOf(surface))
+        refreshProfile("mindbeat.adapter.liked.profile")
     }
 
     override suspend fun unliked(track: Track) {
         mindbeat.ledger?.unliked(TrackBrief(track.id, track.artist, track.artistId))
+        refreshProfile("mindbeat.adapter.unliked.profile")
     }
 
     override suspend fun queueAdded(track: Track, surface: String) {
@@ -163,6 +180,20 @@ class MindbeatPlaybackAdapter(
     override suspend fun saveSession(vibe: String, seedIds: List<String>, startedAt: Long, endedAt: Long) {
         mindbeat.saveSessionSnapshot(vibe, seedIds, startedAt, endedAt)
     }
+}
+
+/** Production seam installed by the app process so PlaybackService resolves the real MINDBEAT graph (#32). */
+object PlaybackMindbeatProvider {
+    @Volatile
+    private var factory: ((Context) -> PlaybackMindbeat)? = null
+
+    fun install(factory: (Context) -> PlaybackMindbeat) {
+        this.factory = factory
+    }
+
+    fun create(context: Context): PlaybackMindbeat =
+        factory?.invoke(context)
+            ?: throw IllegalStateException("PlaybackMindbeatProvider not installed by app process")
 }
 
 /** No-op implementation for headless previews where MINDBEAT is absent. */

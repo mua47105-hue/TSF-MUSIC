@@ -19,7 +19,6 @@ import com.tsf.music.core.audio.Media3PlaybackEngine
 import com.tsf.music.core.audio.NetworkKind
 import com.tsf.music.core.audio.NetworkKindState
 import com.tsf.music.core.audio.NetworkPlaybackResolver
-import com.tsf.music.core.audio.NullPlaybackMindbeat
 import com.tsf.music.core.audio.PlayableBuilder
 import com.tsf.music.core.audio.PlaybackController
 import com.tsf.music.core.audio.PlaybackRateController
@@ -115,6 +114,7 @@ class TsfAudioGraph(
     val bus: VolumeBus,
     val scope: CoroutineScope,
     val player: PlayerController,
+    val mindbeatRuntime: TsfMindbeatRuntime,
 ) {
     fun onAppState(newState: String) {
         scope.launch {
@@ -181,13 +181,14 @@ class TsfAudioGraph(
                 toast = { message -> Toast.makeText(app, message, Toast.LENGTH_SHORT).show() },
             )
 
+            val mindbeatRuntime = TsfMindbeat.get(app, store)
             val audio = PlaybackController(
                 engine = engine,
                 builder = builder,
                 prewarm = prewarm,
                 imagePrewarm = imagePrewarm,
                 library = library,
-                mindbeat = NullPlaybackMindbeat,
+                mindbeat = mindbeatRuntime.playback,
                 queueSaver = queueSaver,
                 queueDeps = queueDeps,
                 bus = bus,
@@ -252,6 +253,7 @@ class TsfAudioGraph(
                 }
             }
 
+            launchLogged("app.mindbeat.boot") { mindbeatRuntime.init() }
             launchLogged("app.player.settings.smartVolume") { smartVolume.init() }
             launchLogged("app.player.settings.rate") { rate.initPlaybackRate() }
             launchLogged("app.player.boot") { audio.boot() }
@@ -273,7 +275,7 @@ class TsfAudioGraph(
                     }
                 }
             }
-            return TsfAudioGraph(engine, audio, sleep, focus, bus, scope, player)
+            return TsfAudioGraph(engine, audio, sleep, focus, bus, scope, player, mindbeatRuntime)
         }
     }
 }

@@ -100,6 +100,9 @@ class PlaybackController(
 
     val capabilityConfig: PlaybackCapabilityConfig = PlaybackCapabilityConfig()
 
+    /** Installed intelligence port (real MINDBEAT in the shipped app, #32). */
+    val mindbeatPort: PlaybackMindbeat get() = mindbeat
+
     private val setupMutex = Mutex()
     private var setupDone: Boolean = false
     var setupAttempts: Int = 0

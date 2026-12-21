@@ -360,6 +360,10 @@ private fun sessionJson(s: SessionRecord): JsonObject = buildJsonObject {
     put("totalListenMs", s.totalListenMs)
 }
 
+/** Persistable profile snapshot codec used by the app TrustKV store (C48/C49). */
+fun tasteProfileToJson(profile: TasteProfile): String =
+    Json.encodeToString(JsonObject.serializer(), profileJson(profile))
+
 /**
  * Pure export encoder: profile aggregates + listens + sessions + timestamp.
  * Deliberately omits raw events, URLs and device identifiers.

@@ -17,6 +17,7 @@ import com.tsf.music.core.network.networkStateProvider
 import com.tsf.music.core.network.refreshNetworkKind
 import com.tsf.music.feature.core.PlayerController
 import java.io.File
+import kotlinx.coroutines.cancel
 
 /** Real Android KV backend — SharedPreferences, not a test double. */
 class AndroidKeyValueStore(context: Context) : KeyValueStore {
@@ -39,6 +40,7 @@ object TsfContainer {
         val store: TsfStore,
         val content: ContentStore,
         val downloads: DownloadManager,
+        val mindbeat: TsfMindbeatRuntime,
     )
 
     @Volatile private var instance: Runtime? = null
@@ -70,8 +72,12 @@ object TsfContainer {
             NetworkState(type)
         }
         NetworkRuntime.dataSaverActive = store.getDataSaver()
+        // #32: assemble the real MINDBEAT graph at app boot so both the UI
+        // audio graph and the background PlaybackService resolve the same
+        // SQLite ledger + persistent trust/profile runtime.
+        val mindbeat = TsfMindbeat.get(app, store)
 
-        val runtime = Runtime(app, kv, store, content, downloads)
+        val runtime = Runtime(app, kv, store, content, downloads, mindbeat)
         instance = runtime
         return runtime
     }
@@ -100,6 +106,16 @@ object TsfContainer {
 
     /** A47 — real boot refresh with force=true (player setup seam). */
     suspend fun refreshAtBoot() {
+        get().mindbeat.init()
         refreshNetworkKind(force = true)
+    }
+
+    /** Test-only reset of process singletons; production boots once per process. */
+    @Synchronized
+    fun resetForTests() {
+        audioGraph?.scope?.cancel()
+        audioGraph = null
+        instance = null
+        TsfMindbeat.resetForTests()
     }
 }

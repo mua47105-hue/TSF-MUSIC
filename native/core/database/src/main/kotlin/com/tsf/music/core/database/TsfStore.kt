@@ -40,6 +40,21 @@ class TsfStore(
 ) {
     private var playlistSeq = 0L
 
+    // ── Raw JSON KV seam for app-owned MINDBEAT trust/session stores (#32) ──
+
+    @Synchronized
+    fun getRaw(key: String): String? = kv.get(key)
+
+    @Synchronized
+    fun putRaw(key: String, value: String) {
+        kv.set(key, value)
+    }
+
+    @Synchronized
+    fun removeRaw(key: String) {
+        kv.remove(key)
+    }
+
     private inline fun <reified T> read(key: String, fallback: T): T {
         val raw = kv.get(key)
         if (raw.isNullOrEmpty()) return fallback

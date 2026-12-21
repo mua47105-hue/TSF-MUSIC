@@ -202,8 +202,8 @@ class PlaybackService : MediaSessionService() {
     private lateinit var imagePrewarm: ImagePrewarmManager
     private lateinit var bus: VolumeBus
 
-    /** Overridable intelligence seam; defaults to the null facade until app wiring injects Mindbeat. */
-    var mindbeatProvider: (Context) -> PlaybackMindbeat = { NullPlaybackMindbeat }
+    /** Overridable intelligence seam; production resolves the app-installed MINDBEAT runtime (#32). */
+    var mindbeatProvider: (Context) -> PlaybackMindbeat = { context -> PlaybackMindbeatProvider.create(context) }
 
     override fun onCreate() {
         super.onCreate()

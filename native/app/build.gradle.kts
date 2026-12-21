@@ -55,6 +55,8 @@ dependencies {
     // #41 Focus Mode playlist picks use the baked-energy lookup (C31).
     implementation(project(":core:mindbeat"))
     implementation(libs.media3.common)
+    // #32 direct test of PlaybackService.mindbeatProvider default seam.
+    testImplementation(libs.media3.session)
     implementation(project(":core:search"))
     implementation(libs.kotlinx.serialization.json)
     implementation(project(":feature:core"))

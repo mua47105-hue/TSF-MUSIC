@@ -51,6 +51,13 @@ class PlaybackServiceLogic(
         headlessInitDone = true
         headlessInitCalls += 1
         try {
+            mindbeat.init()
+            mindbeat.warmHeavyTables()
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
+            Unit
+        }
+        try {
             smartVolume.init()
         } catch (t: Throwable) {
             rethrowCancellation(t)
