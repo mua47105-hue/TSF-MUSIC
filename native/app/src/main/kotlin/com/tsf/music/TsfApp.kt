@@ -119,6 +119,13 @@ fun TsfApp(controllerOverride: PlayerController? = null) {
     val runtime = TsfContainer.get()
     val store = runtime.store
     val searchBackend = remember(runtime) { TsfSearchBackend(runtime) }
+    val pulseRepository = remember(runtime) {
+        TsfPulseRepository(
+            store = runtime.store,
+            content = runtime.content,
+            downloads = runtime.downloads,
+        )
+    }
     val initialDataSaver = remember { store.getDataSaver() }
     val overlayStorage = remember(context.applicationContext) {
         SharedPreferencesOverlayStorage(context.applicationContext, "tsf.store.v1")
@@ -426,6 +433,7 @@ fun TsfApp(controllerOverride: PlayerController? = null) {
                     }
                 },
                 syncedLyricsByTrack = syncedLyricsByTrack,
+                repository = pulseRepository,
                 concertShareHost = concertShareHost,
             )
 

@@ -125,7 +125,7 @@ fun LibraryScreen(
         val visibleKeys = remember { derivedStateOf { listState.visibleParallaxKeys() } }
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize().nestedScroll(tracker.connection),
+            modifier = Modifier.fillMaxSize().nestedScroll(tracker.connection).testTag("library-list"),
         ) {
             item(key = "library-header") {
                 Column {
