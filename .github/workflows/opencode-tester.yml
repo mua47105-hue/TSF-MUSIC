@@ -87,6 +87,17 @@ jobs:
           OPENCODE_BUDGET_MINUTES: ${{ github.event.inputs.budget_minutes || '45' }}
         run: bash .github/scripts/run_tester.sh
 
+      # /dev/kvm exists on ubuntu-24.04 runners but the default udev perms
+      # deny the runner user — without the grant the API-36 emulator refuses
+      # to start ("Software CPU emulation (-accel off) is not supported";
+      # run 50838420534) and connectedDebugAndroidTest can never run.
+      - name: Grant KVM to the runner user
+        if: ${{ hashFiles('native/app/src/androidTest/**/*.kt', 'native/feature/**/src/androidTest/**/*.kt') != '' }}
+        run: |
+          ls -la /dev/kvm
+          sudo chmod 666 /dev/kvm
+          sudo udevadm control --reload-rules || true
+
       - name: Run Compose UI tests on headless API 36 emulator
         if: ${{ hashFiles('native/app/src/androidTest/**/*.kt', 'native/feature/**/src/androidTest/**/*.kt') != '' }}
         uses: reactivecircus/android-emulator-runner@v2
@@ -94,7 +105,10 @@ jobs:
           api-level: 36
           target: google_apis
           arch: x86_64
+          ram-size: 3072M
           disable-animations: true
+          emulator-boot-timeout: 900
+          emulator-options: -no-window -gpu swiftshader_indirect -no-boot-anim -camera-back none -no-snapshot
           script: cd native && ./gradlew connectedDebugAndroidTest --no-daemon --stacktrace
 
       - name: Upload compressed QA logs
