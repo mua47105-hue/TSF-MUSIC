@@ -90,10 +90,20 @@ object PulseTestTags {
 
 data class Daypart(val title: String, val subtitle: String)
 
+/** One "Because You Listened" rail seed (`HomeScreen.tsx` because[] entry). */
+data class HomeBecause(
+    val artist: String,
+    val seedTrack: Track? = null,
+)
+
 data class HomeData(
     val userName: String = "Reader",
     val dailyMixes: List<DailyMix> = emptyList(),
     val weeklyCrate: WeeklyCrate? = null,
+    /** On The Rise tokens (rendered only when more than 2 entries). */
+    val onTheRise: List<Track> = emptyList(),
+    /** Artist-led "Because You Listened" rails. */
+    val because: List<HomeBecause> = emptyList(),
     val trending: List<Track> = emptyList(),
     val recents: List<Track> = emptyList(),
     val favorites: List<Track> = emptyList(),
@@ -118,6 +128,33 @@ object HomeSpec {
     const val END_LINE = "— END OF THE EDITION —"
     const val COLOPHON = "TSF MUSIC · PULSE EDITION · 320 KBPS ALWAYS"
     const val FEED_RETRY_LABEL = "COULDN'T LOAD MORE — TAP TO RETRY"
+
+    /** V5.3.0 BAR 3 — the four AI shelf anchors in legacy v5.2.1 order. */
+    val AI_SHELF_IDS: List<String> = listOf("crate", "mixes", "onTheRise", "because")
+
+    /**
+     * Resolve the four AI shelf slots. `shelfOrder == null` is the byte-exact
+     * legacy layout (`crate`, `mixes`, `onTheRise`, `because`); a warm bandit
+     * order fills the anchors top-down with the present ranked shelves and
+     * drops unknown/duplicate ids, matching `HomeScreen.tsx` `aiSlot(i)`.
+     */
+    fun shelfSlots(present: Set<String>, shelfOrder: List<String>?): List<String?> {
+        if (shelfOrder == null) {
+            // Fixed v5.2.1 anchors: each present shelf stays at its own slot.
+            return AI_SHELF_IDS.map { id -> if (id in present) id else null }
+        }
+        val ordered = shelfOrder.filter { it in present }.distinct()
+        return List(AI_SHELF_IDS.size) { ordered.getOrNull(it) }
+    }
+
+    /** Stable LazyColumn/parallax key per AI shelf id. */
+    fun shelfKey(shelfId: String): String = when (shelfId) {
+        "crate" -> "weekly-crate"
+        "mixes" -> "mixes"
+        "onTheRise" -> "on-the-rise"
+        "because" -> "because"
+        else -> "ai-$shelfId"
+    }
 
     fun daypartForHour(hour: Int): Daypart = when {
         hour >= 23 || hour < 5 -> Daypart(

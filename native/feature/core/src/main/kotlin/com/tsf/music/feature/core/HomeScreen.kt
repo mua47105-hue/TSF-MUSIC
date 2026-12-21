@@ -89,6 +89,12 @@ fun HomeScreen(
     feedState: HomeFeedState? = null,
     onLoadMore: (() -> Unit)? = null,
     onRetryFeed: (() -> Unit)? = null,
+    /**
+     * F17 BAR 3: warm context-bandit shelf order from Mindbeat. Null renders
+     * the byte-exact legacy anchors (`crate`, `mixes`, `onTheRise`, `because`).
+     */
+    shelfOrder: List<String>? = null,
+    onEngageShelf: (String) -> Unit = {},
 ) {
     val daypart = HomeSpec.daypartForHour(hourOfDay)
     val greeting = when {
@@ -103,6 +109,13 @@ fun HomeScreen(
     }
     var filter by rememberSaveable { mutableIntStateOf(0) }
     val showAI = filter != 1
+    val presentAiShelves = buildSet {
+        if (data.weeklyCrate != null && showAI) add("crate")
+        if (data.dailyMixes.isNotEmpty() && showAI) add("mixes")
+        if (data.onTheRise.size > 2 && showAI) add("onTheRise")
+        if (data.because.isNotEmpty()) add("because")
+    }
+    val aiSlots = HomeSpec.shelfSlots(presentAiShelves, shelfOrder)
     val heroTitle = data.heroTitle?.takeIf { it.isNotBlank() } ?: daypart.title
     val heroSubtitle = data.heroSubtitle?.takeIf { it.isNotBlank() } ?: daypart.subtitle
 
@@ -298,31 +311,31 @@ fun HomeScreen(
                     }
                 }
             }
-            if (data.dailyMixes.isNotEmpty()) {
-                item(key = "mixes") {
-                    HomeShelf(
-                        kicker = "FOR YOU",
-                        title = "Daily Mixes",
-                        items = data.dailyMixes,
-                        keyOf = { it.id },
-                        titleOf = { it.title },
-                        subtitleOf = { it.subtitle },
-                        seedOf = { it.id },
-                        onOpen = { mix -> onPlay(mix.tracks, 0) },
+            aiSlots.getOrNull(0)?.let { shelfId ->
+                item(key = HomeSpec.shelfKey(shelfId)) {
+                    HomeAiShelf(
+                        shelfId = shelfId,
+                        data = data,
+                        onPlay = onPlay,
+                        onOpenArtist = onOpenArtist,
+                        onEngageShelf = onEngageShelf,
                         scrollY = scrollYDp,
-                        visible = "mixes" in visibleKeys.value,
+                        visible = HomeSpec.shelfKey(shelfId) in visibleKeys.value,
                         reduceMotion = reduceMotion,
                         dataSaver = dataSaver,
                     )
                 }
             }
-            data.weeklyCrate?.let { crate ->
-                item(key = "weekly-crate") {
-                    WeeklyCrateShelf(
-                        crate = crate,
+            aiSlots.getOrNull(1)?.let { shelfId ->
+                item(key = HomeSpec.shelfKey(shelfId)) {
+                    HomeAiShelf(
+                        shelfId = shelfId,
+                        data = data,
                         onPlay = onPlay,
+                        onOpenArtist = onOpenArtist,
+                        onEngageShelf = onEngageShelf,
                         scrollY = scrollYDp,
-                        visible = "weekly-crate" in visibleKeys.value,
+                        visible = HomeSpec.shelfKey(shelfId) in visibleKeys.value,
                         reduceMotion = reduceMotion,
                         dataSaver = dataSaver,
                     )
@@ -379,6 +392,36 @@ fun HomeScreen(
                         onOpen = { track -> onPlay(data.trending, data.trending.indexOfFirst { it.id == track.id }.coerceAtLeast(0)) },
                         scrollY = scrollYDp,
                         visible = "trending" in visibleKeys.value,
+                        reduceMotion = reduceMotion,
+                        dataSaver = dataSaver,
+                    )
+                }
+            }
+            aiSlots.getOrNull(2)?.let { shelfId ->
+                item(key = HomeSpec.shelfKey(shelfId)) {
+                    HomeAiShelf(
+                        shelfId = shelfId,
+                        data = data,
+                        onPlay = onPlay,
+                        onOpenArtist = onOpenArtist,
+                        onEngageShelf = onEngageShelf,
+                        scrollY = scrollYDp,
+                        visible = HomeSpec.shelfKey(shelfId) in visibleKeys.value,
+                        reduceMotion = reduceMotion,
+                        dataSaver = dataSaver,
+                    )
+                }
+            }
+            aiSlots.getOrNull(3)?.let { shelfId ->
+                item(key = HomeSpec.shelfKey(shelfId)) {
+                    HomeAiShelf(
+                        shelfId = shelfId,
+                        data = data,
+                        onPlay = onPlay,
+                        onOpenArtist = onOpenArtist,
+                        onEngageShelf = onEngageShelf,
+                        scrollY = scrollYDp,
+                        visible = HomeSpec.shelfKey(shelfId) in visibleKeys.value,
                         reduceMotion = reduceMotion,
                         dataSaver = dataSaver,
                     )
@@ -493,7 +536,8 @@ fun HomeScreen(
                 }
             }
             if (data.endlessFeed.isEmpty() && data.dailyMixes.isEmpty() &&
-                data.trending.isEmpty() && data.charts.isEmpty() && data.weeklyCrate == null
+                data.trending.isEmpty() && data.charts.isEmpty() && data.weeklyCrate == null &&
+                data.onTheRise.isEmpty() && data.because.isEmpty()
             ) {
                 item(key = "empty") {
                     Column(
@@ -546,6 +590,121 @@ fun HomeScreen(
         }
     }
 }
+
+/**
+ * One AI shelf anchor. The four anchors render whichever present shelf the
+ * resolved slot names (BAR 3), and every open reports engagement for the
+ * context bandit (`noteShelfEngagement`).
+ */
+@Composable
+private fun HomeAiShelf(
+    shelfId: String,
+    data: HomeData,
+    onPlay: (List<Track>, Int) -> Unit,
+    onOpenArtist: (String) -> Unit,
+    onEngageShelf: (String) -> Unit,
+    scrollY: (() -> Float)?,
+    visible: Boolean,
+    reduceMotion: Boolean,
+    dataSaver: Boolean,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("ai-shelf-$shelfId"),
+    ) {
+        when (shelfId) {
+            "crate" -> data.weeklyCrate?.let { crate ->
+                WeeklyCrateShelf(
+                    crate = crate,
+                    onPlay = { tracks, index ->
+                        onEngageShelf("crate")
+                        onPlay(tracks, index)
+                    },
+                    scrollY = scrollY,
+                    visible = visible,
+                    reduceMotion = reduceMotion,
+                    dataSaver = dataSaver,
+                )
+            }
+            "mixes" -> if (data.dailyMixes.isNotEmpty()) {
+                HomeShelf(
+                    kicker = "FOR YOU",
+                    title = "Daily Mixes",
+                    items = data.dailyMixes,
+                    keyOf = { it.id },
+                    titleOf = { it.title },
+                    subtitleOf = { it.subtitle },
+                    seedOf = { it.id },
+                    onOpen = { mix ->
+                        onEngageShelf("mixes")
+                        onPlay(mix.tracks, 0)
+                    },
+                    scrollY = scrollY,
+                    visible = visible,
+                    reduceMotion = reduceMotion,
+                    dataSaver = dataSaver,
+                )
+            }
+            "onTheRise" -> if (data.onTheRise.size > 2) {
+                HomeShelf(
+                    kicker = "DISCOVERY DESK",
+                    title = "On The Rise",
+                    items = data.onTheRise.take(10),
+                    keyOf = { it.id },
+                    titleOf = { it.artist },
+                    subtitleOf = { it.artist },
+                    seedOf = { "rise-${it.id}" },
+                    circular = true,
+                    onOpen = { track ->
+                        onEngageShelf("onTheRise")
+                        val index = data.onTheRise.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+                        onPlay(data.onTheRise, index)
+                    },
+                    scrollY = scrollY,
+                    visible = visible,
+                    reduceMotion = reduceMotion,
+                    dataSaver = dataSaver,
+                )
+            }
+            "because" -> if (data.because.isNotEmpty()) {
+                Column {
+                    data.because.forEach { entry ->
+                        val cards = buildList {
+                            add(HomeBecauseCard(entry.artist, "Artist radio", "because-${entry.artist}"))
+                            entry.seedTrack?.let { track ->
+                                add(HomeBecauseCard(track.title, track.artist, "because-${track.id}"))
+                            }
+                        }
+                        HomeShelf(
+                            kicker = "FROM THE ${entry.artist.uppercase()} LEDGER",
+                            title = "Because You Listened",
+                            items = cards,
+                            keyOf = { it.seed },
+                            titleOf = { it.title },
+                            subtitleOf = { it.subtitle },
+                            seedOf = { it.seed },
+                            onOpen = {
+                                onEngageShelf("because")
+                                onOpenArtist(entry.artist)
+                            },
+                            scrollY = scrollY,
+                            visible = visible,
+                            reduceMotion = reduceMotion,
+                            dataSaver = dataSaver,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private data class HomeBecauseCard(
+    val title: String,
+    val subtitle: String,
+    val seed: String,
+)
 
 private data class HomeTile(
     val title: String,

@@ -511,6 +511,12 @@ fun PulseApp(
      * honest exhaustion through [HomeFeedStateMachine].
      */
     homeFeed: PulseHomeFeed? = null,
+    /**
+     * F17 BAR 3 host seam: warm Mindbeat shelf ranking (crate/mixes/onTheRise/
+     * because). Null renders the byte-exact legacy anchor layout.
+     */
+    homeShelfOrder: List<String>? = null,
+    onShelfEngagement: (String) -> Unit = {},
     overlayStorage: PulseOverlayStorage? = null,
     overlayLedger: PulseOverlayStorage? = overlayStorage,
     mindbeatReady: (suspend () -> Unit)? = null,
@@ -1030,6 +1036,8 @@ fun PulseApp(
                             feedState = if (homeFeed != null) homeFeedUi.state else null,
                             onLoadMore = if (homeFeed != null) ({ loadHomeFeedMore() }) else null,
                             onRetryFeed = if (homeFeed != null) ({ loadHomeFeedMore(retry = true) }) else null,
+                            shelfOrder = homeShelfOrder,
+                            onEngageShelf = onShelfEngagement,
                         )
 
                         PulseTab.SEARCH -> SearchScreen(
