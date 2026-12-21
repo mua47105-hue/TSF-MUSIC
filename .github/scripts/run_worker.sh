@@ -115,19 +115,34 @@ REMOTE_LANE_SHA=""
 if git ls-remote --exit-code --heads origin "$LANE_BRANCH" >/dev/null 2>&1; then
   git fetch origin "+refs/heads/${LANE_BRANCH}:refs/remotes/origin/${LANE_BRANCH}" || exit 2
   REMOTE_LANE_SHA="$(git rev-parse "origin/${LANE_BRANCH}")"
+  # Patch-equivalence guard (#80): a lane whose every commit's patch is
+  # already upstream (e.g. integrated via a different SHA) must be reset
+  # onto the integration branch instead of textually rebased — replaying
+  # already-integrated patches produces spurious conflicts and false P0s.
+  UNMERGED_PATCHES="$(git cherry "origin/${INTEGRATION_BRANCH}" "origin/${LANE_BRANCH}" | grep -c '^+' || true)"
+  if [ "${UNMERGED_PATCHES:-1}" -eq 0 ]; then
+    echo "${LANE_BRANCH} is fully integrated upstream by patch-id; resetting it onto ${INTEGRATION_BRANCH}."
+    git checkout -B "$LANE_BRANCH" "origin/${INTEGRATION_BRANCH}" || exit 2
+  else
   git checkout -B "$LANE_BRANCH" "origin/${LANE_BRANCH}" || exit 2
   if ! git rebase "origin/${INTEGRATION_BRANCH}"; then
+    # Capture the conflict evidence BEFORE aborting — after `git rebase
+    # --abort` the tree is clean and the unmerged-file list is always
+    # empty (#80: the P0 issue body shipped with blank conflicts).
+    CONFLICT_FILES="$(git diff --name-only --diff-filter=U 2>/dev/null)"
+    CONFLICT_STATUS="$(git status --short 2>/dev/null)"
     git rebase --abort || true
     # Rebase conflict: never lose the lane's work. Publish a WIP branch + P0
     # issue so the next run recovers it instead of dying silently.
     WIP_BRANCH="wip/lane-${LANE_ID}-${RUN_ID}"
     git push origin "HEAD:refs/heads/${WIP_BRANCH}" || true
-    printf -v ISSUE_BODY 'Unable to rebase `%s` onto `%s` (conflict).\n\nWIP branch: `%s`\n\nConflicts:\n```text\n%s\n```' "$LANE_BRANCH" "$INTEGRATION_BRANCH" "$WIP_BRANCH" "$(git diff --name-only --diff-filter=U 2>/dev/null || git status --short)"
+    printf -v ISSUE_BODY 'Unable to rebase `%s` onto `%s` (conflict).\n\nWIP branch: `%s`\n\nConflicts:\n```text\n%s\n%s\n```' "$LANE_BRANCH" "$INTEGRATION_BRANCH" "$WIP_BRANCH" "${CONFLICT_FILES}" "${CONFLICT_STATUS}"
     gh issue create \
       --title "P0: ${LANE_ID} lane rebase conflict (${RUN_ID})" \
       --body "$ISSUE_BODY" \
       --label "P0-blocker" --label "$ISSUE_LABEL" --label "opencode-builder" || true
     exit 1
+  fi
   fi
 else
   git checkout -B "$LANE_BRANCH" "origin/${INTEGRATION_BRANCH}" || exit 2
