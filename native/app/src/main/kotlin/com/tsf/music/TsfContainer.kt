@@ -3,6 +3,7 @@ package com.tsf.music
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import com.tsf.music.core.audio.PlaybackEngineGraph
 import com.tsf.music.core.database.AndroidSqliteDriver
 import com.tsf.music.core.database.AppContentDb
 import com.tsf.music.core.database.ContentStore
@@ -34,6 +35,14 @@ class AndroidKeyValueStore(context: Context) : KeyValueStore {
  * no shipped path swaps in an in-memory backend.
  */
 object TsfContainer {
+    /**
+     * #37 — POST_NOTIFICATIONS runtime requester installed by MainActivity
+     * (API 33+). The playback controller's platform seam invokes it once
+     * before the first foreground-media notification.
+     */
+    @Volatile
+    var postNotificationsRequester: (() -> Unit)? = null
+
     class Runtime(
         val appContext: Context,
         val kv: KeyValueStore,
@@ -116,6 +125,8 @@ object TsfContainer {
         audioGraph?.scope?.cancel()
         audioGraph = null
         instance = null
+        postNotificationsRequester = null
+        PlaybackEngineGraph.resetForTests()
         TsfMindbeat.resetForTests()
     }
 }

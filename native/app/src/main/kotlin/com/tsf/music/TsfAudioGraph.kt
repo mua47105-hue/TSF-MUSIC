@@ -1,11 +1,13 @@
 package com.tsf.music
 
 import android.content.Context
+import android.content.Intent
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.widget.Toast
+import androidx.core.content.ContextCompat
 import androidx.media3.common.PlaybackException
 import com.tsf.music.core.audio.ControllerPlatform
 import com.tsf.music.core.audio.CrossfadeEngine
@@ -21,7 +23,9 @@ import com.tsf.music.core.audio.NetworkKindState
 import com.tsf.music.core.audio.NetworkPlaybackResolver
 import com.tsf.music.core.audio.PlayableBuilder
 import com.tsf.music.core.audio.PlaybackController
+import com.tsf.music.core.audio.PlaybackEngineGraph
 import com.tsf.music.core.audio.PlaybackRateController
+import com.tsf.music.core.audio.PlaybackService
 import com.tsf.music.core.audio.PlaybackStreamResolver
 import com.tsf.music.core.audio.PrefsDownloadIndex
 import com.tsf.music.core.audio.PrefsRawKeyValueStore
@@ -95,16 +99,38 @@ internal fun pulseFocusHaptic(app: Context) {
 }
 
 /**
+ * #37 — starts the real `MediaSessionService` (foreground media playback).
+ * Called from the audio-graph build and from MainActivity so the session,
+ * media notification and lock-screen transport exist before first play.
+ * Safe to call repeatedly; the service is per-process and idempotent.
+ */
+internal fun startPlaybackService(app: Context) {
+    try {
+        val intent = Intent(app, PlaybackService::class.java)
+        ContextCompat.startForegroundService(app, intent)
+    } catch (t: Throwable) {
+        // Foreground-service start restrictions (e.g. backgrounded app
+        // relaunch edge) must never break playback itself.
+        NetworkRuntime.bestEffortFailure("app.playback.service.start", t)
+    }
+}
+
+/**
  * Wave 7 (#17) real audio graph constructed from `:core:audio` production
  * components (mirrors `PlaybackService.onCreate`): Media3 dual-ExoPlayer
  * engine, network stream resolver, SharedPreferences-backed library/queue
  * persistence, prewarmers, volume bus, smart volume, crossfade, rate and the
  * sleep timer. Nothing here is an in-memory test double.
  *
- * The Media3 engine is bridged to [PlaybackController] the same way the
- * background service bridges [com.tsf.music.core.audio.PlaybackServiceLogic]:
- * engine callbacks sync the queue/track and a 1 s ticker projects progress
- * and transport state into the controller.
+ * #37 — the engine is the process-shared [PlaybackEngineGraph] instance, so
+ * the MediaSession built by the background `PlaybackService` wraps the same
+ * transport this graph drives: foreground media notification, lock-screen
+ * controls and the service-side radio/heartbeat logic observe real
+ * playback. The engine's event hub fans callbacks out to both the
+ * in-process controller mirror and the service logic. The graph also starts
+ * the real `PlaybackService` (foreground media playback) so its session is
+ * live before the first note, and surfaces the POST_NOTIFICATIONS request
+ * through [TsfContainer.postNotificationsRequester].
  */
 class TsfAudioGraph(
     val engine: Media3PlaybackEngine,
@@ -117,6 +143,9 @@ class TsfAudioGraph(
     val mindbeatRuntime: TsfMindbeatRuntime,
 ) {
     fun onAppState(newState: String) {
+        // #37 — foreground/background reaches both the in-process controller
+        // and the live service logic.
+        PlaybackEngineGraph.service?.currentAppState = newState
         scope.launch {
             try {
                 audio.onAppStateChanged(newState)
@@ -129,11 +158,16 @@ class TsfAudioGraph(
     }
 
     companion object {
-        fun build(app: Context, store: TsfStore): TsfAudioGraph {
+        fun build(
+            app: Context,
+            store: TsfStore,
+            vibeActions: TsfVibeActions? = null,
+        ): TsfAudioGraph {
             val prefs = app.getSharedPreferences("tsf.store.v1", Context.MODE_PRIVATE)
             val rawKv: RawKeyValueStore = PrefsRawKeyValueStore(prefs)
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-            val engine = Media3PlaybackEngine(app)
+            // #37 — one engine per process, shared with the MediaSessionService.
+            val engine = PlaybackEngineGraph.acquireEngine(app)
             val resolver = NetworkPlaybackResolver()
             val library = KvPlaybackLibraryStore(rawKv)
             val downloadIndex = PrefsDownloadIndex(prefs)
@@ -178,6 +212,11 @@ class TsfAudioGraph(
             val builder = PlayableBuilder(resolver, prewarm, downloadIndex)
             val platform = ControllerPlatform(
                 apiLevel = Build.VERSION.SDK_INT,
+                requestNotificationPermission = {
+                    // #37 — real POST_NOTIFICATIONS runtime request installed
+                    // by MainActivity on API 33+; the controller asks once.
+                    TsfContainer.postNotificationsRequester?.invoke()
+                },
                 toast = { message -> Toast.makeText(app, message, Toast.LENGTH_SHORT).show() },
             )
 
@@ -221,6 +260,7 @@ class TsfAudioGraph(
                 library = library,
                 scope = scope,
                 mindbeat = mindbeatRuntime.mindbeat,
+                vibeActions = vibeActions ?: mindbeatRuntime.mindbeat?.let { TsfMindbeatVibeActions(it) },
             )
 
             fun launchLogged(stage: String, block: suspend () -> Unit) {
@@ -235,13 +275,20 @@ class TsfAudioGraph(
                 }
             }
 
-            engine.events = object : Media3EngineEvents {
+            // #37 — the app graph joins the shared event hub (the service's
+            // logic handlers join the same hub from the service side) and
+            // starts the real MediaSessionService so the media notification,
+            // lock-screen controls and service-side radio/heartbeat are live.
+            val appEvents = object : Media3EngineEvents {
                 override fun onPlaybackError(error: PlaybackException) {
                     NetworkRuntime.bestEffortFailure("app.playback.error", error)
                     launchLogged("app.playback.error.sync") { audio.refreshQueue() }
                 }
 
                 override fun onQueueEnded() {
+                    // Service-side PlaybackServiceLogic.onQueueEnded refills
+                    // endless radio rows into the same shared engine; the
+                    // in-process mirror re-syncs after it.
                     launchLogged("app.playback.queueEnded") { audio.refreshQueue() }
                 }
 
@@ -253,6 +300,8 @@ class TsfAudioGraph(
                     audio.updateProgress(positionMs, durationMs)
                 }
             }
+            PlaybackEngineGraph.addHandler(appEvents)
+            startPlaybackService(app)
 
             launchLogged("app.mindbeat.boot") { mindbeatRuntime.init() }
             launchLogged("app.player.settings.smartVolume") { smartVolume.init() }

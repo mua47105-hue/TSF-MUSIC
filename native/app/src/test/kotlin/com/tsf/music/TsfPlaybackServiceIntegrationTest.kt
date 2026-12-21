@@ -1,0 +1,168 @@
+package com.tsf.music
+
+import android.content.ComponentName
+import com.tsf.music.core.audio.PlaybackEngineGraph
+import com.tsf.music.core.audio.PlaybackService
+import com.tsf.music.core.model.Track
+import com.tsf.music.core.model.TrackSource
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows
+import org.robolectric.annotation.Config
+
+/**
+ * #37 integration lock: the shipped app process starts the real
+ * `PlaybackService` (MediaSessionService), which adopts the SAME shared
+ * engine the in-app playback graph drives — so the service MediaSession,
+ * foreground media notification and lock-screen controls observe real
+ * playback, and app foreground/background transitions reach the service.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33])
+class TsfPlaybackServiceIntegrationTest {
+
+    private val app get() = RuntimeEnvironment.getApplication()
+
+    @Before
+    fun setUp() {
+        TsfContainer.resetForTests()
+        TsfContainer.init(app)
+    }
+
+    @After
+    fun tearDown() {
+        TsfContainer.resetForTests()
+    }
+
+    private fun localTrack(id: String) = Track(
+        id = id,
+        title = "Track $id",
+        artist = "Artist $id",
+        artwork = "",
+        duration = 30.0,
+        source = TrackSource.SAAVN,
+        album = "Album $id",
+        streamUrl = "https://example.test/audio/$id.m4a",
+    )
+
+    @Test
+    fun serviceStartsAndAdoptsTheSharedEngineWithMediaSessionAndEventHub() {
+        // The shipped app graph creates the process-shared engine first.
+        val graph = TsfContainer.audioGraph()
+        val appEngine = graph.engine
+        assertNotNull(PlaybackEngineGraph.engine)
+        assertSame(appEngine, PlaybackEngineGraph.engine)
+        // The graph registers its event handlers through the hub; the
+        // engine's events slot stays the hub itself (never overwritten).
+        assertSame(PlaybackEngineGraph.hub, appEngine.events)
+        assertTrue((PlaybackEngineGraph.hub?.size() ?: 0) >= 1)
+
+        // Building the graph requests the real foreground service start.
+        val started = Shadows.shadowOf(app).nextStartedService
+        assertNotNull(started)
+        assertEquals(ComponentName(app, PlaybackService::class.java), started.component)
+
+        // Starting the real service adopts the SAME engine (no second
+        // ExoPlayer stack) and installs the service-side logic handlers.
+        val service = Robolectric.buildService(PlaybackService::class.java).create().get()
+        assertSame("service must adopt the app graph's shared engine", appEngine, PlaybackEngineGraph.engine)
+        assertSame(service, PlaybackEngineGraph.service)
+        assertTrue(
+            "service logic handlers must join the shared event hub",
+            (PlaybackEngineGraph.hub?.size() ?: 0) >= 2,
+        )
+        service.onDestroy()
+    }
+
+    @Test
+    fun serviceFirstCreationAlsoConvergesOnOneEngineForTheAppGraph() {
+        // Service started before the app graph builds: the service creates
+        // the shared engine and the app graph adopts the same instance.
+        val service = Robolectric.buildService(PlaybackService::class.java).create().get()
+        val serviceEngine = PlaybackEngineGraph.engine
+        assertNotNull(serviceEngine)
+
+        val graph = TsfContainer.audioGraph()
+        assertSame(serviceEngine, graph.engine)
+        service.onDestroy()
+    }
+
+    @Test
+    fun appForegroundAndBackgroundReachTheLiveService() {
+        val service = Robolectric.buildService(PlaybackService::class.java).create().get()
+        val graph = TsfContainer.audioGraph()
+        graph.onAppState("active")
+        assertEquals("active", service.currentAppState)
+        graph.onAppState("background")
+        assertEquals("background", service.currentAppState)
+        service.onDestroy()
+    }
+
+    @Test
+    fun mainActivityInstallsNotificationRequesterAndStartsTheForegroundService() {
+        Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        // POST_NOTIFICATIONS requester consumed by the controller platform
+        // seam on API 33+ (#37); invoking it on the shadowed activity must
+        // not throw.
+        val requester = TsfContainer.postNotificationsRequester
+        assertNotNull(requester)
+        requester?.invoke()
+
+        // The activity (and the audio graph) request the foreground service.
+        var sawPlaybackService = false
+        while (true) {
+            val next = Shadows.shadowOf(app).nextStartedService ?: break
+            if (ComponentName(app, PlaybackService::class.java) == next.component) {
+                sawPlaybackService = true
+            }
+        }
+        assertTrue("PlaybackService must be started by MainActivity", sawPlaybackService)
+    }
+
+    @Test
+    fun serviceSessionWrapsTheSharedEngineQueue() {
+        val graph = TsfContainer.audioGraph()
+        val service = Robolectric.buildService(PlaybackService::class.java).create().get()
+
+        // The queue lives on the shared engine the app graph drives…
+        val tracks = listOf(localTrack("a"), localTrack("b"), localTrack("c"))
+        runBlocking {
+            graph.engine.setQueue(tracks, 0)
+            assertEquals("a", graph.engine.getActiveTrack()?.id)
+        }
+
+        // …and the service's MediaSession is live and bound to a player
+        // facade over that same engine (lock-screen controls see this
+        // transport). The session is only released when the service dies.
+        val sessionField = PlaybackService::class.java.getDeclaredField("session")
+        sessionField.isAccessible = true
+        val session = sessionField.get(service) as androidx.media3.session.MediaSession
+        assertNotNull(session)
+        assertNotNull(session.player)
+        assertEquals(3, session.player.mediaItemCount)
+
+        service.onDestroy()
+    }
+
+    @Test
+    fun serviceTeardownKeepsTheSharedEngineForTheAppGraph() {
+        val graph = TsfContainer.audioGraph()
+        val appEngine = graph.engine
+        val service = Robolectric.buildService(PlaybackService::class.java).create().get()
+        service.onDestroy()
+        // The app graph still owns the engine after the service idles out.
+        assertSame(appEngine, PlaybackEngineGraph.engine)
+        assertNull("service instance cleared on destroy", PlaybackEngineGraph.service)
+    }
+}

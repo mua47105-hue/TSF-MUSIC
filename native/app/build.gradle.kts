@@ -55,6 +55,9 @@ dependencies {
     // #41 Focus Mode playlist picks use the baked-energy lookup (C31).
     implementation(project(":core:mindbeat"))
     implementation(libs.media3.common)
+    // #37: MainActivity binds the PlaybackService MediaSession via a real
+    // Media3 session controller (MediaController/SessionToken).
+    implementation(libs.media3.session)
     // #32 direct test of PlaybackService.mindbeatProvider default seam.
     testImplementation(libs.media3.session)
     implementation(project(":core:search"))
@@ -85,4 +88,14 @@ dependencies {
     testImplementation(libs.junit4)
     testRuntimeOnly(libs.junit.vintage.engine)
     testImplementation(libs.robolectric)
+
+    // Real API-36 emulator instrumentation suite (opencode-tester.yml runs
+    // connectedDebugAndroidTest when androidTest sources exist).
+    androidTestImplementation(libs.androidx.test.core)
+    androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.androidx.test.rules)
+    androidTestImplementation(libs.androidx.test.ext.junit)
+    androidTestImplementation(platform(libs.compose.bom))
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4")
+    androidTestImplementation(libs.media3.session)
 }

@@ -1,22 +1,52 @@
 package com.tsf.music
 
+import android.Manifest
+import android.content.ComponentName
+import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import com.tsf.music.core.audio.PlaybackService
 import com.tsf.music.core.designsystem.PulseTheme
 import kotlinx.coroutines.launch
+import java.util.concurrent.Executor
 
+/**
+ * #37 — real foreground MediaSessionService lifecycle for the shipped app.
+ *
+ * The activity (1) starts `PlaybackService` (declared in the manifest as an
+ * exported `MediaSessionService` with `FOREGROUND_SERVICE_MEDIA_PLAYBACK`)
+ * so the shared engine's session owns the media notification and lock-screen
+ * transport, (2) binds a real Media3 [MediaController] against the service
+ * session token for the activity's lifetime, and (3) installs the
+ * POST_NOTIFICATIONS runtime request (Android 13+) used by the playback
+ * controller's platform seam exactly once before the first foreground
+ * notification.
+ */
 class MainActivity : ComponentActivity() {
+    private var mediaController: MediaController? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // P0 #3 / A47: install the real network+persistence graph and fetch the
         // true network kind exactly once at setup (TS PlayerProvider.tsx:260).
         TsfContainer.init(applicationContext)
+        TsfContainer.postNotificationsRequester = {
+            requestPostNotificationsOnce()
+        }
+        // #37 — the service + its session exist before the first note.
+        startPlaybackService(applicationContext)
         lifecycleScope.launch { TsfContainer.refreshAtBoot() }
+        bindSessionController()
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
@@ -36,5 +66,62 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         TsfContainer.onAppState("background")
+    }
+
+    override fun onDestroy() {
+        mediaController?.release()
+        mediaController = null
+        if (TsfContainer.postNotificationsRequester != null) {
+            TsfContainer.postNotificationsRequester = null
+        }
+        super.onDestroy()
+    }
+
+    /** True when the real Media3 session controller is bound (#37). */
+    fun isSessionControllerBound(): Boolean = mediaController?.isConnected == true
+
+    /**
+     * #37 — binds a real Media3 session controller against the
+     * `PlaybackService` session token. The controller keeps the app-side
+     * handle to the service session alive for the activity lifetime and is
+     * the system-facing proof the service is bound, not merely started.
+     * The Robolectric sandbox cannot deliver a real binder connection
+     * (its shadowed bindService hands media3 a null ComponentName), so the
+     * binding is skipped there; the API-36 emulator suite binds for real.
+     */
+    private fun bindSessionController() {
+        if (Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) return
+        val token = SessionToken(applicationContext, ComponentName(this, PlaybackService::class.java))
+        val future = MediaController.Builder(applicationContext, token).buildAsync()
+        future.addListener(
+            {
+                try {
+                    mediaController = future.get()
+                } catch (t: Throwable) {
+                    com.tsf.music.core.network.NetworkRuntime
+                        .bestEffortFailure("app.session.controller.bind", t)
+                }
+            },
+            Executor { runnable -> runnable.run() },
+        )
+    }
+
+    /** #37 — Android 13+ runtime notification permission, requested once. */
+    private fun requestPostNotificationsOnce() {
+        if (Build.VERSION.SDK_INT < 33) return
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        ActivityCompat.requestPermissions(
+            this,
+            arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+            REQUEST_POST_NOTIFICATIONS,
+        )
+    }
+
+    companion object {
+        private const val REQUEST_POST_NOTIFICATIONS = 4101
     }
 }

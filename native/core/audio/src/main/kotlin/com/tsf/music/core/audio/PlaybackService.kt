@@ -202,6 +202,16 @@ class PlaybackService : MediaSessionService() {
     private lateinit var imagePrewarm: ImagePrewarmManager
     private lateinit var bus: VolumeBus
 
+    /** True when this service adopted the app graph's shared engine (#37). */
+    private var adoptedEngine: Boolean = false
+
+    /** Live foreground/background state forwarded by the app graph (#37). */
+    @Volatile
+    var currentAppState: String = "background"
+
+    /** Service-side engine event handlers, removable on destroy (#37). */
+    private lateinit var engineEvents: Media3EngineEvents
+
     /** Overridable intelligence seam; production resolves the app-installed MINDBEAT runtime (#32). */
     var mindbeatProvider: (Context) -> PlaybackMindbeat = { context -> PlaybackMindbeatProvider.create(context) }
 
@@ -210,7 +220,15 @@ class PlaybackService : MediaSessionService() {
         val app = applicationContext
         val mainHandler = Handler(Looper.getMainLooper())
         scope = CoroutineScope(SupervisorJob() + HandlerDispatcher(mainHandler))
-        engine = Media3PlaybackEngine(app)
+        // #37 — the service and the in-app playback graph share ONE engine:
+        // adopt the app's engine when it exists, otherwise create it here and
+        // let the app graph adopt this one. Either order converges on the
+        // same instance so the MediaSession, the foreground notification and
+        // the lock-screen controls reflect the real transport state.
+        val preExisting = PlaybackEngineGraph.engine
+        engine = PlaybackEngineGraph.acquireEngine(app)
+        adoptedEngine = preExisting != null && preExisting === engine
+        PlaybackEngineGraph.service = this
         facade = CrossfadePlayerFacade(engine)
 
         val prefs = app.getSharedPreferences("tsf.store.v1", Context.MODE_PRIVATE)
@@ -263,10 +281,13 @@ class PlaybackService : MediaSessionService() {
             kv = rawKv,
             replayGainDsp = engine,
             crossfadeSurface = engine,
-            appState = { "background" },
+            appState = { currentAppState },
         )
 
-        engine.events = object : Media3EngineEvents {
+        // #37 — service handlers join the shared event hub instead of
+        // claiming the engine's single events slot. The app graph's state
+        // mirror stays installed alongside the service-side logic.
+        engineEvents = object : Media3EngineEvents {
             override fun onPlaybackError(error: androidx.media3.common.PlaybackException) {
                 scope.launch {
                     try {
@@ -304,6 +325,7 @@ class PlaybackService : MediaSessionService() {
                 // Progress is consumed by the 1s tick loop.
             }
         }
+        PlaybackEngineGraph.addHandler(engineEvents)
 
         val sessionPlayer = LogicPlayer(facade, logic, scope)
         val builderSession = MediaSession.Builder(app, sessionPlayer)
@@ -322,7 +344,11 @@ class PlaybackService : MediaSessionService() {
 
         scope.launch {
             try {
-                logic.initHeadless()
+                // #37 — when the service adopted the app graph's engine the
+                // in-app controller already boots its own persisted queue;
+                // the headless restore only runs when the service owns the
+                // engine outright (fresh boot / service restart).
+                if (!adoptedEngine) logic.initHeadless()
             } catch (t: Throwable) {
                 rethrowCancellation(t)
                 Unit
@@ -346,8 +372,16 @@ class PlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         if (::scope.isInitialized) scope.cancel()
+        if (PlaybackEngineGraph.service === this) PlaybackEngineGraph.service = null
+        if (::engineEvents.isInitialized) PlaybackEngineGraph.removeHandler(engineEvents)
         if (::session.isInitialized) session.release()
-        if (::engine.isInitialized) engine.release()
+        // The shared engine is released only when this service was its last
+        // owner (the app graph keeps it alive otherwise). Robolectric tests
+        // never reach the release: the app graph's hub handler stays
+        // registered through resetForTests.
+        if (::engine.isInitialized) {
+            PlaybackEngineGraph.releaseEngineIfOrphaned(engine)
+        }
         super.onDestroy()
     }
 }

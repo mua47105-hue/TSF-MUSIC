@@ -508,7 +508,12 @@ class Media3PlaybackEngine(
         true
     }
 
+    @Volatile
+    var released: Boolean = false
+        private set
+
     fun release() {
+        released = true
         runOnMain {
             resetFadeInternal()
             playerA.release()
