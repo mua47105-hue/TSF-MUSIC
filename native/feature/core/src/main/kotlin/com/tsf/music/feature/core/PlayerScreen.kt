@@ -1039,7 +1039,11 @@ fun PlayerScreen(
         }
 
         // ── queue sheet ────────────────────────────────────────────────
-        if (showQueue) {
+        PulseSheet(
+            visible = showQueue,
+            modifier = Modifier.fillMaxSize(),
+            slideFromBottom = true,
+        ) {
             QueueSheetOverlay(
                 state = state,
                 upNext = upNext,
@@ -1055,7 +1059,11 @@ fun PlayerScreen(
         }
 
         // ── sleep sheet ────────────────────────────────────────────────
-        if (showSleep) {
+        PulseSheet(
+            visible = showSleep,
+            modifier = Modifier.fillMaxSize(),
+            slideFromBottom = false,
+        ) {
             SleepSheetOverlay(
                 state = state,
                 nowMs = nowMs,
@@ -1065,7 +1073,11 @@ fun PlayerScreen(
         }
 
         // ── focus sheet ────────────────────────────────────────────────
-        if (showFocus) {
+        PulseSheet(
+            visible = showFocus,
+            modifier = Modifier.fillMaxSize(),
+            slideFromBottom = false,
+        ) {
             FocusSheetOverlay(
                 nowMs = nowMs,
                 onClose = { showFocus = false },

@@ -1,8 +1,10 @@
 package com.tsf.music.feature.core
 
 import android.view.HapticFeedbackConstants
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.StartOffset
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -130,6 +132,61 @@ fun PulsePressableScale(
     }
 }
 
+/**
+ * PULSE sheet presentation motion from `docs/PULSE-REDESIGN.md`: 400–500ms
+ * cubic-bezier(.3,.9,.3,1) (the RN `Easing.bezier(.3,.9,.3,1)` approximation),
+ * transform/opacity only with no blur.
+ */
+object SheetMotionSpec {
+    const val MIN_DURATION_MS = 400
+    const val MAX_DURATION_MS = 500
+    const val DURATION_MS = 450
+    const val CURVE_X1 = 0.3f
+    const val CURVE_Y1 = 0.9f
+    const val CURVE_X2 = 0.3f
+    const val CURVE_Y2 = 1f
+    val Curve = CubicBezierEasing(CURVE_X1, CURVE_Y1, CURVE_X2, CURVE_Y2)
+}
+
+/** Semantics read-out for sheet transition progress (0f hidden → 1f shown). */
+internal val PulseSheetProgressKey = SemanticsPropertyKey<Float>("PulseSheetProgress")
+private var SemanticsPropertyReceiver.pulseSheetProgress by PulseSheetProgressKey
+
+/**
+ * Animated sheet host: slides up from the bottom (queue) or fades (sleep /
+ * focus) using the PULSE bezier, keeps content composed through exit, and
+ * removes it once the 450ms transition settles.
+ */
+@Composable
+fun PulseSheet(
+    visible: Boolean,
+    modifier: Modifier = Modifier,
+    slideFromBottom: Boolean = true,
+    content: @Composable () -> Unit,
+) {
+    val progress by animateFloatAsState(
+        targetValue = if (visible) 1f else 0f,
+        animationSpec = tween(
+            durationMillis = SheetMotionSpec.DURATION_MS,
+            easing = SheetMotionSpec.Curve,
+        ),
+        label = "pulseSheet",
+    )
+    if (visible || progress > 0f) {
+        Box(
+            modifier = modifier
+                .graphicsLayer {
+                    val eased = progress
+                    alpha = if (slideFromBottom) 1f else eased
+                    translationY = if (slideFromBottom) (1f - eased) * size.height else 0f
+                }
+                .semantics { pulseSheetProgress = progress },
+        ) {
+            content()
+        }
+    }
+}
+
 /** Deterministic brutalist artwork tile painted from the palette engine. */
 @Composable
 fun ArtworkTile(
@@ -254,6 +311,17 @@ fun TrackRow(
     }
 }
 
+/**
+ * Playing EQ heartbeat: 3 acid bars, 900ms loop, 200ms stagger — runs only
+ * while playing (PULSE-REDESIGN motion rules).
+ */
+object EqualizerSpec {
+    const val BAR_COUNT = 3
+    const val LOOP_MS = 900
+    const val HALF_CYCLE_MS = LOOP_MS / 2
+    const val STAGGER_MS = 200
+}
+
 @Composable
 fun EqualizerBars(
     playing: Boolean,
@@ -267,14 +335,15 @@ fun EqualizerBars(
         horizontalArrangement = Arrangement.spacedBy(1.5.dp),
     ) {
         val heights = if (playing) listOf(0.85f, 0.55f, 1f) else listOf(0.4f, 0.25f, 0.5f)
-        heights.forEachIndexed { i, fraction ->
+        heights.take(EqualizerSpec.BAR_COUNT).forEachIndexed { i, fraction ->
             val phase by if (playing) {
                 rememberInfiniteTransition(label = "eq$i").animateFloat(
                     initialValue = 0.35f,
                     targetValue = 1f,
                     animationSpec = infiniteRepeatable(
-                        animation = tween(durationMillis = 900, delayMillis = i * 120),
+                        animation = tween(durationMillis = EqualizerSpec.HALF_CYCLE_MS),
                         repeatMode = RepeatMode.Reverse,
+                        initialStartOffset = StartOffset(i * EqualizerSpec.STAGGER_MS),
                     ),
                     label = "eqBar$i",
                 )
