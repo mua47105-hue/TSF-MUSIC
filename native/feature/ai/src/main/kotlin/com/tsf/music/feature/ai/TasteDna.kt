@@ -462,6 +462,34 @@ fun tasteBlendToast(outcome: TasteBlendOutcome): String = when (outcome) {
     TasteBlendOutcome.Caught -> TasteDnaActions.BLEND_FAILED
 }
 
+/**
+ * Outcome of the legacy `onBlendCreated` boolean callback seam: either the
+ * host completed and told the screen whether to clear the pasted code, or it
+ * threw a non-cancellation failure which maps to the exact TS caught toast.
+ */
+sealed interface TasteBlendSaveResult {
+    data class Completed(val clearCode: Boolean) : TasteBlendSaveResult
+    data object Caught : TasteBlendSaveResult
+}
+
+/**
+ * Wraps the legacy `onBlendCreated` callback with the TS `createBlend`
+ * catch-all: any non-cancellation failure becomes [TasteBlendSaveResult.Caught]
+ * (exact `BLEND FAILED — TRY AGAIN` toast, code retained), while
+ * [CancellationException] propagates to keep composition-scoped cancellation
+ * honest.
+ */
+suspend fun resolveTasteBlendSave(
+    blend: TasteBlend,
+    save: suspend (TasteBlend) -> Boolean,
+): TasteBlendSaveResult = try {
+    TasteBlendSaveResult.Completed(save(blend))
+} catch (c: CancellationException) {
+    throw c
+} catch (_: Throwable) {
+    TasteBlendSaveResult.Caught
+}
+
 object TasteDnaActions {
     const val TOO_YOUNG_SHARE = "YOUR DNA IS TOO YOUNG TO SHARE — LISTEN A LITTLE FIRST"
     const val TOO_YOUNG_BLEND = "YOUR DNA IS TOO YOUNG TO BLEND — LISTEN A LITTLE FIRST"

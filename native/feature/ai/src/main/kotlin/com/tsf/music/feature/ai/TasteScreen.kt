@@ -241,7 +241,19 @@ private fun TasteContent(
                                     if (host == null) {
                                         // Integration seam: the app owns the status-ladder
                                         // toasts and returns whether the code should clear.
-                                        if (currentOnBlendCreated.value(res.blend)) blendCode = ""
+                                        // A thrown failure still maps to the exact TS
+                                        // caught toast without swallowing cancellation.
+                                        when (
+                                            val save = resolveTasteBlendSave(
+                                                res.blend,
+                                                currentOnBlendCreated.value,
+                                            )
+                                        ) {
+                                            is TasteBlendSaveResult.Completed ->
+                                                if (save.clearCode) blendCode = ""
+                                            TasteBlendSaveResult.Caught ->
+                                                currentOnToast.value(TasteDnaActions.BLEND_FAILED)
+                                        }
                                     } else {
                                         // Lane-owned seam: exact TS status ladder + retention.
                                         val outcome = resolveTasteBlendOutcome(res.blend, host)

@@ -855,6 +855,41 @@ class ScreenSpecsTest {
         assertTrue(cancelled, "CancellationException must propagate from blend save")
     }
 
+    @Test
+    @DisplayName("F22: legacy blend callback maps result, catches failures with exact copy and rethrows cancellation")
+    fun tasteBlendSaveLegacyLifecycle() {
+        val blend = TasteBlend(
+            shared = listOf(DnaWeight("arijit singh", 2.0)),
+            bridge = emptyList(),
+            energy = 0.5,
+            valence = 0.5,
+        )
+        assertEquals(
+            TasteBlendSaveResult.Completed(true),
+            runBlocking { resolveTasteBlendSave(blend) { true } },
+        )
+        assertEquals(
+            TasteBlendSaveResult.Completed(false),
+            runBlocking { resolveTasteBlendSave(blend) { false } },
+        )
+        assertEquals(
+            TasteBlendSaveResult.Caught,
+            runBlocking {
+                resolveTasteBlendSave(blend) { throw IllegalStateException("offline") }
+            },
+        )
+        assertEquals("BLEND FAILED — TRY AGAIN", TasteDnaActions.BLEND_FAILED)
+        var cancelled = false
+        try {
+            runBlocking {
+                resolveTasteBlendSave(blend) { throw CancellationException("leaving") }
+            }
+        } catch (_: CancellationException) {
+            cancelled = true
+        }
+        assertTrue(cancelled, "CancellationException must propagate from legacy blend save")
+    }
+
     // ── F9 AI deep link ─────────────────────────────────────────────────
 
     @Test

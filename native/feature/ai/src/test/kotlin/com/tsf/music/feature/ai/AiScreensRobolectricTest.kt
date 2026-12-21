@@ -455,6 +455,97 @@ class AiScreensRobolectricTest {
     }
 
     @Test
+    @DisplayName("F22: legacy blend callback owns busy state, clears only when told, and toasts caught failures")
+    fun F22TasteLegacyBlendCallbackBusyRetentionAndCaughtFailure() {
+        val toasts = mutableListOf<String>()
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Boolean>()
+        var calls = 0
+        var throwNext = false
+        val mine = TasteDna(
+            version = 1,
+            artists = listOf(
+                DnaWeight("arijit singh", 4.0),
+                DnaWeight("pritam", 2.0),
+                DnaWeight("dua lipa", 1.0),
+            ),
+            genres = listOf(DnaWeight("bollywood", 3.0)),
+            energy = 0.6,
+            valence = 0.5,
+            at = 0L,
+        )
+        val theirs = mine.copy(
+            artists = listOf(
+                DnaWeight("pritam", 3.0),
+                DnaWeight("dua lipa", 2.0),
+                DnaWeight("coldplay", 1.0),
+            ),
+        )
+        val code = encodeTasteDna(theirs)
+        val profile = TasteProfileUi(
+            sessionCount = 2,
+            artistCount = 3,
+            epsilon = 0.2,
+            artists = listOf(ArtistWeightUi("arijit singh", 4.0)),
+            genres = emptyList(),
+            languages = emptyList(),
+            daypart = emptyMap(),
+        )
+        compose.setContent {
+            TasteScreen(
+                state = TasteUiState(profile = profile, myDna = mine),
+                onBack = {},
+                onBlendCreated = {
+                    calls += 1
+                    if (throwNext) {
+                        throwNext = false
+                        throw IllegalStateException("store offline")
+                    }
+                    if (calls == 1) {
+                        started.complete(Unit)
+                        release.await()
+                    } else {
+                        false
+                    }
+                },
+                onToast = { toasts.add(it) },
+            )
+        }
+        compose.onNodeWithTag("taste-dna-input").performScrollTo().performTextInput(code)
+        compose.onNodeWithTag("create-blend-btn").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertTrue("legacy blend callback should start on tap", started.isCompleted)
+        compose.onNodeWithText(TasteSpec.BLENDING).assertExists()
+        compose.onNodeWithTag("create-blend-btn").assertIsNotEnabled()
+        assertEquals(code, fieldText("taste-dna-input"))
+        release.complete(true)
+        compose.waitForIdle()
+        assertEquals("", fieldText("taste-dna-input"))
+        assertTrue("host owns success toasts; screen adds none", toasts.isEmpty())
+        compose.onNodeWithText(TasteSpec.BLEND_BTN).assertExists()
+        compose.onNodeWithTag("create-blend-btn").assertIsEnabled()
+
+        // Boolean false retains the pasted code and emits no screen toast.
+        compose.onNodeWithTag("taste-dna-input").performScrollTo().performTextInput(code)
+        compose.onNodeWithTag("create-blend-btn").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertEquals(code, fieldText("taste-dna-input"))
+        assertTrue(toasts.isEmpty())
+        assertEquals(2, calls)
+
+        // A thrown callback maps to the exact TS caught toast, retains the
+        // code, clears busy and leaves the control retryable.
+        throwNext = true
+        compose.onNodeWithTag("create-blend-btn").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertEquals(TasteDnaActions.BLEND_FAILED, toasts.last())
+        assertEquals(code, fieldText("taste-dna-input"))
+        assertEquals(3, calls)
+        compose.onNodeWithText(TasteSpec.BLEND_BTN).assertExists()
+        compose.onNodeWithTag("create-blend-btn").assertIsEnabled()
+    }
+
+    @Test
     fun tasteScreenResetRequiresConfirmationAndExportFailureIsHonest() {
         val toasts = mutableListOf<String>()
         var resets = 0
