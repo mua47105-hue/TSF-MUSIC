@@ -2,11 +2,14 @@ package com.tsf.music
 
 import android.content.Context
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import com.tsf.music.core.mindbeat.HistoricalDay
 import com.tsf.music.core.mindbeat.HistoricalTrack
@@ -19,9 +22,14 @@ import com.tsf.music.core.model.TrackSource
 import com.tsf.music.core.network.FetchFn
 import com.tsf.music.core.network.FetchResponse
 import com.tsf.music.core.network.NetworkRuntime
+import com.tsf.music.feature.ai.DnaWeight
 import com.tsf.music.feature.ai.GenreExplorerSpec
 import com.tsf.music.feature.ai.StatsSpec
+import com.tsf.music.feature.ai.TasteDna
+import com.tsf.music.feature.ai.TasteDnaSpec
+import com.tsf.music.feature.ai.TasteSpec
 import com.tsf.music.feature.ai.WireSpec
+import com.tsf.music.feature.ai.encodeTasteDna
 import com.tsf.music.feature.core.OnboardingSpec
 import com.tsf.music.feature.core.PlayerController
 import com.tsf.music.feature.core.PlayerUiState
@@ -30,6 +38,7 @@ import java.io.File
 import java.net.URLDecoder
 import java.util.Calendar
 import java.util.Collections
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -53,6 +62,8 @@ import org.robolectric.shadows.ShadowLooper
  * #44 / #45 shipped-wiring lock: `TsfApp` drives the real Wire/Stats/Genre
  * host seams, hydrates Stats from the production ledger/mindbeat graph, mounts
  * the real overlay storage/ledger, and feeds cached synced LRC to SingAlong.
+ * #46 lock: the Taste blend save drives the BLENDING busy state and keeps the
+ * pasted DNA code when the save fails.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33], qualifiers = "w400dp-h1600dp-mdpi")
@@ -399,6 +410,64 @@ class TsfWiringIntegrationTest {
         }
         compose.onNodeWithTag("singalong-scroll").assertExists()
         compose.onNodeWithText("second line").assertExists()
+    }
+
+    @Test
+    fun shippedBlendSaveShowsBusyStateAndKeepsCodeOnFailure() {
+        val app = RuntimeEnvironment.getApplication()
+        val runtime = TsfContainer.init(app)
+        // 3 artists => the local DNA passes the share gate and createBlend
+        // resolves Ready instead of TooYoung.
+        seedListening(runtime, count = 9)
+        markOverlaysDone(runtime)
+
+        // The blend save resolves the catalog through a controllable fetch:
+        // it hangs while held, then resolves nothing (offline catalog).
+        val release = CountDownLatch(1)
+        NetworkRuntime.fetchImpl = FetchFn { url, _, _ ->
+            if (url.contains("search.getResults")) release.await()
+            FetchResponse(200, """{"results":[]}""")
+        }
+        val friendCode = encodeTasteDna(
+            TasteDna(
+                version = TasteDnaSpec.VERSION,
+                artists = listOf(DnaWeight("Pritam", 0.9), DnaWeight("Arijit Singh", 0.7)),
+                genres = listOf(DnaWeight("bollywood", 0.8)),
+                energy = 0.5,
+                valence = 0.5,
+                at = System.currentTimeMillis(),
+            ),
+        )
+
+        compose.setContent { TsfApp(controllerOverride = RecordingController()) }
+        compose.onNodeWithTag("app-nav-taste").performClick()
+        awaitCondition {
+            runCatching { compose.onNodeWithTag("taste-dna-input").assertExists() }.isSuccess
+        }
+        compose.onNodeWithTag("taste-dna-input").performScrollTo().performTextInput(friendCode)
+        compose.onNodeWithTag("create-blend-btn").performScrollTo().performClick()
+
+        // #46: while the save is suspended the button shows BLENDING… and is
+        // disabled (no repeat taps), matching the TS setBlending(true) gate.
+        awaitCondition {
+            runCatching { compose.onNodeWithText(TasteSpec.BLENDING).assertExists() }.isSuccess
+        }
+        compose.onNodeWithTag("create-blend-btn").assertIsNotEnabled()
+        release.countDown()
+
+        // Nothing resolved: no playlist is persisted, the busy state resets,
+        // the honest failure toast surfaces, and the pasted code survives for
+        // a retry instead of being cleared before the outcome was known.
+        awaitCondition {
+            runtime.store.getPlaylists().none { it.name.startsWith("Taste DNA Blend") } &&
+                runCatching { compose.onNodeWithText(TasteSpec.BLENDING).assertDoesNotExist() }.isSuccess
+        }
+        awaitCondition {
+            runCatching {
+                compose.onNodeWithText(friendCode.take(24), substring = true).assertExists()
+            }.isSuccess
+        }
+        compose.onNodeWithTag("create-blend-btn").assertIsEnabled()
     }
 
     private class RecordingController(
