@@ -58,6 +58,7 @@ dependencies {
     implementation(libs.compose.ui.tooling.preview)
     debugImplementation(libs.compose.ui.tooling)
     implementation(libs.activity.compose)
+    implementation(libs.core.ktx)
     implementation(libs.kotlinx.coroutines.core)
 
     testImplementation(project(":core:testing"))

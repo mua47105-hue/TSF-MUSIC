@@ -32,25 +32,32 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tsf.music.core.audio.LrcLine
@@ -63,7 +70,10 @@ import com.tsf.music.core.designsystem.PulseTypeStyles
 import com.tsf.music.core.designsystem.Windowing
 import com.tsf.music.core.designsystem.hardShadow
 import com.tsf.music.core.model.Track
+import com.tsf.music.core.network.NetworkRuntime
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.util.Calendar
 import java.util.Locale
 import kotlin.math.abs
@@ -123,7 +133,12 @@ fun PlayerScreen(
     bookmarksSec: List<Double> = emptyList(),
     memories: List<SongMemory> = emptyList(),
     onBack: () -> Unit = {},
-    onShare: () -> Unit = {},
+    onShare: (() -> Unit)? = null,
+    /**
+     * Wave 6a share hand-off seam: defaults to the real Android capture +
+     * OS share chooser; tests/hosts may inject a fake.
+     */
+    shareHost: PlayerShareHost? = null,
     onCast: () -> Unit = {},
     onSave: () -> Unit = {},
     onArmFocus: (Int) -> Unit = { controller.armFocus(it) },
@@ -159,6 +174,20 @@ fun PlayerScreen(
     val focusPhase = state.focusPhase
     val armedFocus = state.focusEndAtMs
 
+    // ── Wave 6a share pipeline: off-screen card, 2s artwork settle poll,
+    //     capture → OS chooser, honest text fallback, no stacked sheets.
+    val shareScope = rememberCoroutineScope()
+    val shareContext = LocalContext.current
+    val defaultShareHost = remember(shareContext) { AndroidShareHost(shareContext) }
+    val activeShareHost = shareHost ?: defaultShareHost
+    val shareCardLayer = rememberGraphicsLayer()
+    var shareBusy by remember { mutableStateOf(false) }
+    var shareArtworkSettled by remember { mutableStateOf(false) }
+    val shareLine = ShareSpec.activeLineText(syncedLines, state.positionMs)
+    LaunchedEffect(shown?.id, shown?.artwork) {
+        shareArtworkSettled = false
+    }
+
     // Presentation-only second clock: phase transitions, fade and cancel are
     // owned by the :core:audio FocusMode engine behind the controller.
     LaunchedEffect(Unit) {
@@ -188,7 +217,65 @@ fun PlayerScreen(
         toast = message
     }
 
+    fun startShare() {
+        val custom = onShare
+        if (custom != null) {
+            custom()
+            return
+        }
+        val track = shown ?: return
+        if (shareBusy) return
+        shareBusy = true
+        shareScope.launch {
+            try {
+                shareNowPlaying(
+                    active = track,
+                    lyricLine = shareLine,
+                    cardAvailable = true,
+                    waitArtwork = {
+                        if (track.artwork.isNullOrBlank()) {
+                            false
+                        } else {
+                            var waited = 0L
+                            while (!shareArtworkSettled && waited < ShareSpec.SETTLE_TIMEOUT_MS) {
+                                delay(ShareSpec.SETTLE_POLL_MS)
+                                waited += ShareSpec.SETTLE_POLL_MS
+                            }
+                            shareArtworkSettled
+                        }
+                    },
+                    capture = { activeShareHost.captureCard(shareCardLayer) },
+                    isSharingAvailable = { activeShareHost.isSharingAvailable() },
+                    shareCard = { uri ->
+                        activeShareHost.shareImage(uri, ShareSpec.MIME_PNG, ShareSpec.DIALOG_TITLE)
+                    },
+                    shareText = { message -> activeShareHost.shareText(message) },
+                )
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                NetworkRuntime.bestEffortFailure("player.share", t)
+            } finally {
+                shareBusy = false
+            }
+        }
+    }
+
     BoxWithConstraints(modifier = modifier.fillMaxSize().background(PulseColors.paper)) {
+        // WAVE 6a — the share card lives off-screen; SHARE captures it into a
+        // real 1080px PNG. Never visible, never hittable, real to the layer.
+        ShareCard(
+            active = shown,
+            lyricLine = shareLine,
+            onArtworkSettled = { shareArtworkSettled = it },
+            modifier = Modifier
+                .clearAndSetSemantics {}
+                .offset { IntOffset(-10_000, 0) }
+                .drawWithContent {
+                    shareCardLayer.record { this@drawWithContent.drawContent() }
+                    drawLayer(shareCardLayer)
+                },
+        )
         val windowSizeClass = pulseWindowSizeClass(maxWidth, maxHeight)
         val wideLayout = windowSizeClass.isWideLayout()
         val artEdgePx = Windowing.playerArtSize(maxWidth.value, maxHeight.value)
@@ -1027,7 +1114,7 @@ fun PlayerScreen(
                         onCast()
                         notify("NO CAST DEVICES NEARBY")
                     })
-                    FootButton(label = "SHARE", glyph = "↗", onClick = onShare)
+                    FootButton(label = "SHARE", glyph = "↗", onClick = { startShare() })
                     FootButton(label = "SAVE", glyph = "↓", onClick = onSave)
                     FootButton(
                         label = if (armedFocus != null) PlayerSpec.focusClock((armedFocus - nowMs).coerceAtLeast(0L)) else "FOCUS",

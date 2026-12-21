@@ -520,6 +520,11 @@ fun PulseApp(
      * Null keeps the deterministic demo repository for previews/tests.
      */
     repository: PulseAppRepository? = null,
+    /**
+     * Wave 6a share hand-off override; null uses the real Android capture +
+     * OS share chooser from `:feature:core`.
+     */
+    shareHost: PlayerShareHost? = null,
 ) {
     val fallbackController = remember { InMemoryPlayerController() }
     val playerController = controller ?: fallbackController
@@ -1106,7 +1111,7 @@ fun PulseApp(
                             memories = activeMemories,
                             bookmarksSec = activeBookmarks,
                             onBack = ::close,
-                            onShare = { toast = "SHARE CARD READY" },
+                            shareHost = shareHost,
                             onCast = {},
                             onSave = {
                                 val track = activeShown
