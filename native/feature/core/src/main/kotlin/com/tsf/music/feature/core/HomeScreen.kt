@@ -17,17 +17,22 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -50,6 +55,7 @@ import com.tsf.music.core.model.Collection
 import com.tsf.music.core.model.DailyMix
 import com.tsf.music.core.model.Track
 import com.tsf.music.core.model.WeeklyCrate
+import com.tsf.music.core.network.FeedBatch
 import java.util.Calendar
 
 /**
@@ -73,6 +79,16 @@ fun HomeScreen(
     hourOfDay: Int = Calendar.getInstance().get(Calendar.HOUR_OF_DAY),
     reduceMotion: Boolean = false,
     dataSaver: Boolean = false,
+    /**
+     * F17 incremental endless feed. A non-null [feedState] switches the
+     * screen from the legacy static [HomeData.endlessFeed] list to the
+     * pager batches + honest footer machine; null preserves the existing
+     * static/demo behavior.
+     */
+    feedBatches: List<FeedBatch> = emptyList(),
+    feedState: HomeFeedState? = null,
+    onLoadMore: (() -> Unit)? = null,
+    onRetryFeed: (() -> Unit)? = null,
 ) {
     val daypart = HomeSpec.daypartForHour(hourOfDay)
     val greeting = when {
@@ -105,6 +121,22 @@ fun HomeScreen(
         val density = LocalDensity.current.density
         val scrollYDp: () -> Float = remember(tracker, density) { { tracker.scrollPx / density } }
         val visibleKeys = remember { derivedStateOf { listState.visibleParallaxKeys() } }
+        val loadedSongs = remember(feedBatches) {
+            feedBatches.filterIsInstance<FeedBatch.Songs>().flatMap { it.songs }
+        }
+        val latestOnLoadMore = rememberUpdatedState(onLoadMore)
+        val pagedFeed = feedState != null
+        LaunchedEffect(listState, pagedFeed, onLoadMore != null) {
+            if (!pagedFeed) return@LaunchedEffect
+            snapshotFlow {
+                val info = listState.layoutInfo
+                val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+                val total = info.totalItemsCount
+                Triple(total, lastVisible, total > 0 && lastVisible >= total - 1)
+            }.collect { (_, _, atEnd) ->
+                if (atEnd) latestOnLoadMore.value?.invoke()
+            }
+        }
         LazyColumn(
             state = listState,
             modifier = Modifier
@@ -370,7 +402,61 @@ fun HomeScreen(
                     )
                 }
             }
-            if (data.endlessFeed.isNotEmpty()) {
+            if (feedState != null) {
+                feedBatches.forEachIndexed { batchIndex, batch ->
+                    when (batch) {
+                        is FeedBatch.Songs -> {
+                            item(key = "fh-$batchIndex") {
+                                SectionRuleLabel(
+                                    text = batch.title,
+                                    modifier = Modifier.testTag(PulseTestTags.ENDLESS_FEED_SONGS),
+                                )
+                            }
+                            items(
+                                items = batch.songs,
+                                key = { track -> "feed-$batchIndex-${track.id}" },
+                            ) { track ->
+                                Box(modifier = Modifier.testTag(PulseTestTags.ENDLESS_FEED_SONG)) {
+                                    val queueIndex = loadedSongs.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+                                    TrackRow(
+                                        track = track,
+                                        index = queueIndex,
+                                        onPress = { onPlay(loadedSongs, queueIndex) },
+                                    )
+                                }
+                            }
+                        }
+                        is FeedBatch.Albums -> {
+                            item(key = "fa-$batchIndex") {
+                                HomeShelf(
+                                    kicker = null,
+                                    title = batch.title,
+                                    items = batch.albums,
+                                    keyOf = { it.id },
+                                    titleOf = { it.title },
+                                    subtitleOf = { it.subtitle.orEmpty() },
+                                    seedOf = { it.id },
+                                    onOpen = onOpenCollection,
+                                    scrollY = scrollYDp,
+                                    visible = "fa-$batchIndex" in visibleKeys.value,
+                                    reduceMotion = reduceMotion,
+                                    dataSaver = dataSaver,
+                                )
+                            }
+                        }
+                        FeedBatch.Retry -> Unit
+                    }
+                }
+                item(key = "feed-footer") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("endless-feed-footer"),
+                    ) {
+                        HomeFeedFooter(state = feedState, onRetry = onRetryFeed ?: {})
+                    }
+                }
+            } else if (data.endlessFeed.isNotEmpty()) {
                 item(key = "feed-header") {
                     SectionRuleLabel(
                         text = "THE ENDLESS EDITION",
@@ -538,6 +624,59 @@ private fun buildHomeTiles(
     return tiles.take(8)
 }
 
+/** Spinner / retry row / honest end marker (`HomeScreen.tsx` FeedFooter). */
+@Composable
+private fun HomeFeedFooter(state: HomeFeedState, onRetry: () -> Unit) {
+    when (state) {
+        HomeFeedState.IDLE -> Unit
+        HomeFeedState.LOADING -> Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 18.dp)
+                .testTag("endless-feed-loading"),
+            contentAlignment = Alignment.Center,
+        ) {
+            CircularProgressIndicator(
+                color = PulseColors.orange,
+                strokeWidth = 2.dp,
+                modifier = Modifier.size(22.dp),
+            )
+        }
+        HomeFeedState.RETRY -> Box(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Brutal(
+                onClick = onRetry,
+                shadow = 2.dp,
+                modifier = Modifier.testTag("endless-feed-retry"),
+            ) {
+                MonoText(
+                    text = HomeSpec.FEED_RETRY_LABEL,
+                    size = 10.5.sp,
+                    bold = true,
+                    color = PulseColors.ink60,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                )
+            }
+        }
+        HomeFeedState.EXHAUSTED -> Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag(PulseTestTags.ENDLESS_FEED_END)
+                .padding(vertical = 22.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            MonoText(
+                text = HomeSpec.END_LINE,
+                size = 10.sp,
+                color = PulseColors.ink40,
+                letterSpacing = 1.6.sp,
+            )
+        }
+    }
+}
+
 @Composable
 private fun HomeQuickTile(tile: HomeTile, index: Int, width: Int, onPress: () -> Unit) {
     // Numbered broadsheet tile at the exact source width.
@@ -674,7 +813,7 @@ private fun WeeklyCrateShelf(
 
 @Composable
 private fun <T> HomeShelf(
-    kicker: String,
+    kicker: String?,
     title: String,
     items: List<T>,
     keyOf: (T) -> String,
@@ -691,7 +830,9 @@ private fun <T> HomeShelf(
 ) {
     Column(modifier = Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 6.dp)) {
         Column(modifier = Modifier.padding(horizontal = 18.dp)) {
-            Kicker(text = kicker)
+            if (kicker != null) {
+                Kicker(text = kicker)
+            }
             Text(
                 text = title,
                 color = PulseColors.ink,

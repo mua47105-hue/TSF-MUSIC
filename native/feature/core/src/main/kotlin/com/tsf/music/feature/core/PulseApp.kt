@@ -505,6 +505,12 @@ fun PulseApp(
     controller: PlayerController? = null,
     wireContent: (@Composable () -> Unit)? = null,
     searchBackend: PulseSearchBackend? = null,
+    /**
+     * F17 host seam: endless home feed pager. Null keeps the deterministic
+     * static preview/demo feed; non-null drives batch loading, retry and
+     * honest exhaustion through [HomeFeedStateMachine].
+     */
+    homeFeed: PulseHomeFeed? = null,
     overlayStorage: PulseOverlayStorage? = null,
     overlayLedger: PulseOverlayStorage? = overlayStorage,
     mindbeatReady: (suspend () -> Unit)? = null,
@@ -562,6 +568,26 @@ fun PulseApp(
     val searchGeneration = remember { intArrayOf(0) }
     val searchScope = rememberCoroutineScope()
     val concertShareScope = rememberCoroutineScope()
+    var homeFeedUi by remember(homeFeed) { mutableStateOf(HomeFeedUiState()) }
+    val homeFeedScope = rememberCoroutineScope()
+    val homeFeedMachine = remember(homeFeed, shellSnapshot.home.trending, shellSnapshot.home.charts) {
+        homeFeed?.let { source ->
+            HomeFeedStateMachine(source) { homeFeedUi = it }.also { machine ->
+                machine.prime(
+                    songs = shellSnapshot.home.trending,
+                    albums = shellSnapshot.home.charts,
+                )
+            }
+        }
+    }
+    var homeFeedJob by remember(homeFeed) { mutableStateOf<Job?>(null) }
+
+    DisposableEffect(homeFeedMachine) {
+        onDispose {
+            homeFeedJob?.cancel()
+            homeFeedJob = null
+        }
+    }
 
     LaunchedEffect(searchBackend) {
         val backend = searchBackend ?: return@LaunchedEffect
@@ -622,6 +648,20 @@ fun PulseApp(
         if (tracks.isEmpty()) return
         playerController.playQueue(tracks, index)
         open(PulseOverlay.Player)
+    }
+
+    fun loadHomeFeedMore(retry: Boolean = false) {
+        val machine = homeFeedMachine ?: return
+        if (homeFeedJob?.isActive == true) return
+        homeFeedJob = homeFeedScope.launch {
+            try {
+                if (retry) machine.retry() else machine.loadMore()
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                NetworkRuntime.bestEffortFailure("home.ui.feed", t)
+            }
+        }
     }
 
     fun pageToMeta(
@@ -986,6 +1026,10 @@ fun PulseApp(
                             onOpenSearch = { tab = PulseTab.SEARCH },
                             reduceMotion = reduceMotion,
                             dataSaver = dataSaver,
+                            feedBatches = if (homeFeed != null) homeFeedUi.batches else emptyList(),
+                            feedState = if (homeFeed != null) homeFeedUi.state else null,
+                            onLoadMore = if (homeFeed != null) ({ loadHomeFeedMore() }) else null,
+                            onRetryFeed = if (homeFeed != null) ({ loadHomeFeedMore(retry = true) }) else null,
                         )
 
                         PulseTab.SEARCH -> SearchScreen(

@@ -117,6 +117,7 @@ object HomeSpec {
     const val EDITION_VOLUME = "VOL. 34"
     const val END_LINE = "— END OF THE EDITION —"
     const val COLOPHON = "TSF MUSIC · PULSE EDITION · 320 KBPS ALWAYS"
+    const val FEED_RETRY_LABEL = "COULDN'T LOAD MORE — TAP TO RETRY"
 
     fun daypartForHour(hour: Int): Daypart = when {
         hour >= 23 || hour < 5 -> Daypart(
