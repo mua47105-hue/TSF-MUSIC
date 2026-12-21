@@ -127,6 +127,76 @@ class AiScreensRobolectricTest {
     }
 
     @Test
+    @DisplayName("F23: Wire journey host owns busy state, fresh kill-switch check, and skipped-slot toast")
+    fun F23WireJourneyHostOwnsBusyAndFreshKillSwitch() {
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<MoodJourneyMix>()
+        val calls = mutableListOf<String>()
+        val toasts = mutableListOf<String>()
+        var brainDisabled = false
+        val tracks = listOf(
+            statsHostTrack("m1", 2000),
+            statsHostTrack("m2", 2001),
+        )
+        val host = object : WireJourneyHost {
+            override suspend fun isBrainDisabled(): Boolean {
+                calls.add("disabled")
+                return brainDisabled
+            }
+
+            override suspend fun moodJourney(journey: MoodJourneySpec): MoodJourneyMix {
+                calls.add("journey:${journey.label}")
+                if (journey.label.startsWith("ANXIOUS")) {
+                    started.complete(Unit)
+                    return release.await()
+                }
+                return MoodJourneyMix(tracks, skippedSlots = 0)
+            }
+
+            override suspend fun playQueue(tracks: List<Track>, startIndex: Int): Int {
+                calls.add("queue:${tracks.size}:$startIndex")
+                return 4
+            }
+        }
+        compose.setContent {
+            MindbeatWireScreen(
+                state = WireUiState(),
+                onToast = { toasts.add(it) },
+                journeyHost = host,
+            )
+        }
+        compose.onNodeWithTag("journey-anxious").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertTrue("journey should start on tap", started.isCompleted)
+        compose.onNodeWithText(WireSpec.MOOD_JOURNEY_BUSY).assertExists()
+        compose.onNodeWithTag("journey-flat").assertIsNotEnabled()
+        release.complete(MoodJourneyMix(tracks, skippedSlots = 1))
+        compose.waitForIdle()
+        assertEquals(
+            listOf("disabled", "journey:ANXIOUS → CALM", "queue:2:0"),
+            calls,
+        )
+        assertEquals("JOURNEY · 4 SONGS · 1 SLOTS SKIPPED HONESTLY", toasts.last())
+
+        compose.runOnIdle { brainDisabled = true }
+        calls.clear()
+        compose.onNodeWithTag("journey-flat").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertEquals(listOf("disabled"), calls)
+        assertEquals(WireSpec.MOOD_JOURNEY_BRAIN_OFF, toasts.last())
+
+        compose.runOnIdle { brainDisabled = false }
+        calls.clear()
+        compose.onNodeWithTag("journey-flat").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertEquals(
+            listOf("disabled", "journey:FLAT → LIFTED", "queue:2:0"),
+            calls,
+        )
+        assertEquals("JOURNEY · 4 SONGS · ALL SLOTS FILLED", toasts.last())
+    }
+
+    @Test
     fun wireScreenConcertImportRejectsMalformedCodeAndPinsFootCopy() {
         val joins = mutableListOf<String>()
         val toasts = mutableListOf<String>()

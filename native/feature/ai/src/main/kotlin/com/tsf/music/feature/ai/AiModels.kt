@@ -73,6 +73,74 @@ data class MoodJourneySpec(
     val toValence: Double,
 )
 
+/** Deterministic mood-journey mix returned by the host catalog/engine. */
+data class MoodJourneyMix(
+    val tracks: List<Track>,
+    val skippedSlots: Int = 0,
+)
+
+sealed interface MoodJourneyOutcome {
+    data object BrainOff : MoodJourneyOutcome
+    data object Empty : MoodJourneyOutcome
+    data object PlaybackFailed : MoodJourneyOutcome
+    data class Queued(val queued: Int, val skippedSlots: Int) : MoodJourneyOutcome
+    data object Caught : MoodJourneyOutcome
+}
+
+fun moodJourneyToast(outcome: MoodJourneyOutcome): String = when (outcome) {
+    MoodJourneyOutcome.BrainOff -> WireSpec.MOOD_JOURNEY_BRAIN_OFF
+    MoodJourneyOutcome.Empty -> WireSpec.MOOD_JOURNEY_EMPTY
+    MoodJourneyOutcome.PlaybackFailed -> WireSpec.MOOD_JOURNEY_FAILED
+    is MoodJourneyOutcome.Queued -> WireSpec.journeySuccessMessage(outcome.queued, outcome.skippedSlots)
+    MoodJourneyOutcome.Caught -> WireSpec.MOOD_JOURNEY_FELL_THROUGH
+}
+
+/**
+ * Host-side async surface for the F23 canned mood-journey flow, mirroring
+ * `MindbeatWireScreen.tsx`: kill switch checked fresh at press, moodJourney
+ * resolution, then playQueue(rows, 0) returning the RESOLVED row count. The
+ * screen owns the busy guard, skipped-slot disclosure and exact toast copy.
+ */
+interface WireJourneyHost {
+    suspend fun isBrainDisabled(): Boolean
+    suspend fun moodJourney(journey: MoodJourneySpec): MoodJourneyMix
+    suspend fun playQueue(tracks: List<Track>, startIndex: Int): Int
+}
+
+/**
+ * Exact mood-journey lifecycle (F23): a disabled brain is reported as such
+ * before any catalog call; empty tracks => empty catalog toast; zero resolved
+ * queue entries => playback-failed toast; positive resolved count preserves the
+ * skipped-slot count. Any other failure maps to the fell-through toast;
+ * [CancellationException] propagates.
+ */
+suspend fun resolveMoodJourneyOutcome(
+    journey: MoodJourneySpec,
+    host: WireJourneyHost,
+): MoodJourneyOutcome {
+    return try {
+        if (host.isBrainDisabled()) {
+            MoodJourneyOutcome.BrainOff
+        } else {
+            val mix = host.moodJourney(journey)
+            if (mix.tracks.isEmpty()) {
+                MoodJourneyOutcome.Empty
+            } else {
+                val queued = host.playQueue(mix.tracks, 0)
+                if (queued <= 0) {
+                    MoodJourneyOutcome.PlaybackFailed
+                } else {
+                    MoodJourneyOutcome.Queued(queued, mix.skippedSlots)
+                }
+            }
+        }
+    } catch (c: CancellationException) {
+        throw c
+    } catch (_: Throwable) {
+        MoodJourneyOutcome.Caught
+    }
+}
+
 data class GeneratedMixUi(
     val name: String,
     val description: String,

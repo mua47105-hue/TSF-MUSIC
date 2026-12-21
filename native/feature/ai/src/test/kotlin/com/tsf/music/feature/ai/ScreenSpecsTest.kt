@@ -424,6 +424,87 @@ class ScreenSpecsTest {
     }
 
     @Test
+    @DisplayName("F23: mood journey checks kill switch fresh, preserves skipped slots, and propagates cancellation")
+    fun wireMoodJourneyLifecycle() {
+        val journey = WireSpec.MOOD_JOURNEYS.first()
+        val tracks = listOf(statsTrack("j1", null), statsTrack("j2", null))
+        var disabled = false
+        var mix = MoodJourneyMix(tracks, skippedSlots = 2)
+        var queued = 2
+        var fail = false
+        val calls = mutableListOf<String>()
+        val host = object : WireJourneyHost {
+            override suspend fun isBrainDisabled(): Boolean {
+                calls.add("disabled")
+                return disabled
+            }
+
+            override suspend fun moodJourney(journey: MoodJourneySpec): MoodJourneyMix {
+                calls.add("journey:${journey.label}")
+                if (fail) throw IllegalStateException("offline")
+                return mix
+            }
+
+            override suspend fun playQueue(tracks: List<Track>, startIndex: Int): Int {
+                calls.add("queue:${tracks.size}:$startIndex")
+                return queued
+            }
+        }
+        assertEquals(
+            MoodJourneyOutcome.Queued(queued = 2, skippedSlots = 2),
+            runBlocking { resolveMoodJourneyOutcome(journey, host) },
+        )
+        assertEquals(listOf("disabled", "journey:ANXIOUS → CALM", "queue:2:0"), calls)
+        assertEquals(
+            "JOURNEY · 2 SONGS · 2 SLOTS SKIPPED HONESTLY",
+            moodJourneyToast(MoodJourneyOutcome.Queued(2, 2)),
+        )
+        calls.clear()
+        disabled = true
+        assertEquals(
+            MoodJourneyOutcome.BrainOff,
+            runBlocking { resolveMoodJourneyOutcome(journey, host) },
+        )
+        assertEquals(listOf("disabled"), calls)
+        calls.clear()
+        disabled = false
+        mix = MoodJourneyMix(emptyList())
+        assertEquals(
+            MoodJourneyOutcome.Empty,
+            runBlocking { resolveMoodJourneyOutcome(journey, host) },
+        )
+        assertEquals(listOf("disabled", "journey:ANXIOUS → CALM"), calls)
+        mix = MoodJourneyMix(tracks, skippedSlots = 1)
+        queued = 0
+        assertEquals(
+            MoodJourneyOutcome.PlaybackFailed,
+            runBlocking { resolveMoodJourneyOutcome(journey, host) },
+        )
+        queued = 2
+        fail = true
+        assertEquals(
+            MoodJourneyOutcome.Caught,
+            runBlocking { resolveMoodJourneyOutcome(journey, host) },
+        )
+        val cancelledHost = object : WireJourneyHost {
+            override suspend fun isBrainDisabled(): Boolean =
+                throw CancellationException("leaving")
+
+            override suspend fun moodJourney(journey: MoodJourneySpec): MoodJourneyMix =
+                error("not used")
+
+            override suspend fun playQueue(tracks: List<Track>, startIndex: Int): Int = 0
+        }
+        var cancelled = false
+        try {
+            runBlocking { resolveMoodJourneyOutcome(journey, cancelledHost) }
+        } catch (_: CancellationException) {
+            cancelled = true
+        }
+        assertTrue(cancelled, "CancellationException must propagate from mood journey")
+    }
+
+    @Test
     @DisplayName("F21: session resume and decade radio toasts pin every honest outcome")
     fun statsResumeAndDecadeToasts() {
         assertEquals(

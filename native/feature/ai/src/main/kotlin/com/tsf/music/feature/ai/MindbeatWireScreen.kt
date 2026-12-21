@@ -46,6 +46,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * MINDBEAT Wire (F23) — PULSE dispatch desk.
@@ -70,6 +71,7 @@ fun MindbeatWireScreen(
     onMoodJourney: (MoodJourneySpec) -> Unit = {},
     onOpenStats: () -> Unit = {},
     onToast: (String) -> Unit = {},
+    journeyHost: WireJourneyHost? = null,
     onBack: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -78,8 +80,15 @@ fun MindbeatWireScreen(
         var concertCode by rememberSaveable { mutableStateOf("") }
         var concertBusy by remember { mutableStateOf(false) }
         var concertJob by remember { mutableStateOf<Job?>(null) }
+        var localJourneyBusy by remember { mutableStateOf<String?>(null) }
+        val journeyGuard = remember { AtomicBoolean(false) }
         val concertScope = rememberCoroutineScope()
+        val journeyScope = rememberCoroutineScope()
         val currentOnJoinConcert = rememberUpdatedState(onJoinConcert)
+        val currentJourneyHost = rememberUpdatedState(journeyHost)
+        val currentOnMoodJourney = rememberUpdatedState(onMoodJourney)
+        val currentOnToast = rememberUpdatedState(onToast)
+        val activeJourneyBusy = state.journeyBusy ?: localJourneyBusy
         DisposableEffect(Unit) {
             onDispose { concertJob?.cancel() }
         }
@@ -443,17 +452,31 @@ fun MindbeatWireScreen(
                     )
                 }
                 WireSpec.MOOD_JOURNEYS.forEach { journey ->
-                    val busy = state.journeyBusy == journey.label
+                    val busy = activeJourneyBusy == journey.label
                     val rowModifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 10.dp)
                         .border(1.5.dp, PulseColors.ink)
                         .background(PulseColors.paper)
-                        .clickable(enabled = state.journeyBusy == null) {
-                            if (state.recsOff) {
-                                onToast(WireSpec.MOOD_JOURNEY_BRAIN_OFF)
-                            } else {
-                                onMoodJourney(journey)
+                        .clickable(enabled = activeJourneyBusy == null) {
+                            val host = currentJourneyHost.value
+                            if (host == null) {
+                                if (state.recsOff) {
+                                    onToast(WireSpec.MOOD_JOURNEY_BRAIN_OFF)
+                                } else {
+                                    onMoodJourney(journey)
+                                }
+                            } else if (journeyGuard.compareAndSet(false, true)) {
+                                localJourneyBusy = journey.label
+                                journeyScope.launch {
+                                    try {
+                                        val outcome = resolveMoodJourneyOutcome(journey, host)
+                                        currentOnToast.value(moodJourneyToast(outcome))
+                                    } finally {
+                                        localJourneyBusy = null
+                                        journeyGuard.set(false)
+                                    }
+                                }
                             }
                         }
                         .padding(horizontal = 12.dp, vertical = 10.dp)
