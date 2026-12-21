@@ -809,6 +809,87 @@ class ScreenSpecsTest {
         assertEquals("artist-10", artists.first().artist)
     }
 
+    @Test
+    @DisplayName("F22: blend save lifecycle maps Saved/NothingResolved/Failed/Caught and rethrows cancellation")
+    fun tasteBlendSaveLifecycle() {
+        val blend = TasteBlend(
+            shared = listOf(DnaWeight("arijit singh", 2.0)),
+            bridge = listOf(BlendBridge("pritam", 1.0, "mine")),
+            energy = 0.5,
+            valence = 0.5,
+        )
+        var outcome: TasteBlendOutcome = TasteBlendOutcome.Saved(added = 7, shared = 2, partial = true)
+        val host = TasteBlendHost { outcome }
+        assertEquals(
+            TasteBlendOutcome.Saved(added = 7, shared = 2, partial = true),
+            runBlocking { resolveTasteBlendOutcome(blend, host) },
+        )
+        assertEquals(
+            "BLEND CREATED · 7 SONGS · 2 SHARED · PARTIAL (TIME)",
+            tasteBlendToast(TasteBlendOutcome.Saved(7, 2, partial = true)),
+        )
+        outcome = TasteBlendOutcome.NothingResolved
+        assertEquals(
+            TasteBlendOutcome.NothingResolved,
+            runBlocking { resolveTasteBlendOutcome(blend, host) },
+        )
+        assertEquals(TasteDnaActions.NOTHING_RESOLVED, tasteBlendToast(outcome))
+        outcome = TasteBlendOutcome.Failed
+        assertEquals(
+            TasteBlendOutcome.Failed,
+            runBlocking { resolveTasteBlendOutcome(blend, host) },
+        )
+        assertEquals(TasteDnaActions.SAVE_FAILED, tasteBlendToast(outcome))
+        val failing = TasteBlendHost { throw IllegalStateException("offline") }
+        assertEquals(
+            TasteBlendOutcome.Caught,
+            runBlocking { resolveTasteBlendOutcome(blend, failing) },
+        )
+        assertEquals(TasteDnaActions.BLEND_FAILED, tasteBlendToast(TasteBlendOutcome.Caught))
+        var cancelled = false
+        try {
+            runBlocking { resolveTasteBlendOutcome(blend) { throw CancellationException("leaving") } }
+        } catch (_: CancellationException) {
+            cancelled = true
+        }
+        assertTrue(cancelled, "CancellationException must propagate from blend save")
+    }
+
+    @Test
+    @DisplayName("F22: legacy blend callback maps result, catches failures with exact copy and rethrows cancellation")
+    fun tasteBlendSaveLegacyLifecycle() {
+        val blend = TasteBlend(
+            shared = listOf(DnaWeight("arijit singh", 2.0)),
+            bridge = emptyList(),
+            energy = 0.5,
+            valence = 0.5,
+        )
+        assertEquals(
+            TasteBlendSaveResult.Completed(true),
+            runBlocking { resolveTasteBlendSave(blend) { true } },
+        )
+        assertEquals(
+            TasteBlendSaveResult.Completed(false),
+            runBlocking { resolveTasteBlendSave(blend) { false } },
+        )
+        assertEquals(
+            TasteBlendSaveResult.Caught,
+            runBlocking {
+                resolveTasteBlendSave(blend) { throw IllegalStateException("offline") }
+            },
+        )
+        assertEquals("BLEND FAILED — TRY AGAIN", TasteDnaActions.BLEND_FAILED)
+        var cancelled = false
+        try {
+            runBlocking {
+                resolveTasteBlendSave(blend) { throw CancellationException("leaving") }
+            }
+        } catch (_: CancellationException) {
+            cancelled = true
+        }
+        assertTrue(cancelled, "CancellationException must propagate from legacy blend save")
+    }
+
     // ── F9 AI deep link ─────────────────────────────────────────────────
 
     @Test

@@ -6,6 +6,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -76,6 +78,10 @@ class AiScreensRobolectricTest {
         wasRecommended = false,
         explorationSlot = false,
     )
+
+    private fun fieldText(tag: String): String =
+        compose.onNodeWithTag(tag).fetchSemanticsNode().config
+            .getOrNull(SemanticsProperties.EditableText)?.text.orEmpty()
 
     @Test
     fun premiumScreenRendersHonestCopyAndWiresActions() {
@@ -350,6 +356,193 @@ class AiScreensRobolectricTest {
         assertTrue(exported.contains("track-core-1"))
         assertTrue(exported.contains("listenedMs"))
         assertFalse(exported.contains("streamUrl"))
+    }
+
+    @Test
+    @DisplayName("F22: Taste blend host shows BLENDING, disables, clears code only on Saved, keeps it on failures")
+    fun F22TasteBlendHostOwnsBusyAndCodeRetention() {
+        val toasts = mutableListOf<String>()
+        val saveStarted = CompletableDeferred<Unit>()
+        val releaseFirst = CompletableDeferred<TasteBlendOutcome>()
+        val queuedOutcomes = ArrayDeque<TasteBlendOutcome>()
+        var throwNext = false
+        var saves = 0
+        val host = object : TasteBlendHost {
+            override suspend fun saveBlend(blend: TasteBlend): TasteBlendOutcome {
+                saves += 1
+                if (throwNext) {
+                    throwNext = false
+                    throw IllegalStateException("offline")
+                }
+                if (!saveStarted.isCompleted) {
+                    saveStarted.complete(Unit)
+                    return releaseFirst.await()
+                }
+                return queuedOutcomes.removeFirstOrNull()
+                    ?: TasteBlendOutcome.Saved(added = 1, shared = 1, partial = false)
+            }
+        }
+        val mine = TasteDna(
+            version = 1,
+            artists = listOf(
+                DnaWeight("arijit singh", 4.0),
+                DnaWeight("pritam", 2.0),
+                DnaWeight("dua lipa", 1.0),
+            ),
+            genres = listOf(DnaWeight("bollywood", 3.0)),
+            energy = 0.6,
+            valence = 0.5,
+            at = 0L,
+        )
+        val theirs = mine.copy(
+            artists = listOf(
+                DnaWeight("pritam", 3.0),
+                DnaWeight("dua lipa", 2.0),
+                DnaWeight("coldplay", 1.0),
+            ),
+        )
+        val code = encodeTasteDna(theirs)
+        val profile = TasteProfileUi(
+            sessionCount = 2,
+            artistCount = 3,
+            epsilon = 0.2,
+            artists = listOf(ArtistWeightUi("arijit singh", 4.0)),
+            genres = emptyList(),
+            languages = emptyList(),
+            daypart = emptyMap(),
+        )
+        compose.setContent {
+            TasteScreen(
+                state = TasteUiState(profile = profile, myDna = mine),
+                onBack = {},
+                onToast = { toasts.add(it) },
+                blendHost = host,
+            )
+        }
+        compose.onNodeWithTag("taste-dna-input").performScrollTo().performTextInput(code)
+        compose.onNodeWithTag("create-blend-btn").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertTrue("blend save should start on tap", saveStarted.isCompleted)
+        compose.onNodeWithText(TasteSpec.BLENDING).assertExists()
+        compose.onNodeWithTag("create-blend-btn").assertIsNotEnabled()
+        assertEquals(code, fieldText("taste-dna-input"))
+        releaseFirst.complete(TasteBlendOutcome.NothingResolved)
+        compose.waitForIdle()
+        assertEquals(TasteDnaActions.NOTHING_RESOLVED, toasts.last())
+        compose.onNodeWithText(TasteSpec.BLEND_BTN).assertExists()
+        compose.onNodeWithTag("create-blend-btn").assertIsEnabled()
+        assertEquals(code, fieldText("taste-dna-input"))
+
+        queuedOutcomes.addLast(TasteBlendOutcome.Saved(added = 5, shared = 2, partial = true))
+        compose.onNodeWithTag("create-blend-btn").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertEquals("BLEND CREATED · 5 SONGS · 2 SHARED · PARTIAL (TIME)", toasts.last())
+        assertEquals("", fieldText("taste-dna-input"))
+
+        compose.onNodeWithTag("taste-dna-input").performScrollTo().performTextInput(code)
+        queuedOutcomes.addLast(TasteBlendOutcome.Failed)
+        compose.onNodeWithTag("create-blend-btn").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertEquals(TasteDnaActions.SAVE_FAILED, toasts.last())
+        assertEquals(code, fieldText("taste-dna-input"))
+
+        throwNext = true
+        compose.onNodeWithTag("create-blend-btn").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertEquals(TasteDnaActions.BLEND_FAILED, toasts.last())
+        assertEquals(code, fieldText("taste-dna-input"))
+        assertEquals(4, saves)
+    }
+
+    @Test
+    @DisplayName("F22: legacy blend callback owns busy state, clears only when told, and toasts caught failures")
+    fun F22TasteLegacyBlendCallbackBusyRetentionAndCaughtFailure() {
+        val toasts = mutableListOf<String>()
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Boolean>()
+        var calls = 0
+        var throwNext = false
+        val mine = TasteDna(
+            version = 1,
+            artists = listOf(
+                DnaWeight("arijit singh", 4.0),
+                DnaWeight("pritam", 2.0),
+                DnaWeight("dua lipa", 1.0),
+            ),
+            genres = listOf(DnaWeight("bollywood", 3.0)),
+            energy = 0.6,
+            valence = 0.5,
+            at = 0L,
+        )
+        val theirs = mine.copy(
+            artists = listOf(
+                DnaWeight("pritam", 3.0),
+                DnaWeight("dua lipa", 2.0),
+                DnaWeight("coldplay", 1.0),
+            ),
+        )
+        val code = encodeTasteDna(theirs)
+        val profile = TasteProfileUi(
+            sessionCount = 2,
+            artistCount = 3,
+            epsilon = 0.2,
+            artists = listOf(ArtistWeightUi("arijit singh", 4.0)),
+            genres = emptyList(),
+            languages = emptyList(),
+            daypart = emptyMap(),
+        )
+        compose.setContent {
+            TasteScreen(
+                state = TasteUiState(profile = profile, myDna = mine),
+                onBack = {},
+                onBlendCreated = {
+                    calls += 1
+                    if (throwNext) {
+                        throwNext = false
+                        throw IllegalStateException("store offline")
+                    }
+                    if (calls == 1) {
+                        started.complete(Unit)
+                        release.await()
+                    } else {
+                        false
+                    }
+                },
+                onToast = { toasts.add(it) },
+            )
+        }
+        compose.onNodeWithTag("taste-dna-input").performScrollTo().performTextInput(code)
+        compose.onNodeWithTag("create-blend-btn").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertTrue("legacy blend callback should start on tap", started.isCompleted)
+        compose.onNodeWithText(TasteSpec.BLENDING).assertExists()
+        compose.onNodeWithTag("create-blend-btn").assertIsNotEnabled()
+        assertEquals(code, fieldText("taste-dna-input"))
+        release.complete(true)
+        compose.waitForIdle()
+        assertEquals("", fieldText("taste-dna-input"))
+        assertTrue("host owns success toasts; screen adds none", toasts.isEmpty())
+        compose.onNodeWithText(TasteSpec.BLEND_BTN).assertExists()
+        compose.onNodeWithTag("create-blend-btn").assertIsEnabled()
+
+        // Boolean false retains the pasted code and emits no screen toast.
+        compose.onNodeWithTag("taste-dna-input").performScrollTo().performTextInput(code)
+        compose.onNodeWithTag("create-blend-btn").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertEquals(code, fieldText("taste-dna-input"))
+        assertTrue(toasts.isEmpty())
+        assertEquals(2, calls)
+
+        // A thrown callback maps to the exact TS caught toast, retains the
+        // code, clears busy and leaves the control retryable.
+        throwNext = true
+        compose.onNodeWithTag("create-blend-btn").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertEquals(TasteDnaActions.BLEND_FAILED, toasts.last())
+        assertEquals(code, fieldText("taste-dna-input"))
+        assertEquals(3, calls)
+        compose.onNodeWithText(TasteSpec.BLEND_BTN).assertExists()
+        compose.onNodeWithTag("create-blend-btn").assertIsEnabled()
     }
 
     @Test

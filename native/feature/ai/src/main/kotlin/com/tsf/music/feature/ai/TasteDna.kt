@@ -1,5 +1,6 @@
 package com.tsf.music.feature.ai
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -413,6 +414,81 @@ sealed interface DnaBlendResult {
 
 /** The full TS blend status ladder (host maps resolve/save outcomes here). */
 enum class DnaBlendStatus { OK, BAD_CODE, NOTHING_RESOLVED, FAILED, CAUGHT }
+
+/**
+ * Outcome of the host-side async blend save/resolve step, mirroring
+ * `TasteScreen.tsx` `mindbeat.buildBlendPlaylist`: saved with resolved counts,
+ * nothing resolved, failed to save, or a caught/unexpected failure.
+ */
+sealed interface TasteBlendOutcome {
+    data class Saved(val added: Int, val shared: Int, val partial: Boolean) : TasteBlendOutcome
+    data object NothingResolved : TasteBlendOutcome
+    data object Failed : TasteBlendOutcome
+    data object Caught : TasteBlendOutcome
+}
+
+/**
+ * Host-side async surface for the F22 blend creation flow. The screen parses
+ * the pasted code, owns the busy guard/BLENDING label, clears the pasted code
+ * only on [TasteBlendOutcome.Saved], and emits the exact per-status toast.
+ */
+fun interface TasteBlendHost {
+    suspend fun saveBlend(blend: TasteBlend): TasteBlendOutcome
+}
+
+/**
+ * Exact F22 blend-save lifecycle: host outcomes map to the TS status ladder;
+ * any thrown non-cancellation failure maps to the caught toast while
+ * [CancellationException] propagates so composition-scoped cancellation is
+ * never swallowed.
+ */
+suspend fun resolveTasteBlendOutcome(
+    blend: TasteBlend,
+    host: TasteBlendHost,
+): TasteBlendOutcome = try {
+    host.saveBlend(blend)
+} catch (c: CancellationException) {
+    throw c
+} catch (_: Throwable) {
+    TasteBlendOutcome.Caught
+}
+
+/** Exact per-outcome toast copy from `TasteScreen.tsx` `createBlend`. */
+fun tasteBlendToast(outcome: TasteBlendOutcome): String = when (outcome) {
+    is TasteBlendOutcome.Saved ->
+        TasteDnaActions.blendCreatedMessage(outcome.added, outcome.shared, outcome.partial)
+    TasteBlendOutcome.NothingResolved -> TasteDnaActions.NOTHING_RESOLVED
+    TasteBlendOutcome.Failed -> TasteDnaActions.SAVE_FAILED
+    TasteBlendOutcome.Caught -> TasteDnaActions.BLEND_FAILED
+}
+
+/**
+ * Outcome of the legacy `onBlendCreated` boolean callback seam: either the
+ * host completed and told the screen whether to clear the pasted code, or it
+ * threw a non-cancellation failure which maps to the exact TS caught toast.
+ */
+sealed interface TasteBlendSaveResult {
+    data class Completed(val clearCode: Boolean) : TasteBlendSaveResult
+    data object Caught : TasteBlendSaveResult
+}
+
+/**
+ * Wraps the legacy `onBlendCreated` callback with the TS `createBlend`
+ * catch-all: any non-cancellation failure becomes [TasteBlendSaveResult.Caught]
+ * (exact `BLEND FAILED — TRY AGAIN` toast, code retained), while
+ * [CancellationException] propagates to keep composition-scoped cancellation
+ * honest.
+ */
+suspend fun resolveTasteBlendSave(
+    blend: TasteBlend,
+    save: suspend (TasteBlend) -> Boolean,
+): TasteBlendSaveResult = try {
+    TasteBlendSaveResult.Completed(save(blend))
+} catch (c: CancellationException) {
+    throw c
+} catch (_: Throwable) {
+    TasteBlendSaveResult.Caught
+}
 
 object TasteDnaActions {
     const val TOO_YOUNG_SHARE = "YOUR DNA IS TOO YOUNG TO SHARE — LISTEN A LITTLE FIRST"

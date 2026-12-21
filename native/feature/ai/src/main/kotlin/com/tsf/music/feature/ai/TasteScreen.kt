@@ -24,6 +24,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -45,6 +46,7 @@ import com.tsf.music.core.model.ReasonCode
 import com.tsf.music.core.model.ReasonLines
 import kotlinx.coroutines.launch
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
 
 /**
@@ -69,6 +71,7 @@ fun TasteScreen(
     onExportJson: (String) -> Unit = {},
     onReset: () -> Unit = {},
     onToast: (String) -> Unit = {},
+    blendHost: TasteBlendHost? = null,
     modifier: Modifier = Modifier,
 ) {
     AiScreenSurface(modifier = modifier) {
@@ -147,6 +150,7 @@ fun TasteScreen(
                 onExportJson = onExportJson,
                 onReset = onReset,
                 onToast = onToast,
+                blendHost = blendHost,
             )
         }
     }
@@ -166,11 +170,17 @@ private fun TasteContent(
     onExportJson: (String) -> Unit,
     onReset: () -> Unit,
     onToast: (String) -> Unit,
+    blendHost: TasteBlendHost?,
 ) {
     var blendCode by rememberSaveable { mutableStateOf("") }
     var blendInFlight by remember { mutableStateOf(false) }
+    val blendGuard = remember { AtomicBoolean(false) }
     val blendScope = rememberCoroutineScope()
     var confirmReset by remember { mutableStateOf(false) }
+    val currentBlendHost = rememberUpdatedState(blendHost)
+    val currentOnBlendCreated = rememberUpdatedState(onBlendCreated)
+    val currentOnToast = rememberUpdatedState(onToast)
+    val blending = state.blending || blendInFlight
 
     Column(
         modifier = modifier
@@ -216,27 +226,55 @@ private fun TasteContent(
                 minHeight = 56.dp,
             )
             BlendButton(
-                text = if (state.blending || blendInFlight) TasteSpec.BLENDING else TasteSpec.BLEND_BTN,
+                text = if (blending) TasteSpec.BLENDING else TasteSpec.BLEND_BTN,
                 onClick = {
-                    if (blendCode.trim().isEmpty() || state.blending || blendInFlight) return@BlendButton
-                    when (val res = TasteDnaActions.createBlend(state.myDna, blendCode)) {
-                        is DnaBlendResult.Ready -> {
-                            blendInFlight = true
-                            blendScope.launch {
-                                try {
-                                    if (onBlendCreated(res.blend)) blendCode = ""
-                                } finally {
-                                    blendInFlight = false
+                    if (blendCode.trim().isEmpty() || blending) return@BlendButton
+                    if (!blendGuard.compareAndSet(false, true)) return@BlendButton
+                    val submitCode = blendCode
+                    val myDna = state.myDna
+                    val host = currentBlendHost.value
+                    blendInFlight = true
+                    blendScope.launch {
+                        try {
+                            when (val res = TasteDnaActions.createBlend(myDna, submitCode)) {
+                                is DnaBlendResult.Ready -> {
+                                    if (host == null) {
+                                        // Integration seam: the app owns the status-ladder
+                                        // toasts and returns whether the code should clear.
+                                        // A thrown failure still maps to the exact TS
+                                        // caught toast without swallowing cancellation.
+                                        when (
+                                            val save = resolveTasteBlendSave(
+                                                res.blend,
+                                                currentOnBlendCreated.value,
+                                            )
+                                        ) {
+                                            is TasteBlendSaveResult.Completed ->
+                                                if (save.clearCode) blendCode = ""
+                                            TasteBlendSaveResult.Caught ->
+                                                currentOnToast.value(TasteDnaActions.BLEND_FAILED)
+                                        }
+                                    } else {
+                                        // Lane-owned seam: exact TS status ladder + retention.
+                                        val outcome = resolveTasteBlendOutcome(res.blend, host)
+                                        if (outcome is TasteBlendOutcome.Saved) blendCode = ""
+                                        currentOnToast.value(tasteBlendToast(outcome))
+                                    }
                                 }
+                                DnaBlendResult.TooYoung ->
+                                    currentOnToast.value(TasteDnaActions.TOO_YOUNG_BLEND)
+                                DnaBlendResult.BadCode ->
+                                    currentOnToast.value(TasteDnaActions.BAD_CODE)
                             }
+                        } finally {
+                            blendInFlight = false
+                            blendGuard.set(false)
                         }
-                        DnaBlendResult.TooYoung -> onToast(TasteDnaActions.TOO_YOUNG_BLEND)
-                        DnaBlendResult.BadCode -> onToast(TasteDnaActions.BAD_CODE)
                     }
                 },
                 modifier = Modifier.padding(top = 10.dp),
                 testTag = "create-blend-btn",
-                enabled = !state.blending && !blendInFlight,
+                enabled = !blending,
                 background = PulseColors.acid,
             )
         }
