@@ -9,8 +9,7 @@ import com.tsf.music.core.audio.PlaybackRateController
 import com.tsf.music.core.audio.RepeatMode
 import com.tsf.music.core.audio.SleepTimer
 import com.tsf.music.core.audio.SmartVolumeController
-import com.tsf.music.core.audio.focusPlaylistPicks
-import com.tsf.music.core.mindbeat.lookupBakedFeatures
+import com.tsf.music.core.mindbeat.Mindbeat
 import com.tsf.music.core.model.Track
 import com.tsf.music.core.network.NetworkRuntime
 import com.tsf.music.feature.core.PlayerController
@@ -43,6 +42,7 @@ class TsfPlayerController(
     private val rate: PlaybackRateController,
     private val library: PlaybackLibraryStore,
     private val scope: CoroutineScope,
+    private val mindbeat: Mindbeat? = null,
 ) : PlayerController {
 
     private val mutable = MutableStateFlow(PlayerUiState())
@@ -53,7 +53,6 @@ class TsfPlayerController(
     private var latestDuration = audio.durationMs.value
     private var sleepState = sleep.getSleepTimerState()
     private var focusState = focus.getFocusState()
-    private var focusArmedWhilePlaying = false
     private val autoplayOverride = MutableStateFlow<Boolean?>(null)
     private val unsubscribers = mutableListOf<() -> Unit>()
 
@@ -64,7 +63,6 @@ class TsfPlayerController(
         }
         unsubscribers += focus.subscribeFocus { next ->
             focusState = next
-            if (next.phase == null) focusArmedWhilePlaying = false
             publish()
         }
         unsubscribers += smartVolume.subscribe { publish() }
@@ -201,30 +199,25 @@ class TsfPlayerController(
 
     override fun armFocus(minutes: Int) {
         val wasPlaying = audio.state.value.isPlaying
-        focusArmedWhilePlaying = wasPlaying
         focus.armFocus(minutes, wasPlaying = wasPlaying)
         focusState = focus.getFocusState()
-        // TS PlayerScreen.armFocusSession: queue the calm focus playlist first
-        // (baked energy <= 0.45, 12 picks); the timer still arms if none match.
-        val queue = audio.state.value.queue
-        val picks = if (queue.isEmpty()) {
-            emptyList()
-        } else {
-            focusPlaylistPicks(queue.map { track ->
-                track to lookupBakedFeatures(track.title, track.artist)?.e
-            })
-        }
-        if (picks.isNotEmpty() && picks.map { it.id } != queue.map { it.id }) {
-            launchAudio("focus.playlist") { audio.playQueue(picks, 0, surface = "ai_playlist") }
+        // TS PlayerScreen.armFocusSession: queue Mindbeat.focusPicks(active)
+        // first (baked energy <= 0.45, 12 picks, affinity pool + catalog
+        // fallback); the timer still arms if the kill switch/ledger yields none.
+        val active = audio.state.value.active
+        launchAudio("focus.playlist") {
+            val picks = mindbeat?.focusPicks(active).orEmpty()
+            if (picks.isNotEmpty()) {
+                audio.playQueue(picks, 0, surface = "ai_playlist")
+            }
         }
         publish()
     }
 
     override fun cancelFocus() {
-        // Cancel restores the volume immediately and resumes playback only
-        // when the player was playing at arm time (#41 / D36).
-        val resumePlayback = focusArmedWhilePlaying
-        focusArmedWhilePlaying = false
+        // TS PlayerScreen cancelFocus(isPlaying): resume only when the player
+        // is currently playing at cancel time; arm-time state is never used.
+        val resumePlayback = audio.state.value.isPlaying
         launchAudio("focus.cancel") { focus.cancelFocus(resumePlayback = resumePlayback) }
     }
 

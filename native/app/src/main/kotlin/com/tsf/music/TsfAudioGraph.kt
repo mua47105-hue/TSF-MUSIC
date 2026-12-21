@@ -220,6 +220,7 @@ class TsfAudioGraph(
                 rate = rate,
                 library = library,
                 scope = scope,
+                mindbeat = mindbeatRuntime.mindbeat,
             )
 
             fun launchLogged(stage: String, block: suspend () -> Unit) {

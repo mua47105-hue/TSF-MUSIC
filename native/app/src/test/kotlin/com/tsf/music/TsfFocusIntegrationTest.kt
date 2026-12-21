@@ -21,6 +21,9 @@ import com.tsf.music.core.audio.RepeatMode
 import com.tsf.music.core.audio.SleepTimer
 import com.tsf.music.core.audio.SmartVolumeController
 import com.tsf.music.core.audio.VolumeBus
+import com.tsf.music.core.mindbeat.CatalogApi
+import com.tsf.music.core.mindbeat.MemoryLedgerStore
+import com.tsf.music.core.mindbeat.Mindbeat
 import com.tsf.music.core.model.Track
 import com.tsf.music.core.model.TrackSource
 import com.tsf.music.feature.core.PlayerFocusPhase
@@ -205,7 +208,8 @@ class TsfFocusIntegrationTest {
         assertEquals(pausedCancelPlays, engine.playCalls)
 
         // Arm while playing, let focus end (pause -> break), then cancel:
-        // cancel restores the fade and resumes what was playing at arm time.
+        // cancel resumes only when CURRENTLY playing (TS cancelFocus(isPlaying)),
+        // so the break-time pause must stay paused and never re-arm playback.
         controller.togglePlay()
         assertTrue(controller.state.value.isPlaying)
         val playCallsBeforeArm = engine.playCalls
@@ -221,12 +225,14 @@ class TsfFocusIntegrationTest {
         assertEquals(PlayerFocusPhase.BREAK, controller.state.value.focusPhase)
         assertNull(bus.activeFadeOwner())
         controller.cancelFocus()
-        assertTrue(controller.state.value.isPlaying)
+        assertFalse("break-time cancel must not resume a paused player", controller.state.value.isPlaying)
         assertNull(controller.state.value.focusPhase)
         assertNull(bus.activeFadeOwner())
-        assertEquals(playCallsBeforeArm + 1, engine.playCalls)
+        assertEquals(playCallsBeforeArm, engine.playCalls)
 
-        // Cancel mid-fade while playing keeps audio going and clears the fade.
+        // Cancel mid-fade while currently playing keeps audio going (no extra play).
+        controller.togglePlay()
+        assertTrue(controller.state.value.isPlaying)
         val midFadePlayCalls = engine.playCalls
         controller.armFocus(15)
         fakeNow = controller.state.value.focusEndAtMs!! - 1_000L
@@ -237,6 +243,161 @@ class TsfFocusIntegrationTest {
         assertNull(controller.state.value.focusPhase)
         assertNull(bus.activeFadeOwner())
         assertEquals(midFadePlayCalls, engine.playCalls)
+    }
+
+    @Test
+    fun armFocusQueuesMindbeatFocusPicksFromEmptyQueueAndHonorsKillSwitch() = runBlocking {
+        val calmRows = listOf(
+            Track(
+                id = "calm-1",
+                title = "Calm Morning",
+                artist = "Calm Artist",
+                artwork = "",
+                duration = 180.0,
+                source = TrackSource.SAAVN,
+                localUri = "file:///calm-1.mp3",
+            ),
+            Track(
+                id = "calm-2",
+                title = "Calm Evening",
+                artist = "Calm Artist",
+                artwork = "",
+                duration = 180.0,
+                source = TrackSource.SAAVN,
+                localUri = "file:///calm-2.mp3",
+            ),
+        )
+        val catalog = object : CatalogApi {
+            override suspend fun search(query: String, limit: Int): List<Track> =
+                if (query.contains("lofi", ignoreCase = true)) calmRows.take(limit) else emptyList()
+
+            override suspend fun artistTracks(artist: String, limit: Int): List<Track> = emptyList()
+
+            override suspend fun trending(limit: Int): List<Track> = emptyList()
+        }
+        val mindbeat = Mindbeat(catalog = catalog, ledgerStore = MemoryLedgerStore())
+        mindbeat.init()
+        mindbeat.setOnboardingSeeds(listOf("Calm Artist"), listOf("lofi"))
+
+        val engine = FocusFakeEngine()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val kv = MemoryRawKeyValueStore()
+        val library = KvPlaybackLibraryStore(kv)
+        val resolver = NetworkPlaybackResolver(
+            fetchSongById = { null },
+            resolveSyncUrl = { null },
+        )
+        val prewarm = PrewarmManager()
+        val imagePrewarm = ImagePrewarmManager()
+        val builder = PlayableBuilder(resolver, prewarm, MemoryDownloadIndex())
+        val deps = object : QueuePersistenceDeps {
+            override suspend fun getRaw(key: String): String? = kv.getRaw(key)
+            override suspend fun setRaw(key: String, value: String) = kv.setRaw(key, value)
+            override fun now(): Long = 1_000_000L
+        }
+        val queueSaver = QueueSaver(deps, scope)
+        val bus = VolumeBus()
+        val smartVolume = SmartVolumeController(bus = bus)
+        val crossfade = CrossfadeEngine(bus = bus)
+        val rate = PlaybackRateController(store = kv)
+        val audio = PlaybackController(
+            engine = engine,
+            builder = builder,
+            prewarm = prewarm,
+            imagePrewarm = imagePrewarm,
+            library = library,
+            mindbeat = NullPlaybackMindbeat,
+            queueSaver = queueSaver,
+            queueDeps = deps,
+            bus = bus,
+            smartVolume = smartVolume,
+            crossfade = crossfade,
+            rate = rate,
+            platform = ControllerPlatform(apiLevel = 34),
+            scope = scope,
+        )
+        val focus = createShippedFocusMode(
+            bus = bus,
+            pause = { if (audio.state.value.isPlaying) audio.togglePlay() },
+            play = { if (!audio.state.value.isPlaying) audio.togglePlay() },
+            hapticPulse = {},
+            scope = scope,
+        )
+        val sleep = SleepTimer(bus = bus, pause = {}, scope = scope)
+        val controller = TsfPlayerController(
+            audio = audio,
+            sleep = sleep,
+            focus = focus,
+            smartVolume = smartVolume,
+            crossfade = crossfade,
+            rate = rate,
+            library = library,
+            scope = scope,
+            mindbeat = mindbeat,
+        )
+
+        assertTrue("queue starts empty", controller.state.value.queue.isEmpty())
+        controller.armFocus(15)
+        assertEquals(PlayerFocusPhase.FOCUS, controller.state.value.focusPhase)
+        assertEquals(listOf("calm-1", "calm-2"), controller.state.value.queue.map { it.id })
+        assertTrue("focus picks must play on ai_playlist", controller.state.value.isPlaying)
+
+        // Kill switch: focusPicks yields none, yet the timer still arms.
+        controller.cancelFocus()
+        mindbeat.setDisabled(true)
+        val disabledHarness = run {
+            val disabledEngine = FocusFakeEngine()
+            val disabledScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+            val disabledKv = MemoryRawKeyValueStore()
+            val disabledLibrary = KvPlaybackLibraryStore(disabledKv)
+            val disabledBuilder = PlayableBuilder(resolver, prewarm, MemoryDownloadIndex())
+            val disabledDeps = object : QueuePersistenceDeps {
+                override suspend fun getRaw(key: String): String? = disabledKv.getRaw(key)
+                override suspend fun setRaw(key: String, value: String) = disabledKv.setRaw(key, value)
+                override fun now(): Long = 1_000_000L
+            }
+            val disabledBus = VolumeBus()
+            val disabledSmart = SmartVolumeController(bus = disabledBus)
+            val disabledCrossfade = CrossfadeEngine(bus = disabledBus)
+            val disabledAudio = PlaybackController(
+                engine = disabledEngine,
+                builder = disabledBuilder,
+                prewarm = prewarm,
+                imagePrewarm = imagePrewarm,
+                library = disabledLibrary,
+                mindbeat = NullPlaybackMindbeat,
+                queueSaver = QueueSaver(disabledDeps, disabledScope),
+                queueDeps = disabledDeps,
+                bus = disabledBus,
+                smartVolume = disabledSmart,
+                crossfade = disabledCrossfade,
+                rate = PlaybackRateController(store = disabledKv),
+                platform = ControllerPlatform(apiLevel = 34),
+                scope = disabledScope,
+            )
+            val disabledFocus = createShippedFocusMode(
+                bus = disabledBus,
+                pause = { if (disabledAudio.state.value.isPlaying) disabledAudio.togglePlay() },
+                play = { if (!disabledAudio.state.value.isPlaying) disabledAudio.togglePlay() },
+                hapticPulse = {},
+                scope = disabledScope,
+            )
+            disabledEngine to TsfPlayerController(
+                audio = disabledAudio,
+                sleep = SleepTimer(bus = disabledBus, pause = {}, scope = disabledScope),
+                focus = disabledFocus,
+                smartVolume = disabledSmart,
+                crossfade = disabledCrossfade,
+                rate = PlaybackRateController(store = disabledKv),
+                library = disabledLibrary,
+                scope = disabledScope,
+                mindbeat = mindbeat,
+            )
+        }
+        disabledHarness.second.armFocus(10)
+        assertEquals(PlayerFocusPhase.FOCUS, disabledHarness.second.state.value.focusPhase)
+        assertTrue("disabled facade must not queue focus picks", disabledHarness.second.state.value.queue.isEmpty())
+        assertFalse(disabledHarness.second.state.value.isPlaying)
     }
 
     private class FocusFakeEngine : PlaybackEngine {
