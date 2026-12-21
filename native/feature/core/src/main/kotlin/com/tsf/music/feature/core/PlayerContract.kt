@@ -57,4 +57,23 @@ interface PlayerController {
     fun skipFocusPhase()
     fun setPlaybackRate(rate: Double)
     fun setCrossfadeSeconds(seconds: Int)
+
+    /**
+     * #34 — real queue intelligence actions. The shipped controller routes
+     * these through the MINDBEAT facade into the `:core:audio` queue engine
+     * (vibe shift inserts fresh picks after the active row, vibe sort
+     * re-orders the upcoming rows by proxy-feature energy, surprise me
+     * jumps to a fresh pick). Default implementations are honest no-ops so
+     * preview/demo controllers do not fake intelligence.
+     */
+    fun vibeShiftQueue() {}
+    fun optimizeQueueByVibe() {}
+    fun surpriseMe() {}
+
+    /**
+     * #34 — real proxy-feature energy estimate for the player meter (tier
+     * 0..3 feature chain). Null keeps the screen's honest default instead of
+     * a fabricated hash-based number.
+     */
+    fun energyFor(track: Track): Double? = null
 }

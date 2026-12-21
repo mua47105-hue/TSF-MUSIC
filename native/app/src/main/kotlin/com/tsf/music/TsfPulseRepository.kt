@@ -9,8 +9,8 @@ import com.tsf.music.core.model.Playlist
 import com.tsf.music.core.model.Track
 import com.tsf.music.core.model.recordingKey
 import com.tsf.music.core.network.NetworkRuntime
-import com.tsf.music.feature.core.DemoCatalog
 import com.tsf.music.feature.core.DynamicPalette
+import com.tsf.music.feature.core.HomeData
 import com.tsf.music.feature.core.HttpArtworkPixelSource
 import com.tsf.music.feature.core.LibraryCrate
 import com.tsf.music.feature.core.PaletteEngine
@@ -28,9 +28,10 @@ import kotlin.math.abs
  * [ContentStore], [DownloadManager] and [PaletteExtractor]; nothing is kept
  * in transient UI maps.
  *
- * Home/collection rails still seed from [DemoCatalog] only when the persisted
- * home/chart caches are empty; populated caches from `:core:database` are
- * preferred verbatim.
+ * Home/library rails hydrate exclusively from the persisted store rows
+ * (favorites, recents, playlists, downloads, charts cache, home-feed cache,
+ * play-count stats). An empty store renders an honest empty shell — this
+ * repository never falls back to demo catalog rows.
  */
 class TsfPulseRepository(
     private val store: TsfStore,
@@ -108,33 +109,33 @@ class TsfPulseRepository(
                 feedCache?.featured.orEmpty()
             ).distinctBy { it.id }
         val realTracks = catalogTracks()
-        val base = DemoCatalog.homeData
-        val catalog = if (realTracks.isEmpty()) DemoCatalog.tracks else realTracks
-        val home = base.copy(
-            userName = userName()?.takeIf { it.isNotBlank() } ?: base.userName,
-            charts = realCollections.ifEmpty { base.charts },
+        // #34 — persisted rows only. Empty caches render honest empty rails;
+        // popular artists hydrate from real play counts, never a demo list.
+        val home = HomeData(
+            userName = userName()?.takeIf { it.isNotBlank() } ?: "Reader",
             trending = chartsCache?.shelves?.flatMap { it.tracks }
                 ?.distinctBy { it.id }
                 ?.takeIf { it.isNotEmpty() }
-                ?: base.trending,
+                ?: emptyList(),
             recents = recents,
             favorites = favorites,
+            popularArtists = store.getStats().topArtists,
+            charts = realCollections,
         )
         return PulseShellSnapshot(
             home = home,
-            catalogTracks = catalog,
+            catalogTracks = realTracks,
             playlists = playlists,
             favorites = favorites,
-            recents = recents.ifEmpty { catalog.take(4) },
+            recents = recents,
             downloads = downloaded,
             crates = buildCrates(downloaded, realTracks),
-            likedCollection = DemoCatalog.likedCollection,
-            artistAlbums = DemoCatalog.artistAlbums,
+            likedCollection = LIKED_COLLECTION,
+            artistAlbums = realArtistAlbums(realTracks),
         )
     }
 
     private fun buildCrates(downloaded: List<Track>, realTracks: List<Track>): List<LibraryCrate> {
-        if (downloaded.isEmpty() && realTracks.isEmpty()) return DemoCatalog.crates
         val crates = ArrayList<LibraryCrate>()
         if (downloaded.isNotEmpty()) {
             crates.add(LibraryCrate("downloads", "Downloads", downloaded))
@@ -143,6 +144,35 @@ class TsfPulseRepository(
             crates.add(LibraryCrate("your-library", "Your Library", realTracks.take(20)))
         }
         return crates
+    }
+
+    /** Real album collections grouped from the persisted catalog index. */
+    private fun realArtistAlbums(realTracks: List<Track>): List<Collection> =
+        realTracks.asSequence()
+            .filter { !it.album.isNullOrBlank() }
+            .groupBy { it.artist to it.album }
+            .entries.sortedBy { (key, _) -> key.first.lowercase() }
+            .map { (key, tracks) ->
+                Collection(
+                    id = "album-${key.second!!.lowercase().replace(' ', '-')}",
+                    title = key.second!!,
+                    artwork = tracks.firstOrNull()?.artwork.orEmpty(),
+                    subtitle = "${tracks.size} song${if (tracks.size == 1) "" else "s"}",
+                    kind = CollectionKind.ALBUM,
+                )
+            }
+            .take(12)
+            .toList()
+
+    private companion object {
+        /** Real liked-songs pseudo-collection (UI metadata, no demo rows). */
+        private val LIKED_COLLECTION = Collection(
+            id = "liked",
+            title = "Liked Songs",
+            artwork = "",
+            subtitle = "Your favourites",
+            kind = null,
+        )
     }
 
     override fun tracksForCollection(collection: Collection): List<Track> {

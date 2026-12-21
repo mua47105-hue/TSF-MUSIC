@@ -1176,7 +1176,7 @@ fun PulseApp(
                             controller = playerController,
                             state = uiState,
                             palette = playerPalette,
-                            energy = activeShown?.let { (abs(PaletteEngine.hashSeed(it.id)) % 100) / 100.0 },
+                            energy = activeShown?.let { playerController.energyFor(it) },
                             trackKey = activeShown?.id,
                             lyricsExcerpt = activeShown?.lyricsSnippet,
                             lyricMiss = activeShown?.hasLyrics == false,
@@ -1218,9 +1218,12 @@ fun PulseApp(
                                     }
                                 }
                             },
-                            onShiftVibe = { toast = "VIBE SHIFT — THE QUEUE ENGINE IS NOT WIRED IN THIS DEMO" },
-                            onSortByVibe = { toast = "SHUFFLE BY VIBE — THE QUEUE ENGINE IS NOT WIRED IN THIS DEMO" },
-                            onSurpriseMe = { toast = "SURPRISE ME — THE MIND BEAT ENGINE IS NOT WIRED IN THIS DEMO" },
+                            // #34 — real queue intelligence: the shipped
+                            // controller routes these into the MINDBEAT facade
+                            // and the :core:audio queue engine.
+                            onShiftVibe = { playerController.vibeShiftQueue() },
+                            onSortByVibe = { playerController.optimizeQueueByVibe() },
+                            onSurpriseMe = { playerController.surpriseMe() },
                             onConcertShare = {
                                 val queue = uiState.queue
                                 when {

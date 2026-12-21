@@ -43,6 +43,7 @@ class TsfPlayerController(
     private val library: PlaybackLibraryStore,
     private val scope: CoroutineScope,
     private val mindbeat: Mindbeat? = null,
+    private val vibeActions: TsfVibeActions? = mindbeat?.let { TsfMindbeatVibeActions(it) },
 ) : PlayerController {
 
     private val mutable = MutableStateFlow(PlayerUiState())
@@ -232,4 +233,45 @@ class TsfPlayerController(
     override fun setCrossfadeSeconds(seconds: Int) {
         launchAudio("crossfade") { crossfade.setSeconds(seconds) }
     }
+
+    // ── #34 — real queue intelligence over the MINDBEAT facade ─────────
+
+    /**
+     * Vibe shift: resolve fresh picks around the live seed through the real
+     * facade and insert them after the active row (`queueVibeShift`).
+     */
+    override fun vibeShiftQueue() {
+        val actions = vibeActions ?: return
+        launchAudio("vibeShift") {
+            val s = audio.state.value
+            val picks = actions.vibeShift(s.active, s.queue.map { it.id }.toSet())
+            if (picks.isNotEmpty()) {
+                audio.queueVibeShift(picks)
+            }
+        }
+    }
+
+    /** Vibe sort: re-order the upcoming rows by proxy-feature energy. */
+    override fun optimizeQueueByVibe() {
+        launchAudio("vibeSort") { audio.optimizeQueueByVibe() }
+    }
+
+    /**
+     * Surprise me: one exploration pick outside the top genres, queued next
+     * and jumped to immediately so the surface reacts honestly even when the
+     * facade returns nothing (no fake pick).
+     */
+    override fun surpriseMe() {
+        val actions = vibeActions ?: return
+        launchAudio("surprise") {
+            val s = audio.state.value
+            val pick = actions.surprisePick(s.queue.map { it.id })
+            if (pick != null && audio.playNext(pick)) {
+                audio.next()
+            }
+        }
+    }
+
+    /** Real tier 0..3 proxy-feature energy for the player meter. */
+    override fun energyFor(track: Track): Double? = vibeActions?.energyFor(track)
 }

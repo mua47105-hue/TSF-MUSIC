@@ -480,6 +480,14 @@ class AndroidShareHost(
     private val renderLayer: suspend (GraphicsLayer) -> Bitmap = { layer ->
         layer.toImageBitmap().asAndroidBitmap()
     },
+    /**
+     * Target-bitmap creation seam (#76). Production allocates the 1080×1080
+     * ARGB target; the recycle lock injects a tracked bitmap to assert the
+     * direct `isRecycled` contract on both the normal and exception paths.
+     */
+    private val createTarget: (Int) -> Bitmap = { px ->
+        Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888)
+    },
 ) : PlayerShareHost {
     override suspend fun isSharingAvailable(): Boolean = true // Android always owns an ACTION_SEND chooser.
 
@@ -491,7 +499,7 @@ class AndroidShareHost(
         var target: Bitmap? = null
         return try {
             source = renderLayer(layer)
-            val drawn = Bitmap.createBitmap(ShareSpec.CAPTURE_PX, ShareSpec.CAPTURE_PX, Bitmap.Config.ARGB_8888)
+            val drawn = createTarget(ShareSpec.CAPTURE_PX)
             target = drawn
             val canvas = Canvas(drawn)
             canvas.drawBitmap(

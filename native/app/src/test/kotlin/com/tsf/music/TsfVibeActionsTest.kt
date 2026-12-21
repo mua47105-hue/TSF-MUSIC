@@ -1,0 +1,175 @@
+package com.tsf.music
+
+import com.tsf.music.core.model.Track
+import com.tsf.music.core.model.TrackSource
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+/**
+ * #34 behavioral lock: the shipped player controller routes the Player's
+ * vibe-shift / vibe-sort / surprise-me / energy meter through the real
+ * queue engine. The MINDBEAT facade calls are isolated behind
+ * [TsfVibeActions]; the fake here records the seeds and returns
+ * deterministic picks so the queue mutations are asserted end-to-end.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33])
+class TsfVibeActionsTest {
+
+    private val app get() = RuntimeEnvironment.getApplication()
+
+    @Before
+    fun setUp() {
+        TsfContainer.resetForTests()
+        TsfContainer.init(app)
+    }
+
+    @After
+    fun tearDown() {
+        TsfContainer.resetForTests()
+    }
+
+    private fun queueTrack(id: String) = Track(
+        id = id,
+        title = "Queue $id",
+        artist = "Artist $id",
+        artwork = "",
+        duration = 30.0,
+        source = TrackSource.SAAVN,
+        album = "Album $id",
+        streamUrl = "https://example.test/audio/$id.m4a",
+    )
+
+    private class FakeVibe(
+        private val shiftPicks: List<Track>,
+        private val surprise: Track?,
+    ) : TsfVibeActions {
+        val shiftSeeds = ArrayList<Track?>()
+        val shiftExcludes = ArrayList<Set<String>>()
+        val surpriseExcludes = ArrayList<List<String>>()
+        var energyCalls = 0
+
+        override suspend fun vibeShift(seed: Track?, excludeIds: Set<String>): List<Track> {
+            shiftSeeds.add(seed)
+            shiftExcludes.add(excludeIds)
+            return shiftPicks
+        }
+
+        override suspend fun surprisePick(excludeIds: List<String>): Track? {
+            surpriseExcludes.add(excludeIds)
+            return surprise
+        }
+
+        override fun energyFor(track: Track): Double? {
+            energyCalls += 1
+            return 0.42
+        }
+    }
+
+    @Test
+    fun vibeShiftRoutesThroughTheFacadeAndInsertsPicksAfterTheActiveRow() {
+        val picks = listOf(queueTrack("p1"), queueTrack("p2"))
+        val fake = FakeVibe(picks, surprise = null)
+        val graph = TsfAudioGraph.build(app, TsfContainer.get().store, vibeActions = fake)
+        val controller = graph.player
+        runBlocking {
+            graph.engine.setQueue(listOf(queueTrack("a"), queueTrack("b")), 0)
+            // Sync the in-process controller mirror with the engine queue.
+            graph.audio.refreshQueue()
+        }
+
+        controller.vibeShiftQueue()
+
+        assertEquals(1, fake.shiftSeeds.size)
+        assertEquals("a", fake.shiftSeeds.single()?.id)
+        assertEquals(setOf("a", "b"), fake.shiftExcludes.single())
+        // queueVibeShift inserted both picks after the active row.
+        val queue = graph.audio.state.value.queue.map { it.id }
+        assertEquals(listOf("a", "p1", "p2", "b"), queue)
+    }
+
+    @Test
+    fun surpriseMeQueuesThePickNextAndJumpsToIt() {
+        val surprise = queueTrack("s1")
+        val fake = FakeVibe(emptyList(), surprise = surprise)
+        val graph = TsfAudioGraph.build(app, TsfContainer.get().store, vibeActions = fake)
+        val controller = graph.player
+        runBlocking {
+            graph.engine.setQueue(listOf(queueTrack("a"), queueTrack("b"), queueTrack("c")), 0)
+            graph.audio.refreshQueue()
+        }
+
+        controller.surpriseMe()
+
+        assertEquals(listOf("a", "b", "c"), fake.surpriseExcludes.single())
+        assertEquals("s1", graph.audio.state.value.active?.id)
+    }
+
+    @Test
+    fun optimizeQueueByVibeRunsTheRealQueueEngineAndKeepsEveryRow() {
+        val fake = FakeVibe(emptyList(), surprise = null)
+        val graph = TsfAudioGraph.build(app, TsfContainer.get().store, vibeActions = fake)
+        val controller = graph.player
+        val tracks = (0 until 5).map { queueTrack("q$it") }
+        runBlocking {
+            graph.engine.setQueue(tracks, 0)
+            graph.audio.refreshQueue()
+        }
+
+        controller.optimizeQueueByVibe()
+
+        val queueIds = graph.audio.state.value.queue.map { it.id }.toSet()
+        // The optimizer removes and re-adds every upcoming row; no row may
+        // be dropped by the round-trip through the real queue engine.
+        assertEquals(tracks.map { it.id }.toSet(), queueIds)
+    }
+
+    @Test
+    fun energyForResolvesThroughTheVibeSeamPerTrack() {
+        val fake = FakeVibe(emptyList(), surprise = null)
+        val graph = TsfAudioGraph.build(app, TsfContainer.get().store, vibeActions = fake)
+        val controller = graph.player
+        val track = queueTrack("a")
+
+        assertEquals(0.42, controller.energyFor(track)!!, 1e-9)
+        assertEquals(1, fake.energyCalls)
+        // Demo/preview controllers without a vibe seam stay honestly null.
+        assertNull(InMemoryEnergyProbe.energyFor(track))
+    }
+
+    /** Sanity object proving the interface default is an honest null. */
+    private object InMemoryEnergyProbe : com.tsf.music.feature.core.PlayerController {
+        override val state = kotlinx.coroutines.flow.MutableStateFlow(
+            com.tsf.music.feature.core.PlayerUiState(),
+        )
+
+        override fun playQueue(tracks: List<Track>, startIndex: Int) = Unit
+        override fun togglePlay() = Unit
+        override fun next() = Unit
+        override fun prev() = Unit
+        override fun seekTo(positionMs: Long) = Unit
+        override fun toggleLike(track: Track) = Unit
+        override fun toggleShuffle() = Unit
+        override fun toggleRepeatOne() = Unit
+        override fun removeFromQueue(trackId: String) = Unit
+        override fun setSmartShuffle(enabled: Boolean) = Unit
+        override fun setAutoplay(enabled: Boolean) = Unit
+        override fun setSmartVolume(enabled: Boolean) = Unit
+        override fun armSleepTimer(minutes: Int?) = Unit
+        override fun armFocus(minutes: Int) = Unit
+        override fun cancelFocus() = Unit
+        override fun skipFocusPhase() = Unit
+        override fun setPlaybackRate(rate: Double) = Unit
+        override fun setCrossfadeSeconds(seconds: Int) = Unit
+    }
+}

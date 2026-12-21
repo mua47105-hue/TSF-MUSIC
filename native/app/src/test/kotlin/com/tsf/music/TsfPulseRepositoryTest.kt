@@ -3,6 +3,7 @@ package com.tsf.music
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
@@ -11,7 +12,9 @@ import com.tsf.music.core.database.DownloadHttp
 import com.tsf.music.core.database.DownloadManager
 import com.tsf.music.core.model.Track
 import com.tsf.music.core.model.TrackSource
+import com.tsf.music.core.model.TopArtist as DemoCatalogArtist
 import com.tsf.music.feature.core.ArtworkPixelSource
+import com.tsf.music.feature.core.DemoCatalog
 import com.tsf.music.feature.core.PaletteExtractor
 import com.tsf.music.feature.core.PixelImage
 import kotlinx.coroutines.runBlocking
@@ -77,6 +80,56 @@ class TsfPulseRepositoryTest {
         downloads = downloads,
         paletteExtractor = PaletteExtractor(source),
     )
+
+    @Test
+    fun emptyStoreSnapshotRendersHonestEmptyShellWithZeroDemoCatalogRows() {
+        val repository = repository()
+        val snapshot = repository.snapshot()
+
+        // #34 — empty persisted stores must NOT fall back to DemoCatalog:
+        // every rail is honestly empty instead of showing demo rows.
+        assertTrue(snapshot.catalogTracks.isEmpty())
+        assertTrue(snapshot.playlists.isEmpty())
+        assertTrue(snapshot.recents.isEmpty())
+        assertTrue(snapshot.favorites.isEmpty())
+        assertTrue(snapshot.downloads.isEmpty())
+        assertTrue(snapshot.crates.orEmpty().isEmpty())
+        assertTrue(snapshot.artistAlbums.isEmpty())
+        assertTrue(snapshot.home.trending.isEmpty())
+        assertTrue(snapshot.home.charts.isEmpty())
+        assertTrue(snapshot.home.popularArtists.isEmpty())
+        assertTrue(snapshot.home.favorites.isEmpty())
+        assertTrue(snapshot.home.weeklyCrate == null)
+        assertEquals("liked", snapshot.likedCollection.id)
+        assertEquals("Liked Songs", snapshot.likedCollection.title)
+
+        // No demo track id or title leaks anywhere in the snapshot.
+        val demoIds = DemoCatalog.tracks.map { it.id }.toSet()
+        val demoTitles = DemoCatalog.tracks.map { it.title }.toSet()
+        val everyTrack = snapshot.home.trending + snapshot.home.recents + snapshot.home.favorites +
+            snapshot.catalogTracks + snapshot.downloads + snapshot.playlists.flatMap { it.tracks } +
+            snapshot.crates.orEmpty().flatMap { it.tracks }
+        assertTrue(everyTrack.none { it.id in demoIds })
+        assertTrue(everyTrack.none { it.title in demoTitles })
+        assertTrue(snapshot.home.popularArtists.none { it.artist in DemoCatalog.homeData.popularArtists.map(DemoCatalogArtist::artist) })
+    }
+
+    @Test
+    fun shippedAppRendersZeroDemoCatalogRowsOnAnEmptyRealStore() {
+        compose.setContent { TsfApp(controllerOverride = TsfContainer.playerController()) }
+        compose.waitForIdle()
+
+        // The shipped Home surface must show real (empty) state, never any
+        // of the 8 hardcoded DemoCatalog titles.
+        DemoCatalog.tracks.forEach { demo ->
+            compose.onNodeWithText(demo.title).assertDoesNotExist()
+        }
+        // Demo chart/crate titles must not appear either.
+        DemoCatalog.charts.forEach { chart ->
+            compose.onNodeWithText(chart.title).assertDoesNotExist()
+        }
+        compose.onNodeWithText("The Weekly Crate").assertDoesNotExist()
+    }
 
     @Test
     fun repositoryPersistsPlaylistsLikesMemoriesBookmarksDownloadsAndPalette() {
