@@ -351,4 +351,32 @@ class F11_LockTest {
         assertEquals("source-toggle-youtube", PulseTestTags.sourceToggle("youtube"))
         assertEquals("timeline-1990", PulseTestTags.timeline(1990))
     }
+
+    /**
+     * #86 — `shelf-card` must be APPLIED through the `HomeShelf` testTag
+     * parameter at the shipped call sites, not merely declared as a
+     * constant literal (the literal check above is satisfied by the
+     * declaration alone and cannot detect a missing UI wiring).
+     */
+    @Test
+    fun F11_shelfCardTagIsAppliedAtHomeShelfCallSitesNotJustDeclared() {
+        assertEquals("shelf-card", PulseTestTags.SHELF_CARD)
+        val homeScreen = File(moduleDir(), "src/main/kotlin/com/tsf/music/feature/core/HomeScreen.kt")
+            .readText()
+        val applied = Regex("testTag\\s*=\\s*PulseTestTags\\.SHELF_CARD").findAll(homeScreen).count()
+        assertTrue(
+            applied >= 8,
+            "HomeScreen must apply PulseTestTags.SHELF_CARD at its HomeShelf call sites (found $applied)",
+        )
+        val artistApplied = Regex("testTag\\s*=\\s*PulseTestTags\\.HOME_ARTIST").findAll(homeScreen).count()
+        assertTrue(
+            artistApplied >= 1,
+            "HomeScreen must apply PulseTestTags.HOME_ARTIST at the artist shelf call site (found $artistApplied)",
+        )
+        // The HomeShelf composable itself must forward the tag onto the card
+        // modifier (the applied-to-rendered-node behavior is additionally
+        // locked at runtime by F17_HomeShelvesComposeTest).
+        val forwardsTag = homeScreen.contains("Modifier.testTag(testTag)")
+        assertTrue(forwardsTag, "HomeShelf must forward its testTag onto card modifiers")
+    }
 }

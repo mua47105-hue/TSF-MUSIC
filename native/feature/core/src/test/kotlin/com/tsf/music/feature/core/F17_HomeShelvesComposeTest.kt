@@ -173,6 +173,36 @@ class F17_HomeShelvesComposeTest {
         assertTrue("ranked present shelves fill top anchors in order", mixesTop < crateTop)
     }
 
+    /**
+     * F11/#86 — the `shelf-card` testID must be APPLIED to real rendered
+     * shelf cards, not merely declared as a `PulseTestTags` constant. The
+     * legacy anchor layout renders the crate/mixes/rise/because shelves
+     * through the same `HomeShelf` composable the shipped home uses, and
+     * every card it emits must carry the tag with a click action.
+     */
+    @Test
+    fun F11_shelfCardTestTagIsAppliedToRealRenderedShelfCards() {
+        val engagements = mutableListOf<String>()
+        renderHome(onEngageShelf = { engagements += it })
+        val cards = composeRule.onAllNodes(hasTestTag(PulseTestTags.SHELF_CARD))
+            .fetchSemanticsNodes()
+        assertTrue(
+            "expected clickable shelf-card tagged nodes on the rendered home, found 0",
+            cards.isNotEmpty(),
+        )
+        // A tagged card is a real, clickable shelf card (not a passive
+        // wrapper): clicking the first one routes through the shelf
+        // engagement seam.
+        composeRule.onAllNodes(hasTestTag(PulseTestTags.SHELF_CARD) and hasClickAction())[0]
+            .assertIsDisplayed()
+            .performClick()
+        composeRule.waitForIdle()
+        assertTrue(
+            "clicking a shelf-card node must engage its shelf",
+            engagements.isNotEmpty(),
+        )
+    }
+
     @Test
     fun pulseAppPassesWarmShelfOrderAndEngagementSeamToHome() {
         val engagements = mutableListOf<String>()

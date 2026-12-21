@@ -352,6 +352,7 @@ fun HomeScreen(
                         subtitleOf = { it.artist },
                         seedOf = { it.id },
                         onOpen = { track -> onPlay(data.recents, data.recents.indexOfFirst { it.id == track.id }.coerceAtLeast(0)) },
+                        testTag = PulseTestTags.SHELF_CARD,
                         scrollY = scrollYDp,
                         visible = "jump-back" in visibleKeys.value,
                         reduceMotion = reduceMotion,
@@ -390,6 +391,7 @@ fun HomeScreen(
                         subtitleOf = { it.artist },
                         seedOf = { it.id },
                         onOpen = { track -> onPlay(data.trending, data.trending.indexOfFirst { it.id == track.id }.coerceAtLeast(0)) },
+                        testTag = PulseTestTags.SHELF_CARD,
                         scrollY = scrollYDp,
                         visible = "trending" in visibleKeys.value,
                         reduceMotion = reduceMotion,
@@ -438,6 +440,7 @@ fun HomeScreen(
                         subtitleOf = { it.subtitle.orEmpty() },
                         seedOf = { it.id },
                         onOpen = onOpenCollection,
+                        testTag = PulseTestTags.SHELF_CARD,
                         scrollY = scrollYDp,
                         visible = "charts" in visibleKeys.value,
                         reduceMotion = reduceMotion,
@@ -480,6 +483,7 @@ fun HomeScreen(
                                     subtitleOf = { it.subtitle.orEmpty() },
                                     seedOf = { it.id },
                                     onOpen = onOpenCollection,
+                                    testTag = PulseTestTags.SHELF_CARD,
                                     scrollY = scrollYDp,
                                     visible = "fa-$batchIndex" in visibleKeys.value,
                                     reduceMotion = reduceMotion,
@@ -640,6 +644,7 @@ private fun HomeAiShelf(
                         onEngageShelf("mixes")
                         onPlay(mix.tracks, 0)
                     },
+                    testTag = PulseTestTags.SHELF_CARD,
                     scrollY = scrollY,
                     visible = visible,
                     reduceMotion = reduceMotion,
@@ -661,6 +666,7 @@ private fun HomeAiShelf(
                         val index = data.onTheRise.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
                         onPlay(data.onTheRise, index)
                     },
+                    testTag = PulseTestTags.SHELF_CARD,
                     scrollY = scrollY,
                     visible = visible,
                     reduceMotion = reduceMotion,
@@ -688,6 +694,7 @@ private fun HomeAiShelf(
                                 onEngageShelf("because")
                                 onOpenArtist(entry.artist)
                             },
+                            testTag = PulseTestTags.SHELF_CARD,
                             scrollY = scrollY,
                             visible = visible,
                             reduceMotion = reduceMotion,
@@ -963,6 +970,7 @@ private fun WeeklyCrateShelf(
         subtitleOf = { it.artist },
         seedOf = { it.id },
         onOpen = { track -> onPlay(crate.tracks, crate.tracks.indexOfFirst { it.id == track.id }.coerceAtLeast(0)) },
+        testTag = PulseTestTags.SHELF_CARD,
         scrollY = scrollY,
         visible = visible,
         reduceMotion = reduceMotion,
