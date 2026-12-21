@@ -11,9 +11,14 @@ import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
 
 /**
- * F18 / F23 locks — exact Kotlin port of `tests/wave5_concert_locks.test.ts`
+ * F23 locks — exact Kotlin port of `tests/wave5_concert_locks.test.ts`
  * and `tests/fix_b1_b2_locks.test.ts` for the Concert Mode codec, the
  * resolvable row map, the ±500ms start plan and the exact Wire copy.
+ *
+ * The shipped TS test file labels Concert Mode as "F18", but the canonical
+ * native invariant F18 is Search (owned by the search/integration lane).
+ * Native Concert Mode is part of F23 Wire, so these locks use F23 IDs and
+ * never claim the excluded F18 search invariant.
  */
 class ConcertTest {
 
@@ -40,7 +45,7 @@ class ConcertTest {
     private fun b64(rawJson: String): String = bytesToB64url(utf8Bytes(rawJson))
 
     @Test
-    @DisplayName("F18: concert codec round-trips losslessly in order with version and timestamps")
+    @DisplayName("F23: concert codec round-trips losslessly in order with version and timestamps")
     fun codecRoundTrip() {
         val code = encodeConcert(fixture(), start, now)
         assertNotNull(code)
@@ -63,7 +68,7 @@ class ConcertTest {
     }
 
     @Test
-    @DisplayName("F18: encode strips streamUrl and decoder rejects every handle-poisoned payload")
+    @DisplayName("F23: encode strips streamUrl and decoder rejects every handle-poisoned payload")
     fun handleLaw() {
         val code = encodeConcert(fixture(), start, now)!!
         val payload = decodeConcert(code)!!
@@ -81,7 +86,7 @@ class ConcertTest {
     }
 
     @Test
-    @DisplayName("F18: decoder is tolerant of corruption/version/type errors and never fabricates a room")
+    @DisplayName("F23: decoder is tolerant of corruption/version/type errors and never fabricates a room")
     fun decoderTolerant() {
         assertNull(decodeConcert("!!!not-base64url!!!"))
         assertNull(decodeConcert("aGVsbG8gd29ybGQ="))
@@ -135,7 +140,7 @@ class ConcertTest {
     }
 
     @Test
-    @DisplayName("F18: non-number at becomes 0, non-number duration is ignored, duration rounds with 0.4 -> 0")
+    @DisplayName("F23: non-number at becomes 0, non-number duration is ignored, duration rounds with 0.4 -> 0")
     fun tolerantFieldsAndRounding() {
         val nonNumberAt = decodeConcert(
             b64(
@@ -164,7 +169,7 @@ class ConcertTest {
     }
 
     @Test
-    @DisplayName("F18: row caps reject forged over-cap fields and accept exactly 50 rows")
+    @DisplayName("F23: row caps reject forged over-cap fields and accept exactly 50 rows")
     fun rowCapsAndSlicing() {
         val picked = pickConcertTrack(
             ConcertInput(
@@ -223,7 +228,7 @@ class ConcertTest {
     }
 
     @Test
-    @DisplayName("F18: code-length cap is enforced on sight before decode and symmetrically on encode")
+    @DisplayName("F23: code-length cap is enforced on sight before decode and symmetrically on encode")
     fun codeLengthCap() {
         assertNull(decodeConcert("A".repeat(ConcertSpec.MAX_CODE_CHARS + 1)))
         val hugeTitle = listOf(ConcertInput(id = "t0", title = "x".repeat(262_144), artist = "a"))
@@ -297,7 +302,7 @@ class ConcertTest {
     }
 
     @Test
-    @DisplayName("F18: start plan respects the exact ±500ms drift boundary and never waits negative")
+    @DisplayName("F23: start plan respects the exact ±500ms drift boundary and never waits negative")
     fun startPlanBoundary() {
         val payload = ConcertPayload(1, start, now, listOf(ConcertTrack("x", "t", "a")))
         val early = concertStartPlan(payload, now)
@@ -315,7 +320,7 @@ class ConcertTest {
     }
 
     @Test
-    @DisplayName("F18: concertRowToTrack maps explicitly and carries only rescue identifiers, never handles")
+    @DisplayName("F23: concertRowToTrack maps explicitly and carries only rescue identifiers, never handles")
     fun rowToTrackMapping() {
         val saavn = concertRowToTrack(
             ConcertTrack("saavn-abc", "T", "A", source = "saavn", saavnId = "abc"),

@@ -32,11 +32,13 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tsf.music.core.designsystem.MonoText
 import com.tsf.music.core.designsystem.PulseColors
+import com.tsf.music.core.designsystem.PulseFonts
 import com.tsf.music.core.designsystem.PulseTypeStyles
 import com.tsf.music.core.model.ReasonCode
 import com.tsf.music.core.model.ReasonLines
@@ -68,20 +70,49 @@ fun TasteScreen(
     modifier: Modifier = Modifier,
 ) {
     AiScreenSurface(modifier = modifier) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            AiBackButton(onBack = onBack, tag = "taste-back")
-            Text(
-                text = TasteSpec.TITLE,
-                color = PulseColors.ink,
-                style = PulseTypeStyles.title,
+        // TS `styles.topBar`: 18/12 padding, a 2dp ink bottom rule and a bare
+        // PressableScale chevron (not the Brutal stack square used elsewhere).
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                AiPressableScale(
+                    onClick = onBack,
+                    modifier = Modifier
+                        .testTag("taste-back")
+                        .semantics { contentDescription = AiSpec.BACK_LABEL },
+                ) {
+                    Text(
+                        text = "←",
+                        color = PulseColors.ink,
+                        style = TextStyle(
+                            fontFamily = PulseFonts.spaceMono,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 22.sp,
+                        ),
+                    )
+                }
+                Text(
+                    text = TasteSpec.TITLE.uppercase(Locale.ROOT),
+                    color = PulseColors.ink,
+                    style = TextStyle(
+                        fontFamily = PulseFonts.display,
+                        fontSize = 16.sp,
+                        letterSpacing = 0.2.sp,
+                    ),
+                )
+                Spacer(modifier = Modifier.width(26.dp))
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.dp)
+                    .background(PulseColors.ink),
             )
-            Spacer(modifier = Modifier.width(26.dp))
         }
 
         val profile = state.profile

@@ -12,7 +12,7 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
- * CONCERT MODE (F23 / F18) — exact Kotlin port of `src/ai/concert.ts`.
+ * CONCERT MODE (F23) — exact Kotlin port of `src/ai/concert.ts`.
  *
  * A concert code is a base64url UTF-8 JSON envelope carrying a playlist's
  * nameable identifiers and one synchronized start timestamp. Stream

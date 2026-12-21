@@ -9,7 +9,13 @@ import com.tsf.music.core.model.PlayCountEntry
 import com.tsf.music.core.model.ReasonCode
 import com.tsf.music.core.model.TopArtist
 import com.tsf.music.core.model.Track
+import kotlinx.coroutines.CancellationException
+import kotlin.math.PI
+import kotlin.math.atan2
+import kotlin.math.cos
 import kotlin.math.floor
+import kotlin.math.sin
+import kotlin.math.sqrt
 import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -66,6 +72,74 @@ data class MoodJourneySpec(
     val toEnergy: Double,
     val toValence: Double,
 )
+
+/** Deterministic mood-journey mix returned by the host catalog/engine. */
+data class MoodJourneyMix(
+    val tracks: List<Track>,
+    val skippedSlots: Int = 0,
+)
+
+sealed interface MoodJourneyOutcome {
+    data object BrainOff : MoodJourneyOutcome
+    data object Empty : MoodJourneyOutcome
+    data object PlaybackFailed : MoodJourneyOutcome
+    data class Queued(val queued: Int, val skippedSlots: Int) : MoodJourneyOutcome
+    data object Caught : MoodJourneyOutcome
+}
+
+fun moodJourneyToast(outcome: MoodJourneyOutcome): String = when (outcome) {
+    MoodJourneyOutcome.BrainOff -> WireSpec.MOOD_JOURNEY_BRAIN_OFF
+    MoodJourneyOutcome.Empty -> WireSpec.MOOD_JOURNEY_EMPTY
+    MoodJourneyOutcome.PlaybackFailed -> WireSpec.MOOD_JOURNEY_FAILED
+    is MoodJourneyOutcome.Queued -> WireSpec.journeySuccessMessage(outcome.queued, outcome.skippedSlots)
+    MoodJourneyOutcome.Caught -> WireSpec.MOOD_JOURNEY_FELL_THROUGH
+}
+
+/**
+ * Host-side async surface for the F23 canned mood-journey flow, mirroring
+ * `MindbeatWireScreen.tsx`: kill switch checked fresh at press, moodJourney
+ * resolution, then playQueue(rows, 0) returning the RESOLVED row count. The
+ * screen owns the busy guard, skipped-slot disclosure and exact toast copy.
+ */
+interface WireJourneyHost {
+    suspend fun isBrainDisabled(): Boolean
+    suspend fun moodJourney(journey: MoodJourneySpec): MoodJourneyMix
+    suspend fun playQueue(tracks: List<Track>, startIndex: Int): Int
+}
+
+/**
+ * Exact mood-journey lifecycle (F23): a disabled brain is reported as such
+ * before any catalog call; empty tracks => empty catalog toast; zero resolved
+ * queue entries => playback-failed toast; positive resolved count preserves the
+ * skipped-slot count. Any other failure maps to the fell-through toast;
+ * [CancellationException] propagates.
+ */
+suspend fun resolveMoodJourneyOutcome(
+    journey: MoodJourneySpec,
+    host: WireJourneyHost,
+): MoodJourneyOutcome {
+    return try {
+        if (host.isBrainDisabled()) {
+            MoodJourneyOutcome.BrainOff
+        } else {
+            val mix = host.moodJourney(journey)
+            if (mix.tracks.isEmpty()) {
+                MoodJourneyOutcome.Empty
+            } else {
+                val queued = host.playQueue(mix.tracks, 0)
+                if (queued <= 0) {
+                    MoodJourneyOutcome.PlaybackFailed
+                } else {
+                    MoodJourneyOutcome.Queued(queued, mix.skippedSlots)
+                }
+            }
+        }
+    } catch (c: CancellationException) {
+        throw c
+    } catch (_: Throwable) {
+        MoodJourneyOutcome.Caught
+    }
+}
 
 data class GeneratedMixUi(
     val name: String,
@@ -252,6 +326,25 @@ data class RadarListenUi(
     val year: Int? = null,
 )
 
+data class RadarPointUi(val x: Double, val y: Double)
+
+data class RadarEdgeUi(
+    val left: Double,
+    val top: Double,
+    val width: Double,
+    val rotate: Double,
+)
+
+data class RadarGeometryUi(
+    val frame: List<RadarPointUi>,
+    val data: List<RadarPointUi>,
+    val frameEdges: List<RadarEdgeUi>,
+    val dataEdges: List<RadarEdgeUi>,
+    val center: RadarPointUi,
+    val spokes: List<RadarEdgeUi>,
+    val spokeLengths: List<Double>,
+)
+
 object RadarSpec {
     const val ARTIST_SATURATION = 25.0
     const val LOYALTY_SATURATION = 0.5
@@ -259,6 +352,7 @@ object RadarSpec {
     const val MIN_STREAM_MS = 30_000L
     const val WINDOW_DAYS = 180
     const val CHART_SIZE = 240
+    val AXIS_LABELS: List<String> = listOf("ENERGY", "VIBE", "RANGE", "FINDS", "LOYALTY", "ERAS")
 
     private fun clamp01(value: Double): Double =
         if (value.isFinite()) value.coerceIn(0.0, 1.0) else 0.0
@@ -302,6 +396,87 @@ object RadarSpec {
 
     private fun collectedTrackPlays(listens: List<RadarListenUi>, out: MutableMap<String, Int>) {
         for (listen in listens) out[listen.trackId] = (out[listen.trackId] ?: 0) + 1
+    }
+
+    private fun edgeBetween(a: RadarPointUi, b: RadarPointUi): RadarEdgeUi {
+        val dx = b.x - a.x
+        val dy = b.y - a.y
+        val width = sqrt(dx * dx + dy * dy)
+        val rotate = atan2(dy, dx) * 180.0 / PI
+        val mx = (a.x + b.x) / 2.0
+        val my = (a.y + b.y) / 2.0
+        return RadarEdgeUi(
+            left = mx - width / 2.0,
+            top = my - 1.0,
+            width = width,
+            rotate = rotate,
+        )
+    }
+
+    /**
+     * Exact port of `radarGeometry(values, size)` from `src/ai/radar.ts`:
+     * six vertices clockwise from the top at radius size/2 - 2; zero axes
+     * stay visible as a 0.04 pinprick; edge specs are midpoint + rotation.
+     */
+    fun geometry(axes: RadarAxesUi, size: Double = CHART_SIZE.toDouble()): RadarGeometryUi {
+        val cx = size / 2.0
+        val cy = size / 2.0
+        val maxRadius = size / 2.0 - 2.0
+        val values = listOf(
+            axes.energy,
+            axes.valence,
+            axes.diversity,
+            axes.discovery,
+            axes.loyalty,
+            axes.eraSpread,
+        )
+        fun vertexAt(index: Int, radius: Double): RadarPointUi {
+            val angleDeg = -90.0 + (360.0 / 6.0) * index
+            val rad = angleDeg * PI / 180.0
+            return RadarPointUi(cx + cos(rad) * radius, cy + sin(rad) * radius)
+        }
+        val frame = ArrayList<RadarPointUi>(6)
+        val data = ArrayList<RadarPointUi>(6)
+        for (i in 0 until 6) {
+            frame.add(vertexAt(i, maxRadius))
+            val value = Math.max(0.04, Math.min(1.0, values[i]))
+            data.add(vertexAt(i, maxRadius * value))
+        }
+        val frameEdges = ArrayList<RadarEdgeUi>(6)
+        val dataEdges = ArrayList<RadarEdgeUi>(6)
+        for (i in 0 until 6) {
+            val j = (i + 1) % 6
+            frameEdges.add(edgeBetween(frame[i], frame[j]))
+            dataEdges.add(edgeBetween(data[i], data[j]))
+        }
+        val center = RadarPointUi(cx, cy)
+        val spokes = frame.map { edgeBetween(center, it) }
+        val spokeLengths = frame.map { sqrt((it.x - cx) * (it.x - cx) + (it.y - cy) * (it.y - cy)) }
+        return RadarGeometryUi(
+            frame = frame,
+            data = data,
+            frameEdges = frameEdges,
+            dataEdges = dataEdges,
+            center = center,
+            spokes = spokes,
+            spokeLengths = spokeLengths,
+        )
+    }
+
+    /** Exact `RadarChart.tsx` axis-label pin offset from a frame vertex. */
+    fun labelPosition(point: RadarPointUi, size: Double = CHART_SIZE.toDouble()): Pair<Double, Double> {
+        val half = size / 2.0
+        val left = point.x + when {
+            point.x < half -> -34.0
+            point.x > half -> 10.0
+            else -> -14.0
+        }
+        val top = point.y + when {
+            point.y < half -> -16.0
+            point.y > half -> 4.0
+            else -> -6.0
+        }
+        return left to top
     }
 }
 
@@ -637,6 +812,93 @@ sealed interface DecadeRadioOutcome {
         val undated: Int = 0,
     ) : DecadeRadioOutcome
     data object Caught : DecadeRadioOutcome
+}
+
+/** Deterministic decade radio resolution returned by the host catalog ladder. */
+data class DecadeRadioMix(
+    val decadeStart: Int,
+    val exact: String,
+    val thin: Boolean,
+    val tracks: List<Track>,
+)
+
+/**
+ * Host-side async surface for the F21 session-resume and decade-radio flows,
+ * mirroring the shipped `src/screens/StatsScreen.tsx` call graph. The screen
+ * owns the busy guard, playQueue(rows, 0) resolution count, undated-row count
+ * and exact per-outcome toast; the host owns session brain + catalog lookups.
+ */
+interface StatsPlaybackHost {
+    suspend fun resumeSession(sessionId: String): List<Track>?
+    suspend fun playQueue(tracks: List<Track>, startIndex: Int): Int
+    suspend fun isBrainDisabled(): Boolean
+    suspend fun decadeRadio(year: Int): DecadeRadioMix
+}
+
+/**
+ * Exact session-resume lifecycle (F21): null mix = lost spine; zero resolved
+ * entries = playback failed; positive resolved count = resumed. Any other
+ * failure maps to the honest caught toast; [CancellationException] propagates.
+ */
+suspend fun resolveSessionResumeOutcome(
+    sessionId: String,
+    host: StatsPlaybackHost,
+): SessionResumeOutcome {
+    return try {
+        val mix = host.resumeSession(sessionId)
+        if (mix == null) {
+            SessionResumeOutcome.LostSpine
+        } else {
+            val queued = host.playQueue(mix, 0)
+            if (queued <= 0) SessionResumeOutcome.PlaybackFailed else SessionResumeOutcome.Resumed(queued)
+        }
+    } catch (c: CancellationException) {
+        throw c
+    } catch (_: Throwable) {
+        SessionResumeOutcome.Caught
+    }
+}
+
+/**
+ * Exact decade-radio lifecycle (F21): the kill switch is checked fresh before
+ * dialing; empty tracks = too-thin ladder; zero resolved queue entries = playback
+ * failed; otherwise the success copy carries the resolved count, thin flag and
+ * undated-track count. [CancellationException] propagates.
+ */
+suspend fun resolveDecadeRadioOutcome(
+    year: Int,
+    host: StatsPlaybackHost,
+): DecadeRadioOutcome {
+    return try {
+        if (host.isBrainDisabled()) {
+            DecadeRadioOutcome.BrainOff
+        } else {
+            val mix = host.decadeRadio(year)
+            if (mix.tracks.isEmpty()) {
+                DecadeRadioOutcome.Thin(mix.exact)
+            } else {
+                val queued = host.playQueue(mix.tracks, 0)
+                if (queued <= 0) {
+                    DecadeRadioOutcome.PlaybackFailed
+                } else {
+                    val undated = mix.tracks.count { track ->
+                        val yearOfTrack = track.year
+                        yearOfTrack == null || yearOfTrack <= 0
+                    }
+                    DecadeRadioOutcome.Queued(
+                        decadeStart = mix.decadeStart,
+                        queued = queued,
+                        thin = mix.thin,
+                        undated = undated,
+                    )
+                }
+            }
+        }
+    } catch (c: CancellationException) {
+        throw c
+    } catch (_: Throwable) {
+        DecadeRadioOutcome.Caught
+    }
 }
 
 // ── Taste DNA screen (F22) ──────────────────────────────────────────────

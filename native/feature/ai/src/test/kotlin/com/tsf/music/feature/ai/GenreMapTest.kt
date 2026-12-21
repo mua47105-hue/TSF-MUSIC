@@ -1,5 +1,9 @@
 package com.tsf.music.feature.ai
 
+import com.tsf.music.core.model.Track
+import com.tsf.music.core.model.TrackSource
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
@@ -247,5 +251,89 @@ class GenreMapTest {
             GenreExplorerSpec.queueFailedMessage("hip-hop"),
         )
         assertEquals("HIP-HOP · 16 SONGS", GenreExplorerSpec.queuedMessage("hip-hop", 16))
+    }
+
+    private fun testTrack(id: String): Track = Track(
+        id = id,
+        title = "Song $id",
+        artist = "Artist",
+        artwork = "",
+        duration = 180.0,
+        source = TrackSource.SAAVN,
+    )
+
+    @Test
+    @DisplayName("F26: genre tap searches clean rows, queues at 0, and reports the resolved count")
+    fun genrePlayOutcomeExactFlow() {
+        val calls = mutableListOf<String>()
+        val rows = listOf(testTrack("1"), testTrack("2"), testTrack("3"))
+        val host = object : GenrePlaybackHost {
+            override suspend fun searchRows(query: String, limit: Int): List<Track> {
+                calls.add("search:$query:$limit")
+                return rows
+            }
+
+            override suspend fun playQueue(tracks: List<Track>, startIndex: Int): Int {
+                calls.add("queue:${tracks.size}:$startIndex")
+                return 12
+            }
+        }
+        val outcome = runBlocking { playGenreOutcome("bollywood", host) }
+        assertEquals(GenrePlayOutcome.Queued("bollywood", 12), outcome)
+        assertEquals(listOf("search:bollywood songs:16", "queue:3:0"), calls)
+    }
+
+    @Test
+    @DisplayName("F26: genre tap reports empty rows, zero resolved, generic failure and rethrows cancellation")
+    fun genrePlayOutcomeFailuresAndCancellation() {
+        val rows = listOf(testTrack("1"))
+        var queueCalled = false
+        val emptyHost = object : GenrePlaybackHost {
+            override suspend fun searchRows(query: String, limit: Int): List<Track> = emptyList()
+
+            override suspend fun playQueue(tracks: List<Track>, startIndex: Int): Int {
+                queueCalled = true
+                return 1
+            }
+        }
+        assertEquals(
+            GenrePlayOutcome.NoRows("metal"),
+            runBlocking { playGenreOutcome("metal", emptyHost) },
+        )
+        assertFalse(queueCalled)
+
+        val zeroHost = object : GenrePlaybackHost {
+            override suspend fun searchRows(query: String, limit: Int): List<Track> = rows
+            override suspend fun playQueue(tracks: List<Track>, startIndex: Int): Int = 0
+        }
+        assertEquals(
+            GenrePlayOutcome.QueueFailed("sleep"),
+            runBlocking { playGenreOutcome("sleep", zeroHost) },
+        )
+
+        val throwingHost = object : GenrePlaybackHost {
+            override suspend fun searchRows(query: String, limit: Int): List<Track> =
+                throw IllegalStateException("offline")
+
+            override suspend fun playQueue(tracks: List<Track>, startIndex: Int): Int = 1
+        }
+        assertEquals(
+            GenrePlayOutcome.Caught,
+            runBlocking { playGenreOutcome("jazz", throwingHost) },
+        )
+
+        val cancelledHost = object : GenrePlaybackHost {
+            override suspend fun searchRows(query: String, limit: Int): List<Track> =
+                throw CancellationException("leaving screen")
+
+            override suspend fun playQueue(tracks: List<Track>, startIndex: Int): Int = 1
+        }
+        var cancelled = false
+        try {
+            runBlocking { playGenreOutcome("jazz", cancelledHost) }
+        } catch (_: CancellationException) {
+            cancelled = true
+        }
+        assertTrue(cancelled, "CancellationException must propagate, never become Caught")
     }
 }

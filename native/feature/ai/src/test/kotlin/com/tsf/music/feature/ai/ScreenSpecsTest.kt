@@ -6,6 +6,8 @@ import com.tsf.music.core.model.ReasonCode
 import com.tsf.music.core.model.TopArtist
 import com.tsf.music.core.model.Track
 import com.tsf.music.core.model.TrackSource
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -314,6 +316,72 @@ class ScreenSpecsTest {
     }
 
     @Test
+    @DisplayName("F21: taste radar geometry matches shipped radar.ts vertices, edges, pinprick and label pins")
+    fun radarGeometry() {
+        assertEquals(
+            listOf("ENERGY", "VIBE", "RANGE", "FINDS", "LOYALTY", "ERAS"),
+            RadarSpec.AXIS_LABELS,
+        )
+        val geo = RadarSpec.geometry(RadarAxesUi(0.9, 0.8, 0.7, 0.6, 0.5, 0.4))
+        assertEquals(6, geo.frame.size)
+        assertEquals(6, geo.data.size)
+        assertEquals(6, geo.frameEdges.size)
+        assertEquals(6, geo.dataEdges.size)
+        assertEquals(6, geo.spokes.size)
+        assertEquals(120.0, geo.center.x, 1e-9)
+        assertEquals(120.0, geo.center.y, 1e-9)
+        // Top vertex first, clockwise, radius 240/2 - 2 = 118.
+        assertEquals(120.0, geo.frame[0].x, 1e-6)
+        assertEquals(2.0, geo.frame[0].y, 1e-6)
+        assertEquals(222.19099764656377, geo.frame[1].x, 1e-6)
+        assertEquals(61.0, geo.frame[1].y, 1e-6)
+        assertEquals(120.0, geo.frame[3].x, 1e-6)
+        assertEquals(238.0, geo.frame[3].y, 1e-6)
+        // Data polygon scales per axis (0.9 .. 0.4).
+        assertEquals(120.0, geo.data[0].x, 1e-6)
+        assertEquals(13.8, geo.data[0].y, 1e-6)
+        assertEquals(201.75279811725102, geo.data[1].x, 1e-6)
+        assertEquals(72.8, geo.data[1].y, 1e-6)
+        assertEquals(120.0, geo.data[3].x, 1e-6)
+        assertEquals(190.8, geo.data[3].y, 1e-6)
+        // Edge specs: centered on segment midpoint, height 2 => top = midY - 1.
+        val frameEdge = geo.frameEdges[0]
+        assertEquals(112.0954988232819, frameEdge.left, 1e-6)
+        assertEquals(30.5, frameEdge.top, 1e-6)
+        assertEquals(118.0, frameEdge.width, 1e-6)
+        assertEquals(30.0, frameEdge.rotate, 1e-6)
+        val dataEdge = geo.dataEdges[0]
+        assertEquals(110.46677696125207, dataEdge.left, 1e-6)
+        assertEquals(42.3, dataEdge.top, 1e-6)
+        assertEquals(100.81924419474689, dataEdge.width, 1e-6)
+        assertEquals(35.817525644443585, dataEdge.rotate, 1e-6)
+        // Spokes radiate center -> outer frame.
+        assertEquals(61.0, geo.spokes[0].left, 1e-6)
+        assertEquals(60.0, geo.spokes[0].top, 1e-6)
+        assertEquals(118.0, geo.spokes[0].width, 1e-6)
+        assertEquals(-90.0, geo.spokes[0].rotate, 1e-6)
+        geo.spokeLengths.forEach { assertEquals(118.0, it, 1e-6) }
+        // All-zero axes keep a 0.04 pinprick rather than collapsing.
+        val zero = RadarSpec.geometry(RadarAxesUi(0.0, 0.0, 0.0, 0.0, 0.0, 0.0))
+        assertEquals(120.0, zero.data[0].x, 1e-6)
+        assertEquals(115.28, zero.data[0].y, 1e-6)
+        val size100 = RadarSpec.geometry(RadarAxesUi(0.0, 0.0, 0.0, 0.0, 0.0, 0.0), size = 100.0)
+        assertEquals(50.0, size100.frame[0].x, 1e-6)
+        assertEquals(2.0, size100.frame[0].y, 1e-6)
+        // RadarChart.tsx label pins: side-aware offsets from each frame vertex.
+        assertEquals(106.0 to -14.0, RadarSpec.labelPosition(RadarPointUi(120.0, 2.0)))
+        val upperRight = RadarSpec.labelPosition(RadarPointUi(222.19099764656377, 61.0))
+        assertEquals(232.19099764656377, upperRight.first, 1e-6)
+        assertEquals(45.0, upperRight.second, 1e-6)
+        val lowerRight = RadarSpec.labelPosition(RadarPointUi(120.0, 238.0))
+        assertEquals(106.0, lowerRight.first, 1e-6)
+        assertEquals(242.0, lowerRight.second, 1e-6)
+        val lowerLeft = RadarSpec.labelPosition(RadarPointUi(17.809002353436227, 179.0))
+        assertEquals(-16.190997646563773, lowerLeft.first, 1e-6)
+        assertEquals(183.0, lowerLeft.second, 1e-6)
+    }
+
+    @Test
     @DisplayName("F21: legacy maturity merge never empties stats when the ledger is resolved but young")
     fun legacyMaturityMerge() {
         val legacy = statsFixture()
@@ -353,6 +421,87 @@ class ScreenSpecsTest {
         assertEquals(2, merged.streakDays)
         assertEquals(0.25, merged.skipRate!!, 0.0)
         assertEquals(3, merged.sessions)
+    }
+
+    @Test
+    @DisplayName("F23: mood journey checks kill switch fresh, preserves skipped slots, and propagates cancellation")
+    fun wireMoodJourneyLifecycle() {
+        val journey = WireSpec.MOOD_JOURNEYS.first()
+        val tracks = listOf(statsTrack("j1", null), statsTrack("j2", null))
+        var disabled = false
+        var mix = MoodJourneyMix(tracks, skippedSlots = 2)
+        var queued = 2
+        var fail = false
+        val calls = mutableListOf<String>()
+        val host = object : WireJourneyHost {
+            override suspend fun isBrainDisabled(): Boolean {
+                calls.add("disabled")
+                return disabled
+            }
+
+            override suspend fun moodJourney(journey: MoodJourneySpec): MoodJourneyMix {
+                calls.add("journey:${journey.label}")
+                if (fail) throw IllegalStateException("offline")
+                return mix
+            }
+
+            override suspend fun playQueue(tracks: List<Track>, startIndex: Int): Int {
+                calls.add("queue:${tracks.size}:$startIndex")
+                return queued
+            }
+        }
+        assertEquals(
+            MoodJourneyOutcome.Queued(queued = 2, skippedSlots = 2),
+            runBlocking { resolveMoodJourneyOutcome(journey, host) },
+        )
+        assertEquals(listOf("disabled", "journey:ANXIOUS → CALM", "queue:2:0"), calls)
+        assertEquals(
+            "JOURNEY · 2 SONGS · 2 SLOTS SKIPPED HONESTLY",
+            moodJourneyToast(MoodJourneyOutcome.Queued(2, 2)),
+        )
+        calls.clear()
+        disabled = true
+        assertEquals(
+            MoodJourneyOutcome.BrainOff,
+            runBlocking { resolveMoodJourneyOutcome(journey, host) },
+        )
+        assertEquals(listOf("disabled"), calls)
+        calls.clear()
+        disabled = false
+        mix = MoodJourneyMix(emptyList())
+        assertEquals(
+            MoodJourneyOutcome.Empty,
+            runBlocking { resolveMoodJourneyOutcome(journey, host) },
+        )
+        assertEquals(listOf("disabled", "journey:ANXIOUS → CALM"), calls)
+        mix = MoodJourneyMix(tracks, skippedSlots = 1)
+        queued = 0
+        assertEquals(
+            MoodJourneyOutcome.PlaybackFailed,
+            runBlocking { resolveMoodJourneyOutcome(journey, host) },
+        )
+        queued = 2
+        fail = true
+        assertEquals(
+            MoodJourneyOutcome.Caught,
+            runBlocking { resolveMoodJourneyOutcome(journey, host) },
+        )
+        val cancelledHost = object : WireJourneyHost {
+            override suspend fun isBrainDisabled(): Boolean =
+                throw CancellationException("leaving")
+
+            override suspend fun moodJourney(journey: MoodJourneySpec): MoodJourneyMix =
+                error("not used")
+
+            override suspend fun playQueue(tracks: List<Track>, startIndex: Int): Int = 0
+        }
+        var cancelled = false
+        try {
+            runBlocking { resolveMoodJourneyOutcome(journey, cancelledHost) }
+        } catch (_: CancellationException) {
+            cancelled = true
+        }
+        assertTrue(cancelled, "CancellationException must propagate from mood journey")
     }
 
     @Test
@@ -401,6 +550,149 @@ class ScreenSpecsTest {
             StatsSpec.decadeRadioToast(DecadeRadioOutcome.Caught),
         )
         assertEquals(3, StatsSpec.SESSION_MAX_SNAPSHOTS)
+    }
+
+    private fun statsTrack(id: String, year: Int?): Track = Track(
+        id = id,
+        title = "Track $id",
+        artist = "Artist",
+        artwork = "",
+        duration = 180.0,
+        source = TrackSource.SAAVN,
+        year = year,
+    )
+
+    @Test
+    @DisplayName("F21: session resume lifecycle resolves queue count and propagates cancellation")
+    fun statsSessionResumeLifecycle() {
+        val rows = listOf(statsTrack("a", 2000), statsTrack("b", 0))
+        var resumeResult: List<Track>? = rows
+        var queued = 2
+        var fail = false
+        val calls = mutableListOf<String>()
+        val host = object : StatsPlaybackHost {
+            override suspend fun resumeSession(sessionId: String): List<Track>? {
+                calls.add("resume:$sessionId")
+                if (fail) throw IllegalStateException("offline")
+                return resumeResult
+            }
+
+            override suspend fun playQueue(tracks: List<Track>, startIndex: Int): Int {
+                calls.add("queue:${tracks.size}:$startIndex")
+                return queued
+            }
+
+            override suspend fun isBrainDisabled(): Boolean = false
+            override suspend fun decadeRadio(year: Int): DecadeRadioMix = error("not used")
+        }
+        assertEquals(
+            SessionResumeOutcome.Resumed(2),
+            runBlocking { resolveSessionResumeOutcome("s1", host) },
+        )
+        assertEquals(listOf("resume:s1", "queue:2:0"), calls)
+        resumeResult = null
+        assertEquals(
+            SessionResumeOutcome.LostSpine,
+            runBlocking { resolveSessionResumeOutcome("s1", host) },
+        )
+        resumeResult = rows
+        queued = 0
+        assertEquals(
+            SessionResumeOutcome.PlaybackFailed,
+            runBlocking { resolveSessionResumeOutcome("s1", host) },
+        )
+        fail = true
+        assertEquals(
+            SessionResumeOutcome.Caught,
+            runBlocking { resolveSessionResumeOutcome("s1", host) },
+        )
+        val cancelledHost = object : StatsPlaybackHost {
+            override suspend fun resumeSession(sessionId: String): List<Track>? =
+                throw CancellationException("leaving")
+            override suspend fun playQueue(tracks: List<Track>, startIndex: Int): Int = 0
+            override suspend fun isBrainDisabled(): Boolean = false
+            override suspend fun decadeRadio(year: Int): DecadeRadioMix = error("not used")
+        }
+        var cancelled = false
+        try {
+            runBlocking { resolveSessionResumeOutcome("s1", cancelledHost) }
+        } catch (_: CancellationException) {
+            cancelled = true
+        }
+        assertTrue(cancelled, "CancellationException must propagate from session resume")
+    }
+
+    @Test
+    @DisplayName("F21: decade radio checks kill switch fresh, counts undated rows, and propagates cancellation")
+    fun statsDecadeRadioLifecycle() {
+        val rows = listOf(statsTrack("a", null), statsTrack("b", 1999), statsTrack("c", 0))
+        var disabled = false
+        var mix = DecadeRadioMix(1990, "1990s", thin = true, tracks = rows)
+        var queued = 3
+        var fail = false
+        val calls = mutableListOf<String>()
+        val host = object : StatsPlaybackHost {
+            override suspend fun resumeSession(sessionId: String): List<Track>? = error("not used")
+            override suspend fun playQueue(tracks: List<Track>, startIndex: Int): Int {
+                calls.add("queue:${tracks.size}:$startIndex")
+                return queued
+            }
+            override suspend fun isBrainDisabled(): Boolean {
+                calls.add("disabled")
+                return disabled
+            }
+            override suspend fun decadeRadio(year: Int): DecadeRadioMix {
+                calls.add("radio:$year")
+                if (fail) throw IllegalStateException("offline")
+                return mix
+            }
+        }
+        assertEquals(
+            DecadeRadioOutcome.Queued(1990, 3, thin = true, undated = 2),
+            runBlocking { resolveDecadeRadioOutcome(2021, host) },
+        )
+        assertEquals(listOf("disabled", "radio:2021", "queue:3:0"), calls)
+        calls.clear()
+        disabled = true
+        assertEquals(
+            DecadeRadioOutcome.BrainOff,
+            runBlocking { resolveDecadeRadioOutcome(2021, host) },
+        )
+        assertEquals(listOf("disabled"), calls)
+        calls.clear()
+        disabled = false
+        mix = DecadeRadioMix(1990, "1990s", thin = true, tracks = emptyList())
+        assertEquals(
+            DecadeRadioOutcome.Thin("1990s"),
+            runBlocking { resolveDecadeRadioOutcome(2021, host) },
+        )
+        assertEquals(listOf("disabled", "radio:2021"), calls)
+        mix = DecadeRadioMix(1990, "1990s", thin = false, tracks = rows)
+        queued = 0
+        assertEquals(
+            DecadeRadioOutcome.PlaybackFailed,
+            runBlocking { resolveDecadeRadioOutcome(2021, host) },
+        )
+        queued = 3
+        fail = true
+        assertEquals(
+            DecadeRadioOutcome.Caught,
+            runBlocking { resolveDecadeRadioOutcome(2021, host) },
+        )
+        val cancelledHost = object : StatsPlaybackHost {
+            override suspend fun resumeSession(sessionId: String): List<Track>? = error("not used")
+            override suspend fun playQueue(tracks: List<Track>, startIndex: Int): Int = 0
+            override suspend fun isBrainDisabled(): Boolean =
+                throw CancellationException("leaving")
+            override suspend fun decadeRadio(year: Int): DecadeRadioMix = error("not used")
+        }
+        var cancelled = false
+        try {
+            runBlocking { resolveDecadeRadioOutcome(2021, cancelledHost) }
+        } catch (_: CancellationException) {
+            cancelled = true
+        }
+        assertTrue(cancelled, "CancellationException must propagate from decade radio")
     }
 
     @Test

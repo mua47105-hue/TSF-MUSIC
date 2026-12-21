@@ -18,6 +18,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -42,7 +43,9 @@ import com.tsf.music.core.designsystem.MonoText
 import com.tsf.music.core.designsystem.PulseColors
 import com.tsf.music.core.designsystem.PulseFonts
 import com.tsf.music.core.designsystem.PulseTypeStyles
+import kotlinx.coroutines.launch
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.hypot
 
 /**
@@ -53,23 +56,53 @@ import kotlin.math.hypot
  * constants, release-classified tap/hit-test through the one shared
  * transform (the same `isTap` + `hitTestGenreBubble` pure port), every
  * bubble 2px ink border + radius size/2 + energy-scaled opacity, and one
- * tap ⇒ `onPlayGenre` through the host's existing clean-search/playback
- * surface. Zero image assets are added here; artwork probing is the
- * host's job and the per-run cache contract is ported in [GenreMap.kt].
+ * tap ⇒ clean search + resolved-count queue toast. Supplying [playbackHost]
+ * runs the full shipped lifecycle in-screen (busy guard, exact outcome copy,
+ * cancellation-safe cleanup); callers that still resolve playback themselves
+ * keep the legacy [onPlayGenre] callback. Zero image assets are added here;
+ * artwork probing is the host's job and the per-run cache contract is ported
+ * in [GenreMap.kt].
  */
 @Composable
 fun GenreExplorerScreen(
     onBack: () -> Unit,
     onPlayGenre: (String) -> Unit = {},
     loadingGenre: String? = null,
+    playbackHost: GenrePlaybackHost? = null,
+    onToast: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val map = remember { genreMapLayout(null, GenreExplorerSpec.MAP_SEED) }
     var zoom by remember { mutableFloatStateOf(1f) }
     var pan by remember { mutableStateOf(Offset.Zero) }
+    var localLoadingGenre by remember { mutableStateOf<String?>(null) }
+    val loadingGuard = remember { AtomicBoolean(false) }
+    val scope = rememberCoroutineScope()
     val density = LocalDensity.current.density
     val currentOnPlayGenre = rememberUpdatedState(onPlayGenre)
-    val currentLoading = rememberUpdatedState(loadingGenre)
+    val currentPlaybackHost = rememberUpdatedState(playbackHost)
+    val currentOnToast = rememberUpdatedState(onToast)
+    val activeLoading = loadingGenre ?: localLoadingGenre
+    val currentActiveLoading = rememberUpdatedState(activeLoading)
+
+    val onGenreTap: (String) -> Unit = { genre ->
+        val host = currentPlaybackHost.value
+        if (host == null) {
+            if (currentActiveLoading.value == null) currentOnPlayGenre.value(genre)
+        } else if (currentActiveLoading.value == null && loadingGuard.compareAndSet(false, true)) {
+            localLoadingGenre = genre
+            scope.launch {
+                try {
+                    val outcome = playGenreOutcome(genre, host)
+                    currentOnToast.value(genrePlayToast(outcome))
+                } finally {
+                    localLoadingGenre = null
+                    loadingGuard.set(false)
+                }
+            }
+        }
+    }
+    val currentOnGenreTap = rememberUpdatedState(onGenreTap)
 
     AiScreenSurface(modifier = modifier) {
         Row(
@@ -78,7 +111,13 @@ fun GenreExplorerScreen(
                 .padding(horizontal = 18.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            AiBackButton(onBack = onBack, tag = "genre-back")
+            // TS `styles.chevBtn`: a bare 34×34 Brutal chevron (no border/fill).
+            AiBackButton(
+                onBack = onBack,
+                tag = "genre-back",
+                size = 34.dp,
+                bordered = false,
+            )
             Column(modifier = Modifier.padding(start = 12.dp)) {
                 Text(
                     text = GenreExplorerSpec.MAP_HEADER.uppercase(Locale.ROOT),
@@ -169,7 +208,7 @@ fun GenreExplorerScreen(
                                     (lastPosition.y - down.position.y).toDouble(),
                                 ) / density
                             }
-                            if (isTap(travelDp, elapsed) && currentLoading.value == null) {
+                            if (isTap(travelDp, elapsed) && currentActiveLoading.value == null) {
                                 val localX = down.position.x / density
                                 val localY = down.position.y / density
                                 val hit = hitTestGenreBubble(
@@ -181,7 +220,7 @@ fun GenreExplorerScreen(
                                     panY = pan.y.toDouble(),
                                     viewport = viewport.toDouble(),
                                 )
-                                if (hit != null) currentOnPlayGenre.value(hit.genre)
+                                if (hit != null) currentOnGenreTap.value(hit.genre)
                             }
                         }
                     },
@@ -209,8 +248,8 @@ fun GenreExplorerScreen(
                                 contentDescription = "Play ${bubble.genre}"
                                 role = Role.Button
                                 onClick(label = "Play ${bubble.genre}") {
-                                    if (currentLoading.value == null) {
-                                        currentOnPlayGenre.value(bubble.genre)
+                                    if (currentActiveLoading.value == null) {
+                                        currentOnGenreTap.value(bubble.genre)
                                     }
                                     true
                                 }
@@ -232,9 +271,10 @@ fun GenreExplorerScreen(
                                     fontSize = 9.sp,
                                 ),
                             )
-                            if (loadingGenre == bubble.genre) {
+                            if (activeLoading == bubble.genre) {
                                 MonoText(
                                     text = "…",
+                                    modifier = Modifier.testTag("genre-loading-${bubble.genre}"),
                                     size = 9.sp,
                                     color = PulseColors.orange,
                                     bold = true,
