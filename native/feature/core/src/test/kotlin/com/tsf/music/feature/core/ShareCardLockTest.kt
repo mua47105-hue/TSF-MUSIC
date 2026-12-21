@@ -305,6 +305,7 @@ class F24_ShareCardLockTest {
         assertTrue(shareTs.contains("isAvailableAsync"))
 
         val card = mainSourceText("ShareCard.kt")
+        assertTrue(card.contains("hardShadow(ShareSpec.CARD_SHADOW_DP.dp)"))
         assertTrue(card.contains("ShareSpec.CAPTURE_PX"))
         assertTrue(card.contains("FileProvider.getUriForFile"))
         assertTrue(card.contains("Bitmap.CompressFormat.PNG"))

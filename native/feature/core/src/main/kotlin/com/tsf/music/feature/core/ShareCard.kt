@@ -44,6 +44,7 @@ import com.tsf.music.core.designsystem.CssColor
 import com.tsf.music.core.designsystem.MonoText
 import com.tsf.music.core.designsystem.PulseColors
 import com.tsf.music.core.designsystem.PulseFonts
+import com.tsf.music.core.designsystem.hardShadow
 import com.tsf.music.core.model.Track
 import kotlinx.coroutines.CancellationException
 import java.io.File
@@ -263,6 +264,7 @@ fun ShareCard(
     Column(
         modifier = modifier
             .requiredSize(ShareSpec.CARD_SIZE_DP.dp)
+            .hardShadow(ShareSpec.CARD_SHADOW_DP.dp)
             .background(PulseColors.paper)
             .border(ShareSpec.CARD_BORDER_DP.dp, PulseColors.ink)
             .testTag(ShareSpec.CARD_TAG)
