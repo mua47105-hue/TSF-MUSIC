@@ -103,7 +103,7 @@ private class SearchV2CatalogApi : CatalogApi {
     override suspend fun trending(limit: Int): List<Track> = NetworkCatalogApi().trending(limit)
 }
 
-private enum class TsfScreen(val label: String, val tag: String) {
+enum class TsfScreen(val label: String, val tag: String) {
     CORE("MUSIC", "app-nav-core"),
     WIRE("WIRE", "app-nav-wire"),
     STATS("STATS", "app-nav-stats"),
@@ -121,7 +121,10 @@ private enum class TsfScreen(val label: String, val tag: String) {
  * and write the real `:core:database` store.
  */
 @Composable
-fun TsfApp(controllerOverride: PlayerController? = null) {
+fun TsfApp(
+    controllerOverride: PlayerController? = null,
+    initialScreen: TsfScreen = TsfScreen.CORE,
+) {
     val controller = controllerOverride ?: remember { TsfContainer.playerController() }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -188,7 +191,7 @@ fun TsfApp(controllerOverride: PlayerController? = null) {
         }
     }
 
-    var screen by remember { mutableStateOf(TsfScreen.CORE) }
+    var screen by remember { mutableStateOf(initialScreen) }
     var wireState by remember { mutableStateOf(WireUiState()) }
     var dataSaver by remember { mutableStateOf(initialDataSaver) }
     var tasteState by remember { mutableStateOf(TasteUiState(profile = null, dataSaver = initialDataSaver)) }
@@ -664,20 +667,26 @@ fun TsfApp(controllerOverride: PlayerController? = null) {
             )
         }
 
-        TsfNavDock(
-            current = screen,
-            onSelect = { target ->
-                when (target) {
-                    TsfScreen.STATS -> openStats()
-                    TsfScreen.TASTE -> {
-                        screen = target
-                        refreshTaste()
+        // #90 — PULSE is the only navigation chrome on the shipped shell.
+        // The legacy dock must never sit above `PulseApp` (or its onboarding
+        // / What's-new overlays): it stays available only on the legacy
+        // integration screens, where it is the back/route control.
+        if (screen != TsfScreen.CORE) {
+            TsfNavDock(
+                current = screen,
+                onSelect = { target ->
+                    when (target) {
+                        TsfScreen.STATS -> openStats()
+                        TsfScreen.TASTE -> {
+                            screen = target
+                            refreshTaste()
+                        }
+                        else -> screen = target
                     }
-                    else -> screen = target
-                }
-            },
-            modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 4.dp),
-        )
+                },
+                modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 4.dp),
+            )
+        }
 
         toast?.let { message ->
             Box(

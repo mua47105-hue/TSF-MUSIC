@@ -47,7 +47,19 @@ class TsfAppIntegrationTest {
         compose.onNodeWithTag("tab-home").performClick()
         compose.onNodeWithTag("home-feed").assertExists()
 
-        // Real :feature:ai Wire surface through the app dock too.
+        // #90 — the legacy nav dock must not overlay the PULSE shell; PULSE
+        // is the only navigation chrome on the shipped core screen.
+        compose.onNodeWithTag("app-nav").assertDoesNotExist()
+    }
+
+    @Test
+    fun legacyIntegrationScreensRemainReachableOutsidePulseShellWithDock() {
+        val app = RuntimeEnvironment.getApplication()
+        TsfContainer.init(app)
+        val controller = TsfContainer.playerController()
+        compose.setContent { TsfApp(controllerOverride = controller, initialScreen = TsfScreen.WIRE) }
+
+        // Real :feature:ai Wire surface.
         compose.onNodeWithTag("app-nav-wire").performClick()
         compose.onNodeWithTag("wire-send").assertExists()
 
@@ -67,9 +79,10 @@ class TsfAppIntegrationTest {
         compose.onNodeWithTag("app-nav-premium").performClick()
         compose.onNodeWithTag("premium-back").assertExists()
 
-        // Back to the real core UI.
+        // Back to the real core UI, where the legacy dock disappears again.
         compose.onNodeWithTag("app-nav-core").performClick()
         compose.onNodeWithTag("pulse-tab-bar").assertExists()
+        compose.onNodeWithTag("app-nav").assertDoesNotExist()
     }
 
     @Test

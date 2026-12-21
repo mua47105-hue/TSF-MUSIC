@@ -55,20 +55,11 @@ class TsfAndroidNavigationTest {
         compose.waitForIdle()
         compose.onNodeWithTag("wire-send").assertExists()
 
-        // Stats via the app dock.
-        compose.onNodeWithTag("app-nav-stats").performClick()
-        compose.waitForIdle()
-        compose.onNodeWithTag("stats-audit-box").assertExists()
-
-        // Taste DNA: hydration must settle (never a READING YOUR TASTE…
-        // deadlock) — the screen keeps its chrome with either the real
-        // profile or the honest empty state.
-        compose.onNodeWithTag("app-nav-taste").performClick()
-        compose.waitForIdle()
-        compose.onNodeWithTag("taste-back").assertExists()
+        // #90 — the legacy dock never overlays the shipped PULSE shell.
+        compose.onNodeWithTag("app-nav").assertDoesNotExist()
 
         // Back to the core shell.
-        compose.onNodeWithTag("app-nav-core").performClick()
+        compose.onNodeWithTag("tab-home").performClick()
         compose.waitForIdle()
         compose.onNodeWithTag("pulse-tab-bar").assertExists()
         compose.onNodeWithTag("home-feed").assertExists()

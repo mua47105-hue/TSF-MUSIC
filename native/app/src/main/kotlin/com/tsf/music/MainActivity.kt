@@ -18,7 +18,6 @@ import androidx.media3.session.SessionToken
 import com.tsf.music.core.audio.PlaybackService
 import com.tsf.music.core.designsystem.PulseTheme
 import kotlinx.coroutines.launch
-import java.util.concurrent.Executor
 
 /**
  * #37 — real foreground MediaSessionService lifecycle for the shipped app.
@@ -33,7 +32,7 @@ import java.util.concurrent.Executor
  * notification.
  */
 class MainActivity : ComponentActivity() {
-    private var mediaController: MediaController? = null
+    private var sessionController: DeferredHandle<MediaController>? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -73,8 +72,11 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        mediaController?.release()
-        mediaController = null
+        // #88 — close the deferred bind before the activity dies; a controller
+        // that completes afterwards is released by DeferredHandle, never
+        // assigned to a destroyed activity.
+        sessionController?.close()
+        sessionController = null
         if (TsfContainer.postNotificationsRequester != null) {
             TsfContainer.postNotificationsRequester = null
         }
@@ -82,7 +84,7 @@ class MainActivity : ComponentActivity() {
     }
 
     /** True when the real Media3 session controller is bound (#37). */
-    fun isSessionControllerBound(): Boolean = mediaController?.isConnected == true
+    fun isSessionControllerBound(): Boolean = sessionController?.current()?.isConnected == true
 
     /**
      * #37 — binds a real Media3 session controller against the
@@ -96,18 +98,14 @@ class MainActivity : ComponentActivity() {
     private fun bindSessionController() {
         if (Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) return
         val token = SessionToken(applicationContext, ComponentName(this, PlaybackService::class.java))
-        val future = MediaController.Builder(applicationContext, token).buildAsync()
-        future.addListener(
-            {
-                try {
-                    mediaController = future.get()
-                } catch (t: Throwable) {
-                    com.tsf.music.core.network.NetworkRuntime
-                        .bestEffortFailure("app.session.controller.bind", t)
-                }
+        sessionController = DeferredHandle(
+            build = { MediaController.Builder(applicationContext, token).buildAsync() },
+            release = { controller -> controller.release() },
+            onFailure = { t ->
+                com.tsf.music.core.network.NetworkRuntime
+                    .bestEffortFailure("app.session.controller.bind", t)
             },
-            Executor { runnable -> runnable.run() },
-        )
+        ).also { it.start() }
     }
 
     /** #37 — Android 13+ runtime notification permission, requested once. */

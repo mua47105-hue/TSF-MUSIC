@@ -146,7 +146,7 @@ class TsfTasteIntegrationTest {
         assertEquals(2, mindbeat.profile.sessionCount)
 
         val controller = TsfContainer.playerController()
-        compose.setContent { TsfApp(controllerOverride = controller) }
+        compose.setContent { TsfApp(controllerOverride = controller, initialScreen = TsfScreen.TASTE) }
 
         compose.onNodeWithTag("app-nav-taste").performClick()
         awaitCondition {
@@ -315,7 +315,7 @@ class TsfTasteIntegrationTest {
         }
 
         val controller = TsfContainer.playerController()
-        compose.setContent { TsfApp(controllerOverride = controller) }
+        compose.setContent { TsfApp(controllerOverride = controller, initialScreen = TsfScreen.TASTE) }
         compose.onNodeWithTag("app-nav-taste").performClick()
         awaitCondition {
             runCatching { compose.onNodeWithTag("taste-glance").assertExists() }.isSuccess

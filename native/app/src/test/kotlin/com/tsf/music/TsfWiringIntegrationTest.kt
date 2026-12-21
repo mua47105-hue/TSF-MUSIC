@@ -205,7 +205,7 @@ class TsfWiringIntegrationTest {
         installProviderStub()
         val mindbeat = runtime.mindbeat.mindbeat
         val fake = RecordingController()
-        compose.setContent { TsfApp(controllerOverride = fake) }
+        compose.setContent { TsfApp(controllerOverride = fake, initialScreen = TsfScreen.WIRE) }
 
         // Kill switch is checked fresh at press: no legacy fallback can bypass it.
         runBlocking { mindbeat.setDisabled(true) }
@@ -286,7 +286,7 @@ class TsfWiringIntegrationTest {
             )
         }
         val fake = RecordingController()
-        compose.setContent { TsfApp(controllerOverride = fake) }
+        compose.setContent { TsfApp(controllerOverride = fake, initialScreen = TsfScreen.STATS) }
         compose.onNodeWithTag("app-nav-stats").performClick()
 
         awaitCondition {
@@ -399,7 +399,7 @@ class TsfWiringIntegrationTest {
         assertEquals(12, stats!!.streams)
         val expectedTopArtist = stats.topArtists.first().artist
         val fake = RecordingController()
-        compose.setContent { TsfApp(controllerOverride = fake) }
+        compose.setContent { TsfApp(controllerOverride = fake, initialScreen = TsfScreen.WIRE) }
 
         compose.onNodeWithTag("app-nav-wire").performClick()
         awaitCondition {
@@ -499,7 +499,7 @@ class TsfWiringIntegrationTest {
             ),
         )
 
-        compose.setContent { TsfApp(controllerOverride = RecordingController()) }
+        compose.setContent { TsfApp(controllerOverride = RecordingController(), initialScreen = TsfScreen.TASTE) }
         compose.onNodeWithTag("app-nav-taste").performClick()
         awaitCondition {
             runCatching { compose.onNodeWithTag("taste-dna-input").assertExists() }.isSuccess
