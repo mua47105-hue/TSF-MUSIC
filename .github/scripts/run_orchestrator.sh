@@ -82,7 +82,17 @@ for lane in "${LANES[@]}"; do
   if [ "$AHEAD" -eq 0 ]; then
     continue
   fi
-  echo "=== Testing ${lane_branch} (${AHEAD} commit(s) ahead) ==="
+  # Patch-equivalence guard (#47/#48/#49/#50): a lane whose every commit's
+  # patch is already upstream (e.g. integrated via a different commit SHA)
+  # must be skipped, not textually merged — the textual merge of identical
+  # content that landed through another commit produces spurious conflicts
+  # and false P0s. git cherry lists '+' for commits NOT upstream by patch-id.
+  UNMERGED_PATCHES="$(git cherry "origin/${INTEGRATION_BRANCH}" "origin/${lane_branch}" | grep -c '^+' || true)"
+  if [ "$UNMERGED_PATCHES" -eq 0 ]; then
+    echo "${lane_branch} is ${AHEAD} commit(s) ahead but every patch is already integrated upstream; skipping textual merge."
+    continue
+  fi
+  echo "=== Testing ${lane_branch} (${AHEAD} commit(s) ahead, ${UNMERGED_PATCHES} unmerged patch(es)) ==="
   if ! git merge --no-ff --no-commit "origin/${lane_branch}"; then
     MERGE_ERROR="$(git status --short; git diff --name-only --diff-filter=U)"
     git merge --abort
