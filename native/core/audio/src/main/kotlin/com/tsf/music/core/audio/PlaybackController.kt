@@ -2,6 +2,7 @@ package com.tsf.music.core.audio
 
 import com.tsf.music.core.model.Track
 import com.tsf.music.core.model.TrackSource
+import com.tsf.music.core.network.PerfMarks
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -287,6 +288,9 @@ class PlaybackController(
     ): Int {
         surfaceRef = surface
         resetPrewarmStores()
+        // F32/[TSF-PERF]: the lab pairs this with the next audio-playing
+        // mark to measure time-to-audio (port of PlayerProvider.tsx:571).
+        PerfMarks.mark("play-request", tracks.getOrNull(startIndex)?.id.orEmpty())
         val planted = tracks.getOrNull(startIndex)
         if (planted != null) {
             _state.value = _state.value.copy(optimistic = planted)
@@ -422,6 +426,9 @@ class PlaybackController(
     }
 
     suspend fun next() {
+        // F32/[TSF-PERF]: skip latency = skip-request → next audio-playing
+        // (port of PlayerProvider.tsx:719, the Spotify-grade bar).
+        PerfMarks.mark("skip-request")
         try {
             val idx = engine.getActiveIndex()
             if (idx != null) {

@@ -14,6 +14,14 @@ import java.io.File
  * share), the lab workflow turns `[TSF-PERF]` logcat marks into latency
  * metrics, and crash/ANR/hard-latency breaches fail the lab. The W5 CI
  * smoke (android-kotlin.yml) gates every push.
+ *
+ * #84 — the lock verifies the REAL native wiring, not comment strings:
+ * a dedicated native lab workflow (android-kotlin-e2e.yml) triggers on
+ * `native-kotlin-compose`, builds the native signed release APK, runs the
+ * same `scripts/e2e/run_lab.sh` with `TSF_APK` pointing at the Compose
+ * APK on a real API-36 emulator, and the production sources emit the
+ * `[TSF-PERF]` marks the parser pairs into latency metrics, with Compose
+ * testTags exposed to the accessibility tree so Maestro can drive them.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
@@ -51,20 +59,92 @@ class F32_E2EFlowGateLockTest {
     }
 
     @Test
-    fun f32LabWorkflowGatesOnPerfMarksCrashesAnrAndLatencyBreaches() {
-        val e2e = repoRoot().resolve(".github/workflows/android-e2e.yml").readText()
-        // [TSF-PERF] marks become latency metrics (cold start · play→audio ·
-        // skip→audio · search).
-        assertTrue(e2e.contains("TSF-PERF"))
-        // Crash / ANR / hard-latency-ceiling breaches fail the lab.
-        assertTrue(e2e.contains("Crash / ANR / hard-latency-ceiling breaches fail the lab"))
-        // Required flows gate the run.
-        assertTrue(e2e.contains("Required flows (01-06) gate the run"))
+    fun f32NativeLabWorkflowGatesOnPerfMarksCrashesAnrAndLatencyBreaches() {
+        // #84 — the RN lab keeps its own workflow; the NATIVE port ships a
+        // dedicated lab that runs the same flows against the Compose APK.
+        val nativeLab = repoRoot().resolve(".github/workflows/android-kotlin-e2e.yml")
+        assertTrue("native lab workflow must exist", nativeLab.isFile)
+        val e2e = nativeLab.readText()
+        // Triggers on the native integration branch with native paths.
+        assertTrue(e2e.contains("native-kotlin-compose"))
+        assertTrue(e2e.contains("native/**"))
+        // Builds the native (Compose) APK, not the RN prebuild tree.
+        assertTrue(e2e.contains(":app:assembleRelease"))
+        assertTrue(e2e.contains("working-directory: native"))
+        // Runs on a real emulator with Maestro and the SAME lab script,
+        // with TSF_APK selecting the native Compose APK (#84).
+        assertTrue(e2e.contains("reactivecircus/android-emulator-runner"))
+        assertTrue(e2e.contains("api-level: 36"))
+        assertTrue(e2e.contains("run_lab.sh"))
+        assertTrue(e2e.contains("TSF_APK"))
+        // The lab verdict + latency evidence ride artifacts (parse gate
+        // exit codes 2/3 fail the lab — enforced by run_lab.sh itself).
+        assertTrue(e2e.contains("lab-artifacts"))
+        val rnLab = repoRoot().resolve(".github/workflows/android-e2e.yml").readText()
+        assertTrue("[TSF-PERF] marks are the lab's latency source", rnLab.contains("TSF-PERF"))
+        assertTrue(
+            "Crash / ANR / hard-latency-ceiling breaches fail the lab",
+            rnLab.contains("Crash / ANR / hard-latency-ceiling breaches fail the lab"),
+        )
+        assertTrue("Required flows (01-06) gate the run", rnLab.contains("Required flows (01-06) gate the run"))
+
+        // The lab script honors TSF_APK so the SAME flows/perf gate run
+        // against the native APK.
+        val lab = repoRoot().resolve("scripts/e2e/run_lab.sh").readText()
+        assertTrue("run_lab.sh must honor TSF_APK", lab.contains("TSF_APK"))
 
         // The W5 CI smoke gate runs the Kotlin unit suite + APK build on
         // every push to the native branch.
         val ci = repoRoot().resolve(".github/workflows/android-kotlin.yml").readText()
         assertTrue(ci.contains("testDebugUnitTest"))
         assertTrue(ci.contains("assembleDebug"))
+    }
+
+    /**
+     * #84 — the native production sources emit the [TSF-PERF] marks the
+     * parser pairs into latency metrics (play-request → audio-playing,
+     * skip-request → audio-playing, search-run → results), and the Compose
+     * shell exposes testTags as resource-ids so Maestro can drive the
+     * flows by id.
+     */
+    @Test
+    fun f32NativeSourcesEmitPerfMarksAndExposeTestTagsToMaestro() {
+        val appDir = File(System.getProperty("tsf.app.dir") ?: error("tsf.app.dir not set"))
+
+        // The instrument itself emits the parser's exact line shape.
+        val perf = appDir.resolve("../core/network/src/main/kotlin/com/tsf/music/core/network/PerfMarks.kt")
+            .readText()
+        assertTrue(perf.contains("[TSF-PERF] t="))
+        assertTrue(perf.contains("event="))
+
+        // Play/skip/audio marks on the real transport path.
+        val controller = appDir
+            .resolve("../core/audio/src/main/kotlin/com/tsf/music/core/audio/PlaybackController.kt")
+            .readText()
+        assertTrue("play-request mark must fire at playQueue entry", controller.contains("PerfMarks.mark(\"play-request\""))
+        assertTrue("skip-request mark must fire at next() entry", controller.contains("PerfMarks.mark(\"skip-request\""))
+        val engine = appDir
+            .resolve("../core/audio/src/main/kotlin/com/tsf/music/core/audio/Media3PlaybackEngine.kt")
+            .readText()
+        assertTrue(
+            "audio-playing mark must fire on the real isPlaying transition",
+            Regex("PerfMarks\\.mark\\(\\s*\"audio-playing\"").containsMatchIn(engine),
+        )
+
+        // Search marks on the real query path.
+        val backend = appDir.resolve("src/main/kotlin/com/tsf/music/TsfSearchBackend.kt").readText()
+        assertTrue("search-run mark must fire when a query leaves", backend.contains("PerfMarks.mark(\"search-run\""))
+        assertTrue(
+            "search results marks must fire when rows settle",
+            Regex("PerfMarks\\.mark\\(\\s*\"search-(early|final)\"").containsMatchIn(backend),
+        )
+
+        // Compose testTags must be exposed to the accessibility tree
+        // (resource-id mapping) or Maestro's id: selectors cannot see them.
+        val shell = appDir.resolve("src/main/kotlin/com/tsf/music/TsfApp.kt").readText()
+        assertTrue(
+            "TsfApp root must map testTags to resource-ids for Maestro",
+            shell.contains("testTagsAsResourceId = true"),
+        )
     }
 }

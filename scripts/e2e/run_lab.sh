@@ -4,11 +4,16 @@
 # per run: required flows must pass; stretch flows are recorded only.
 # Latency metrics come from [TSF-PERF] logcat marks; hard hygiene breaches
 # (crash/ANR/hard-ceiling) fail the lab.
+#
+# APK selection (#84): TSF_APK overrides the default RN release APK so the
+# SAME lab (flows, [TSF-PERF] parsing, gating) runs against the native
+# Compose build — .github/workflows/android-kotlin-e2e.yml exports
+# TSF_APK=native/app/build/outputs/apk/release/app-release.apk.
 set -uo pipefail
 
 ART="${GITHUB_WORKSPACE:-/tmp}/lab-artifacts"
 mkdir -p "$ART"
-APK="android/app/build/outputs/apk/release/app-release.apk"
+APK="${TSF_APK:-android/app/build/outputs/apk/release/app-release.apk}"
 PKG="com.tsf.music"
 ACT="${PKG}/.MainActivity"
 
@@ -40,8 +45,13 @@ adb shell cat /sdcard/lab-window.xml 2>/dev/null | head -c 14000 || true
 echo
 echo "===== DIAGNOSTIC: crash buffer HEAD (the exception) ====="
 adb logcat -b crash -d 2>/dev/null | grep -a -A 40 "FATAL EXCEPTION" | head -60 || true
-echo "===== DIAGNOSTIC: ReactNativeJS HEAD (the JS error message) ====="
-grep -a "ReactNativeJS" /tmp/logcat.txt | head -25 || true
+if [ -n "${TSF_APK:-}" ]; then
+  echo "===== DIAGNOSTIC: TSFPerf marks so far (native Compose build) ====="
+  grep -a "TSFPerf" /tmp/logcat.txt | head -25 || true
+else
+  echo "===== DIAGNOSTIC: ReactNativeJS HEAD (the JS error message) ====="
+  grep -a "ReactNativeJS" /tmp/logcat.txt | head -25 || true
+fi
 echo "===== END DIAGNOSTIC ====="
 adb shell am force-stop "$PKG" || true
 

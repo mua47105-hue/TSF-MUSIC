@@ -23,6 +23,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tsf.music.core.designsystem.MonoText
@@ -470,7 +472,17 @@ fun TsfApp(controllerOverride: PlayerController? = null) {
         return
     }
 
-    Box(modifier = Modifier.fillMaxSize().background(PulseColors.paper)) {
+    // F32/#84 — the E2E lab's Maestro flows drive the app by testID
+    // (`id: search-input`, `id: player-toggle`, …). Compose only exposes
+    // `testTag` values to the accessibility tree (and therefore to
+    // uiautomator/Maestro) when the root semantics maps them to
+    // resource-ids — the exact equivalent of RN's testID prop.
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(PulseColors.paper)
+            .semantics { testTagsAsResourceId = true },
+    ) {
         YtPoTokenHost(modifier = Modifier.align(Alignment.TopStart))
         when (screen) {
             TsfScreen.CORE -> PulseApp(

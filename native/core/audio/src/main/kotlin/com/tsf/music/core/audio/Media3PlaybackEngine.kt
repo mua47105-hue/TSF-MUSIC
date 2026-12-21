@@ -17,6 +17,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import com.tsf.music.core.model.Track
+import com.tsf.music.core.network.PerfMarks
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlin.math.max
@@ -147,6 +148,16 @@ class Media3PlaybackEngine(
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (deck != activeDeck) return
                 _state.value = _state.value.copy(isPlaying = isPlaying)
+                // F32/[TSF-PERF]: fires on every pause/resume→playing
+                // transition (port of PlayerProvider.tsx:415); the lab
+                // pairs it with the preceding play-request/skip-request to
+                // measure time-to-audio and skip latency.
+                if (isPlaying) {
+                    PerfMarks.mark(
+                        "audio-playing",
+                        queue.getOrNull(activeIndex)?.id.orEmpty(),
+                    )
+                }
                 publish()
             }
 

@@ -7,6 +7,7 @@ import com.tsf.music.core.mindbeat.QueryCorrection
 import com.tsf.music.core.network.AbortController
 import com.tsf.music.core.network.AbortSignal
 import com.tsf.music.core.network.NetworkRuntime
+import com.tsf.music.core.network.PerfMarks
 import com.tsf.music.core.network.mergeUniqueTracks
 import com.tsf.music.core.network.searchHasMore
 import com.tsf.music.core.network.searchSaavn
@@ -245,6 +246,9 @@ class TsfSearchBackend(
         val q = query.trim()
         if (q.isEmpty()) return PulseSearchResponse(PulseSearchPage())
         if (page <= 1) {
+            // F32/[TSF-PERF]: search latency = search-run → first results
+            // mark (port of SearchScreen.tsx:409).
+            PerfMarks.mark("search-run", q)
             val ctrl = AbortController()
             val gen: Int
             synchronized(lock) {
@@ -279,6 +283,9 @@ class TsfSearchBackend(
                 deps = deps,
                 onEarly = { early ->
                     if (!ctrl.signal.aborted && isCurrent(gen)) {
+                        // F32/[TSF-PERF]: progressive rows painted early
+                        // (port of SearchScreen.tsx:494).
+                        PerfMarks.mark("search-early", early.tracks.size.toString())
                         onEarly(early.toPage())
                     }
                 },
@@ -290,6 +297,9 @@ class TsfSearchBackend(
         // S5 learning (B23/C35): the correlated QUERY event + the click
         // join context (kill-switch gated inside the facade).
         reportQueryEvent(result, query)
+        // F32/[TSF-PERF]: the final outcome settled (port of
+        // SearchScreen.tsx:520).
+        PerfMarks.mark("search-final", result.tracks.size.toString())
         val page = result.toPage(hasMore = result.tracks.isNotEmpty())
         synchronized(lock) {
             if (activeGen == gen) {
@@ -379,6 +389,9 @@ class TsfSearchBackend(
         if (ctrl.signal.aborted || !isCurrent(gen)) {
             return PulseSearchResponse(PulseSearchPage())
         }
+        // F32/[TSF-PERF]: the YouTube-mode outcome settled (port of
+        // SearchScreen.tsx:448).
+        PerfMarks.mark("search-yt", ytr.tracks.size.toString())
         val session = YtSession(gen, ctrl)
         session.init(ytr.continuation, ytr.tracks)
         synchronized(lock) {
