@@ -1,7 +1,7 @@
 # HANDOFF — lane/ui-ai (Wave 6b)
 
 - **UTC timestamp:** 2026-12-21 06:45 UTC
-- **Branch:** `lane/ui-ai` at `266f6a2` (recovered WIP `6c7ba3a` cherry-picked onto `a1d6516` and reconciled with integration `5cc58ba`; fast-forwardable onto `native-kotlin-compose` at `a1d6516`; no open `lane:ui-ai` issues; `wip/lane-ui-ai-50743094595` scheduled for deletion)
+- **Branch:** `lane/ui-ai` at `266f6a2` (recovered WIP `6c7ba3a` cherry-picked onto `a1d6516` and reconciled with integration `5cc58ba`; fast-forwardable onto `native-kotlin-compose` at `a1d6516`; no open `lane:ui-ai` issues; `wip/lane-ui-ai-50743094595` deleted)
 - **Allowed paths touched:** `native/feature/ai/`, `HANDOFF_LANE_UI_AI.md` only.
 - **No shared contracts changed.** `:core:model`, `:core:designsystem`, Gradle catalogs, settings, `WHATS_NOT_BUILT.md`, and workflows were not edited.
 
@@ -102,5 +102,5 @@ Final audit + gate re-verification (2026-12-20 22:08 UTC): re-audited the remain
 
 ## Exact Next Task
 
-- Lane status (2026-12-21 06:45 UTC): scope complete; this run recovered P0-blocker #51's WIP blend-save slice (`266f6a2`), reconciled it with integration `5cc58ba` without touching app/shared files, and re-ran the full gate green (705/705, F:27/32, anti-cheat PASS). No open `lane:ui-ai` issues; WIP `wip/lane-ui-ai-50743094595` deletion initiated. Pending orchestrator review/merge of the lane tip `266f6a2` (includes all prior slices plus the recovered F22 blend-save lifecycle).
+- Lane status (2026-12-21 06:45 UTC): scope complete; this run recovered P0-blocker #51's WIP blend-save slice (`266f6a2`), reconciled it with integration `5cc58ba` without touching app/shared files, and re-ran the full gate green (705/705, F:27/32, anti-cheat PASS). No open `lane:ui-ai` issues; WIP `wip/lane-ui-ai-50743094595` deleted. Pending orchestrator review/merge of the lane tip `266f6a2` (includes all prior slices plus the recovered F22 blend-save lifecycle).
 - Orchestrator/integration: review and merge `lane/ui-ai` into `native-kotlin-compose`; then in the integration lane pass `GenrePlaybackHost` (clean search at limit 16 + resolved queue count) to `GenreExplorerScreen`, `StatsPlaybackHost` (session brain mix/resume + decade ladder/catalog + `isBrainDisabled` + resolved queue count) to `StatsScreen`, and `WireJourneyHost` (fresh `isBrainDisabled` + mood journey mix/skipped slots + resolved queue count) to `MindbeatWireScreen` so the real flows and exact toasts replace the current placeholder host messages, in addition to wiring navigation/callbacks (`onMoodJourney`, `onJoinConcert`, `onExportJson`, `onReset`), feeding `StatsMerge.merge` output into Stats, supplying `TasteUiState.coreProfile`/`listens`/`sessions` (180-day slices) from `:core:mindbeat` for Taste export, and setting `StatsUiState.loading` during initial load and `StatsUiState.radarSharing` during share handoff.
