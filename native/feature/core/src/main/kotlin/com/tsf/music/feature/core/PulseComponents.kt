@@ -1,15 +1,22 @@
 package com.tsf.music.feature.core
 
+import android.view.HapticFeedbackConstants
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -23,7 +30,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -31,7 +40,11 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsPropertyKey
+import androidx.compose.ui.semantics.SemanticsPropertyReceiver
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -46,6 +59,76 @@ import com.tsf.music.core.designsystem.PulseTypeStyles
 import com.tsf.music.core.designsystem.hardShadow
 import com.tsf.music.core.designsystem.orangeShadow
 import com.tsf.music.core.model.Track
+
+/**
+ * PressableScale micro-interaction ported from `src/components/PressableScale.tsx`:
+ * press compresses to 0.965 over 110ms, release springs back (RN Animated.spring
+ * speed 22 / bounciness 6), optional light haptic on press-in. Unlike Brutal,
+ * this surface scales rather than offsetting over its shadow.
+ */
+object PressScaleSpec {
+    const val SCALE_TO = 0.965f
+    const val PRESS_IN_MS = 110
+    const val SPRING_SPEED = 22
+    const val SPRING_BOUNCINESS = 6
+
+    fun target(pressed: Boolean, enabled: Boolean = true, scaleTo: Float = SCALE_TO): Float =
+        if (pressed && enabled) scaleTo else 1f
+}
+
+/** Semantics read-out for the PressableScale compression (test lock). */
+internal val PulsePressScaleKey = SemanticsPropertyKey<Float>("PulsePressScale")
+private var SemanticsPropertyReceiver.pulsePressScale by PulsePressScaleKey
+
+@Composable
+fun PulsePressableScale(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    haptic: Boolean = false,
+    scaleTo: Float = PressScaleSpec.SCALE_TO,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val active = pressed && enabled
+    val scale by animateFloatAsState(
+        targetValue = PressScaleSpec.target(pressed, enabled, scaleTo),
+        animationSpec = if (active) {
+            tween(durationMillis = PressScaleSpec.PRESS_IN_MS)
+        } else {
+            spring(
+                dampingRatio = Spring.DampingRatioMediumBouncy,
+                stiffness = Spring.StiffnessMediumLow,
+            )
+        },
+        label = "pulsePressScale",
+    )
+    val view = LocalView.current
+    LaunchedEffect(active, haptic) {
+        if (active && haptic) {
+            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+        }
+    }
+    Box(
+        modifier = modifier
+            .semantics { pulsePressScale = scale }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                enabled = enabled,
+                onClick = onClick,
+            ),
+    ) {
+        Box(
+            modifier = Modifier.graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            },
+            content = content,
+        )
+    }
+}
 
 /** Deterministic brutalist artwork tile painted from the palette engine. */
 @Composable

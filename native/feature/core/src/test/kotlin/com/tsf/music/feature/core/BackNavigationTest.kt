@@ -16,6 +16,7 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.unit.dp
 import com.tsf.music.core.designsystem.PulseTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -158,5 +159,30 @@ class BackNavigationTest {
         pressBack()
         composeRule.onNodeWithTag(PulseTestTags.SEARCH_INPUT).assertDoesNotExist()
         composeRule.onNodeWithTag("home-feed").assertIsDisplayed()
+    }
+
+    @Test
+    fun onboardingSwallowsSystemBackAndKeepsModalMounted() {
+        val storage = MemoryOverlayStorage(
+            mapOf(
+                WhatsNewSpec.SEEN_KEY to "1",
+                WhatsNewSpec.DISMISSED_KEY to "1700",
+            ),
+        )
+        composeRule.setContent {
+            PulseTheme {
+                Box(modifier = Modifier.requiredSize(400.dp, 900.dp)) {
+                    PulseApp(
+                        overlayStorage = storage,
+                        mindbeatReady = {},
+                    )
+                }
+            }
+        }
+        composeRule.onNodeWithTag("onboarding-screen").assertIsDisplayed()
+
+        pressBack()
+        composeRule.onNodeWithTag("onboarding-screen").assertIsDisplayed()
+        assertFalse("Modal must swallow back instead of finishing activity", composeRule.activity.isFinishing)
     }
 }

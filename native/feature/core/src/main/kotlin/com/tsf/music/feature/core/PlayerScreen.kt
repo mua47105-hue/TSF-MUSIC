@@ -53,6 +53,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.tsf.music.core.audio.LrcLine
 import com.tsf.music.core.designsystem.Brutal
 import com.tsf.music.core.designsystem.CssColor
 import com.tsf.music.core.designsystem.MonoText
@@ -67,6 +68,7 @@ import java.util.Calendar
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.roundToInt
 
 /** One saved "memory" (moment + note) for the current song (F20). */
 data class SongMemory(
@@ -113,7 +115,7 @@ fun PlayerScreen(
     reduceMotion: Boolean = false,
     intelOff: Boolean = false,
     lyricsExcerpt: String? = null,
-    syncedLines: List<String> = emptyList(),
+    syncedLines: List<LrcLine> = emptyList(),
     lyricMiss: Boolean = false,
     story: String? = null,
     vibeLabel: String = "CALM",
@@ -745,19 +747,15 @@ fun PlayerScreen(
                         letterSpacing = 2.sp,
                     )
                     if (syncedLines.isNotEmpty()) {
-                        syncedLines.take(4).forEachIndexed { index, line ->
-                            Text(
-                                text = line,
-                                color = if (index == 0) PulseColors.ink else PulseColors.ink60,
-                                style = PulseTypeStyles.body.copy(
-                                    fontSize = 13.5.sp,
-                                    fontWeight = if (index == 0) FontWeight.SemiBold else FontWeight.Normal,
-                                ),
-                                modifier = Modifier.padding(top = if (index == 0) 8.dp else 4.dp),
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
+                        SingAlongCard(
+                            lines = syncedLines,
+                            positionMs = state.positionMs,
+                            tint = activePalette.glow,
+                            onSeek = { seconds ->
+                                controller.seekTo((seconds * 1000.0).roundToInt().toLong())
+                            },
+                            modifier = Modifier.padding(top = 8.dp),
+                        )
                     } else if (!lyricsExcerpt.isNullOrBlank()) {
                         Text(
                             text = lyricsExcerpt.orEmpty(),

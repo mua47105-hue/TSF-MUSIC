@@ -72,6 +72,13 @@ object PulseTestTags {
     const val PARALLAX_FRAME = "parallax-frame"
     const val PARALLAX_INNER = "parallax-inner"
     const val PARALLAX_PLAIN = "parallax-plain"
+    const val WHATS_NEW_CONTINUE = "whatsnew-continue"
+    const val ONB_NAME_INPUT = "onb-name-input"
+    const val ONB_SEARCH = "onb-search"
+    const val ONB_ARTIST = "onb-artist"
+    const val ONB_MORE = "onb-more"
+    const val ONB_GENRE = "onb-genre"
+    const val ONB_CONTINUE = "onb-continue"
 
     fun sourceToggle(key: String): String = "source-toggle-$key"
     fun timeline(decade: Int): String = "timeline-$decade"

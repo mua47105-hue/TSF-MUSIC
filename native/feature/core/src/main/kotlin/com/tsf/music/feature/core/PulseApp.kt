@@ -43,6 +43,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.tsf.music.core.audio.parseLrc
 import com.tsf.music.core.designsystem.MonoText
 import com.tsf.music.core.designsystem.PulseColors
 import com.tsf.music.core.model.Collection
@@ -456,6 +457,16 @@ fun PulseApp(
     controller: PlayerController? = null,
     wireContent: (@Composable () -> Unit)? = null,
     searchBackend: PulseSearchBackend? = null,
+    overlayStorage: PulseOverlayStorage? = null,
+    overlayLedger: PulseOverlayStorage? = overlayStorage,
+    mindbeatReady: (suspend () -> Unit)? = null,
+    overlayArtists: List<OnboardingArtist> = OnboardingSpec.ARTIST_SEEDS,
+    /**
+     * F24 SingAlong seam: raw LRC payloads keyed by track id. Parsed through
+     * the shared `:core:audio` timeline once per map change; absent/blank
+     * payloads keep the plain excerpt / honest miss card.
+     */
+    syncedLyricsByTrack: Map<String, String> = emptyMap(),
 ) {
     val fallbackController = remember { InMemoryPlayerController() }
     val playerController = controller ?: fallbackController
@@ -831,6 +842,9 @@ fun PulseApp(
         crates = DemoCatalog.crates,
     )
     val activeShown = uiState.active ?: uiState.optimistic
+    val activeSyncedLines = remember(syncedLyricsByTrack, activeShown?.id) {
+        parseLrc(syncedLyricsByTrack[activeShown?.id])
+    }
     val top = overlays.lastOrNull()
 
     BoxWithConstraints(modifier = modifier.fillMaxSize().background(PulseColors.paper)) {
@@ -994,6 +1008,7 @@ fun PulseApp(
                         trackKey = activeShown?.id,
                         lyricsExcerpt = activeShown?.lyricsSnippet,
                         lyricMiss = activeShown?.hasLyrics == false,
+                        syncedLines = activeSyncedLines,
                         memories = activeShown?.let { memoriesByTrack[it.id] }.orEmpty(),
                         bookmarksSec = activeShown?.let { bookmarksByTrack[it.id] }.orEmpty(),
                         onBack = ::close,
@@ -1117,6 +1132,16 @@ fun PulseApp(
                 .align(Alignment.BottomCenter)
                 .padding(bottom = if (top == null) MiniSpec.TOAST_BOTTOM_DP.dp else 28.dp),
         )
+
+        if (overlayStorage != null) {
+            PulseOverlayHost(
+                storage = overlayStorage,
+                ledger = overlayLedger ?: overlayStorage,
+                ready = mindbeatReady,
+                catalog = overlayArtists,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
     }
 }
 
