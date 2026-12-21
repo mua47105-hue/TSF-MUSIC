@@ -19,20 +19,20 @@ import com.tsf.music.core.audio.NullPlaybackMindbeat
 import com.tsf.music.core.audio.PlayableBuilder
 import com.tsf.music.core.audio.PlaybackController
 import com.tsf.music.core.audio.PlaybackRateController
+import com.tsf.music.core.audio.PlaybackStreamResolver
 import com.tsf.music.core.audio.PrefsDownloadIndex
 import com.tsf.music.core.audio.PrefsRawKeyValueStore
 import com.tsf.music.core.audio.PrewarmManager
 import com.tsf.music.core.audio.PrewarmResolver
-import com.tsf.music.core.audio.PrewarmResult
 import com.tsf.music.core.audio.QueuePersistenceDeps
 import com.tsf.music.core.audio.QueueSaver
 import com.tsf.music.core.audio.RawKeyValueStore
 import com.tsf.music.core.audio.SleepTimer
 import com.tsf.music.core.audio.SmartVolumeController
 import com.tsf.music.core.audio.VolumeBus
+import com.tsf.music.core.audio.networkPrewarmResolver
 import com.tsf.music.core.database.TsfStore
 import com.tsf.music.core.model.Track
-import com.tsf.music.core.model.TrackSource
 import com.tsf.music.core.network.NetworkRuntime
 import com.tsf.music.core.network.currentNetworkKind
 import com.tsf.music.feature.core.PlayerController
@@ -43,6 +43,14 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+
+/**
+ * Shipped prewarm ladder (#35/D43): SAAVN prewarm must route through
+ * `rescueSaavn`/`SaavnRescue` so it shares the resolver's session negative
+ * cache and parks the fresh provider row for `PlayableBuilder` metadata merge.
+ */
+internal fun shippedPrewarmResolver(resolver: PlaybackStreamResolver): PrewarmResolver =
+    networkPrewarmResolver(resolver)
 
 /**
  * Wave 7 (#17) real audio graph constructed from `:core:audio` production
@@ -88,14 +96,7 @@ class TsfAudioGraph(
             val dataSaver = { store.getDataSaver() }
             val networkKind = { NetworkKind.fromWire(currentNetworkKind()) }
             val prewarm = PrewarmManager(
-                defaultResolver = PrewarmResolver { track ->
-                    val url = when (track.source) {
-                        TrackSource.YOUTUBE -> resolver.resolveYoutube(track)
-                        TrackSource.SAAVN -> resolver.resolveSync(track) ?: resolver.resolveFresh(track)
-                        TrackSource.ITUNES -> resolver.resolveSync(track)
-                    }
-                    url?.takeIf { it.isNotBlank() }?.let { PrewarmResult(it, null) }
-                },
+                defaultResolver = shippedPrewarmResolver(resolver),
                 dataSaverActive = dataSaver,
                 networkKind = networkKind,
                 rangeFetcher = HttpRangeFetcher,
