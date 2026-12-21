@@ -135,6 +135,40 @@ check("C3 trailing-slash NOT credited", "C3" not in res["verified_ids"])
 check("A33 restored and credited", "A33" in res["verified_ids"])
 check("F18 credited after #28 behavioral wiring", "F18" in res["verified_ids"])
 
+# #87: dedupe must keep the WORST outcome. The debug variant passes the same
+# (classname, name) that the release variant fails/skips; first-win dedupe
+# used to mask the release failure.
+worst_nd = T / "native_worst" / "core" / "w" / "src" / "main" / "kotlin"
+worst_nd.mkdir(parents=True, exist_ok=True)
+(worst_nd / "Ok.kt").write_text("fun ok() = 1\n")
+worst_debug = T / "native_worst" / "core" / "w" / "build" / "test-results" / "testDebugUnitTest"
+worst_release = T / "native_worst" / "core" / "w" / "build" / "test-results" / "testReleaseUnitTest"
+worst_debug.mkdir(parents=True, exist_ok=True)
+worst_release.mkdir(parents=True, exist_ok=True)
+(worst_debug / "TEST-a.xml").write_text(junit_xml([
+    ("ReleaseGateTest", "F30: release purity", "pass"),
+    ("ReleaseSkipTest", "G1: release skip", "pass"),
+]))
+(worst_release / "TEST-a.xml").write_text(junit_xml([
+    ("ReleaseGateTest", "F30: release purity", "fail"),
+    ("ReleaseSkipTest", "G1: release skip", "skip"),
+]))
+worst = vi.parse_junit_results(T / "native_worst", {"F30", "G1"})
+check_eq("#87 dedupe keeps worst outcome total", 2, worst["total"])
+check_eq("#87 release failure not masked by debug pass", 1, worst["failed"])
+check_eq("#87 release skip not masked by debug pass", 1, worst["skipped"])
+check_eq("#87 failed invariant is not credited", [], worst["verified_ids"])
+
+# #85: malformed XML is missing evidence, not a silent skip.
+malformed_nd = T / "native_malformed" / "core" / "m" / "src" / "main" / "kotlin"
+malformed_nd.mkdir(parents=True, exist_ok=True)
+(malformed_nd / "Ok.kt").write_text("fun ok() = 1\n")
+malformed_tr = T / "native_malformed" / "core" / "m" / "build" / "test-results" / "testDebugUnitTest"
+malformed_tr.mkdir(parents=True, exist_ok=True)
+(malformed_tr / "TEST-broken.xml").write_text("<testsuite><testcase")
+malformed = vi.parse_junit_results(T / "native_malformed", {"A1"})
+check_eq("#85 malformed XML counted", 1, malformed["malformed"])
+
 # ---------------- build_summary_md / make_bar ----------------
 print("== build_summary_md / make_bar ==")
 check_eq("make_bar 60%", "[███████░░░░░] 60%", vi.make_bar(132, 220))
@@ -231,6 +265,24 @@ r_noxml = run_main(["--native-dir", str(T / "native_noxml"),
                     "--summary-md", str(T / "s4.md")])
 check_eq("scaffolded + no JUnit XML exits 1 (#85)", 1, r_noxml.returncode)
 check("missing-evidence reason printed", "no JUnit XML reports" in r_noxml.stderr)
+
+# #87: a release-only failure masked by a passing debug duplicate must exit 1.
+r_worst = run_main(["--native-dir", str(T / "native_worst"),
+                    "--invariants-doc", str(doc),
+                    "--tracker-doc", str(T / "worst_tracker.md"),
+                    "--report-json", str(T / "r_worst.json"),
+                    "--summary-md", str(T / "s_worst.md")])
+check_eq("#87 release-only failure still exits 1", 1, r_worst.returncode)
+check("release failure reason printed", "test(s) failed" in r_worst.stderr)
+
+# #85: a malformed JUnit report must exit 1, never pass silently.
+r_malformed = run_main(["--native-dir", str(T / "native_malformed"),
+                        "--invariants-doc", str(doc),
+                        "--tracker-doc", str(T / "malformed_tracker.md"),
+                        "--report-json", str(T / "r_malformed.json"),
+                        "--summary-md", str(T / "s_malformed.md")])
+check_eq("malformed JUnit XML exits 1", 1, r_malformed.returncode)
+check("malformed reason printed", "malformed JUnit XML" in r_malformed.stderr)
 
 # #85: scaffolded native/ with all-passing JUnit XML exits 0.
 goodxml = T / "native_good" / "core" / "z" / "src" / "main" / "kotlin"

@@ -15,8 +15,8 @@ Exit codes:
   0 = clean (or `native/` not yet scaffolded — no `gradlew`, no `src/main` sources)
   1 = gate failed: anti-cheat violation (stubs, empty catch, forbidden
       Random), OR failed/skipped JUnit tests, OR missing JUnit evidence
-      (no XML reports / no tests) while `native/` is scaffolded, OR
-      `--require-verified` floor not met
+      (no XML reports / no tests / malformed reports) while `native/` is
+      scaffolded, OR `--require-verified` floor not met
 """
 
 import argparse
@@ -140,48 +140,54 @@ def native_scaffolded(native_dir: Path) -> bool:
 
 
 def parse_junit_results(native_dir: Path, canonical_ids: set[str]) -> dict:
-    total = 0
-    failed = 0
-    skipped = 0
     verified_ids: set[str] = set()
+    malformed = 0
     xml_files = sorted(glob.glob(str(native_dir / "**" / "build" / "test-results" / "**" / "*.xml"), recursive=True))
     # Android library modules emit the SAME tests under both `test` and
     # `testDebugUnitTest`; count each (class, method) once (issue #11).
-    seen_cases: set[tuple[str, str]] = set()
+    # #87 — dedupe keeps the WORST outcome, never the first one: a passing
+    # debug variant must not mask a failing/skipped release variant.
+    worst: dict[tuple[str, str], dict] = {}
+    rank = {"passed": 0, "skipped": 1, "failed": 2}
 
     for xml_file in xml_files:
         try:
             tree = ET.parse(xml_file)
             root = tree.getroot()
         except Exception:
+            # #85 — a corrupt report is missing evidence, not a pass.
+            malformed += 1
             continue
 
         for tc in root.iter("testcase"):
             key = (tc.attrib.get("classname", ""), tc.attrib.get("name", ""))
-            if key in seen_cases:
-                continue
-            seen_cases.add(key)
-            total += 1
             has_failure = tc.find("failure") is not None or tc.find("error") is not None
             has_skip = tc.find("skipped") is not None
-            if has_failure:
-                failed += 1
+            outcome = "failed" if has_failure else ("skipped" if has_skip else "passed")
+            prior = worst.get(key)
+            if prior is None or rank[outcome] > rank[prior["outcome"]]:
+                worst[key] = {
+                    "outcome": outcome,
+                    "combined": f"{tc.attrib.get('classname', '')} {tc.attrib.get('name', '')}",
+                }
+
+    total = len(worst)
+    failed = sum(1 for v in worst.values() if v["outcome"] == "failed")
+    skipped = sum(1 for v in worst.values() if v["outcome"] == "skipped")
+    for entry in worst.values():
+        if entry["outcome"] != "passed":
+            continue
+        # Trailing '/' is excluded so "C3/C1 support" no longer credits C3.
+        for match in re.findall(r"(?<![A-Za-z0-9])([A-G]\d+)(?![A-Za-z0-9/])", entry["combined"]):
+            if match in REVERTED_IDS:
                 continue
-            if has_skip:
-                skipped += 1
-                continue
-            # Passing test: extract any canonical invariant IDs from name or classname
-            combined = f"{tc.attrib.get('classname', '')} {tc.attrib.get('name', '')}"
-            # Trailing '/' is excluded so "C3/C1 support" no longer credits C3.
-            for match in re.findall(r"(?<![A-Za-z0-9])([A-G]\d+)(?![A-Za-z0-9/])", combined):
-                if match in REVERTED_IDS:
-                    continue
-                if not canonical_ids or match in canonical_ids:
-                    verified_ids.add(match)
+            if not canonical_ids or match in canonical_ids:
+                verified_ids.add(match)
 
     passed = max(0, total - failed - skipped)
     return {
         "xml_files": len(xml_files),
+        "malformed": malformed,
         "total": total,
         "passed": passed,
         "failed": failed,
@@ -298,6 +304,13 @@ def main() -> int:
     if scaffolded:
         if junit["xml_files"] == 0:
             print("\nJUNIT GATE FAILED: native/ is scaffolded but no JUnit XML reports were found.", file=sys.stderr)
+            return 1
+        if junit["malformed"] > 0:
+            print(
+                f"\nJUNIT GATE FAILED: {junit['malformed']} malformed JUnit XML report(s); "
+                "missing evidence cannot pass.",
+                file=sys.stderr,
+            )
             return 1
         if junit["total"] == 0:
             print("\nJUNIT GATE FAILED: JUnit XML reports contain zero tests.", file=sys.stderr)
