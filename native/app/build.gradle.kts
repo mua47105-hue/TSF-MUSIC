@@ -23,6 +23,9 @@ android {
 
     buildFeatures {
         compose = true
+        // #83/F30: the release-build DI purity lock reads BUILD_TYPE to
+        // prove which variant the release unit test really ran against.
+        buildConfig = true
     }
 
     compileOptions {
@@ -66,6 +69,21 @@ android {
 kotlin {
     compilerOptions {
         jvmTarget.set(JvmTarget.JVM_17)
+    }
+}
+
+// #83/F30 — AGP 9 only builds unit tests for the debug variant by default;
+// the release-purity invariant explicitly demands a RELEASE-build unit
+// test, so the release variant's unit test component is enabled here and
+// CI runs :app:testReleaseUnitTest --tests "...F30_ReleasePurityLockTest".
+androidComponents {
+    beforeVariants(selector().withBuildType("release")) { variantBuilder ->
+        // AGP 9 keeps the release unit-test component off by default; the
+        // F30 release-purity invariant demands a RELEASE-build unit test,
+        // so the unit-test HostTestBuilder is enabled for the release
+        // variant (key: HostTestBuilder.UNIT_TEST_TYPE == "UnitTest").
+        variantBuilder.hostTests[com.android.build.api.variant.HostTestBuilder.UNIT_TEST_TYPE]
+            ?.enable = true
     }
 }
 

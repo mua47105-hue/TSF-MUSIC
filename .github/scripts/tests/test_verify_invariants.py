@@ -158,6 +158,18 @@ vi.update_dashboard(tracker2, "INSERTED")
 c2 = tracker2.read_text()
 check("block inserted after H1 when no markers", "# Title only\n\n<!-- TELEMETRY:START -->\nINSERTED\n<!-- TELEMETRY:END -->" in c2)
 
+# ---------------- native_scaffolded / #85 hard JUnit gates ----------------
+print("== native_scaffolded ==")
+empty = T / "native_empty"
+empty.mkdir(exist_ok=True)
+check("empty dir is NOT scaffolded", not vi.native_scaffolded(empty))
+check("missing dir is NOT scaffolded", not vi.native_scaffolded(T / "native_missing"))
+gw = T / "native_gradlew"
+gw.mkdir(exist_ok=True)
+(gw / "gradlew").write_text("#!/bin/sh\n")
+check("gradlew present IS scaffolded", vi.native_scaffolded(gw))
+check("nd fixture (src/main .kt) IS scaffolded", vi.native_scaffolded(nd))
+
 # ---------------- end-to-end exit codes ----------------
 print("== end-to-end exit codes ==")
 def run_main(extra):
@@ -182,6 +194,74 @@ r_bad = run_main(["--native-dir", str(T / "native_bad"),
 check_eq("violation tree exits 1", 1, r_bad.returncode)
 rep = json.loads((T / "r2.json").read_text())
 check_eq("report json violation count", 1, len(rep["violations"]))
+
+# #85: scaffolded native/ with failing+skipped JUnit results and ZERO
+# anti-cheat violations must exit 1 (the old script exited 0 and printed
+# "Anti-Cheat Gate: PASS"). Clean sources; only the JUnit evidence fails.
+junit_nd = T / "native_junit" / "core" / "z" / "src" / "main" / "kotlin"
+junit_nd.mkdir(parents=True, exist_ok=True)
+(junit_nd / "Ok.kt").write_text("fun ok() = 1\n")
+junit_tr = T / "native_junit" / "core" / "z" / "build" / "test-results" / "testDebugUnitTest"
+junit_tr.mkdir(parents=True, exist_ok=True)
+(junit_tr / "TEST-a.xml").write_text(junit_xml([
+    ("X", "A1: fail", "fail"),
+    ("X", "B2: skip", "skip"),
+    ("X", "C1: pass", "pass"),
+]))
+r_fail = run_main(["--native-dir", str(T / "native_junit"),
+                   "--invariants-doc", str(doc),
+                   "--tracker-doc", str(T / "fail_tracker.md"),
+                   "--report-json", str(T / "r3.json"),
+                   "--summary-md", str(T / "s3.md")])
+check_eq("scaffolded + failed/skipped JUnit exits 1 (#85)", 1, r_fail.returncode)
+check("failure names the JUnit gate", "JUNIT GATE FAILED" in r_fail.stderr)
+rep3 = json.loads((T / "r3.json").read_text())
+check_eq("report json still has zero violations", 0, len(rep3["violations"]))
+check_eq("junit failed counted", 1, rep3["junit"]["failed"])
+check_eq("junit skipped counted", 1, rep3["junit"]["skipped"])
+
+# #85: scaffolded native/ with no JUnit XML at all must exit 1.
+noxml = T / "native_noxml" / "core" / "y" / "src" / "main" / "kotlin"
+noxml.mkdir(parents=True, exist_ok=True)
+(noxml / "Ok.kt").write_text("fun ok() = 1\n")
+r_noxml = run_main(["--native-dir", str(T / "native_noxml"),
+                    "--invariants-doc", str(doc),
+                    "--tracker-doc", str(T / "noxml_tracker.md"),
+                    "--report-json", str(T / "r4.json"),
+                    "--summary-md", str(T / "s4.md")])
+check_eq("scaffolded + no JUnit XML exits 1 (#85)", 1, r_noxml.returncode)
+check("missing-evidence reason printed", "no JUnit XML reports" in r_noxml.stderr)
+
+# #85: scaffolded native/ with all-passing JUnit XML exits 0.
+goodxml = T / "native_good" / "core" / "z" / "src" / "main" / "kotlin"
+goodxml.mkdir(parents=True, exist_ok=True)
+(goodxml / "Ok.kt").write_text("fun ok() = 1\n")
+goodtr = T / "native_good" / "core" / "z" / "build" / "test-results" / "testDebugUnitTest"
+goodtr.mkdir(parents=True, exist_ok=True)
+(goodtr / "TEST-a.xml").write_text(junit_xml([("FooTest", "A1: decrypt works", "pass")]))
+r_good = run_main(["--native-dir", str(T / "native_good"),
+                   "--invariants-doc", str(doc),
+                   "--tracker-doc", str(T / "good_tracker.md"),
+                   "--report-json", str(T / "r5.json"),
+                   "--summary-md", str(T / "s5.md")])
+check_eq("scaffolded + all-passing JUnit exits 0", 0, r_good.returncode)
+
+# #85: --require-verified floor.
+r_floor = run_main(["--native-dir", str(T / "native_good"),
+                    "--invariants-doc", str(doc),
+                    "--tracker-doc", str(T / "floor_tracker.md"),
+                    "--report-json", str(T / "r6.json"),
+                    "--summary-md", str(T / "s6.md"),
+                    "--require-verified", "5"])
+check_eq("require-verified floor unmet exits 1", 1, r_floor.returncode)
+check("floor reason printed", "INVARIANT FLOOR FAILED" in r_floor.stderr)
+r_floor_ok = run_main(["--native-dir", str(T / "native_good"),
+                       "--invariants-doc", str(doc),
+                       "--tracker-doc", str(T / "floor2_tracker.md"),
+                       "--report-json", str(T / "r7.json"),
+                       "--summary-md", str(T / "s7.md"),
+                       "--require-verified", "1"])
+check_eq("require-verified floor met exits 0", 0, r_floor_ok.returncode)
 
 print()
 print(f"RESULT: {PASS} passed, {FAIL} failed")

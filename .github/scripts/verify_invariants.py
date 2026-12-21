@@ -12,8 +12,11 @@ Runs after `./gradlew testDebugUnitTest assembleDebug` and BEFORE git push:
      updates the live telemetry block in `WHATS_NOT_BUILT.md`.
 
 Exit codes:
-  0 = clean (or `native/` not yet scaffolded)
-  1 = anti-cheat violation found (stubs, empty catch, or forbidden Random)
+  0 = clean (or `native/` not yet scaffolded — no `gradlew`, no `src/main` sources)
+  1 = gate failed: anti-cheat violation (stubs, empty catch, forbidden
+      Random), OR failed/skipped JUnit tests, OR missing JUnit evidence
+      (no XML reports / no tests) while `native/` is scaffolded, OR
+      `--require-verified` floor not met
 """
 
 import argparse
@@ -125,6 +128,15 @@ def scan_kotlin_anti_cheat(native_dir: Path) -> list[dict]:
                 })
 
     return violations
+
+
+def native_scaffolded(native_dir: Path) -> bool:
+    """True when the Kotlin port tree is real (gradlew or any src/main .kt)."""
+    if not native_dir.exists():
+        return False
+    if (native_dir / "gradlew").exists():
+        return True
+    return any(native_dir.glob("**/src/main/**/*.kt"))
 
 
 def parse_junit_results(native_dir: Path, canonical_ids: set[str]) -> dict:
@@ -245,6 +257,13 @@ def main() -> int:
     parser.add_argument("--update-dashboard", action="store_true")
     parser.add_argument("--report-json", default="/tmp/invariant-report.json")
     parser.add_argument("--summary-md", default="/tmp/invariant-summary.md")
+    parser.add_argument(
+        "--require-verified",
+        type=int,
+        default=0,
+        help="Minimum number of canonical invariants that must be verified "
+        "from passing JUnit tests (0 = telemetry only, no floor).",
+    )
     args = parser.parse_args()
 
     native_dir = Path(args.native_dir)
@@ -269,6 +288,31 @@ def main() -> int:
 
     if violations:
         print(f"\nANTI-CHEAT GATE FAILED: {len(violations)} violation(s) detected.", file=sys.stderr)
+        return 1
+
+    # #85 — hard JUnit gates: a scaffolded native/ tree must back its
+    # invariant telemetry with real, passing, non-skipped JUnit evidence.
+    # A verifier that exits 0 on failed/skipped tests or on absent evidence
+    # lets callers gate "green" on runs that never actually passed.
+    scaffolded = native_scaffolded(native_dir)
+    if scaffolded:
+        if junit["xml_files"] == 0:
+            print("\nJUNIT GATE FAILED: native/ is scaffolded but no JUnit XML reports were found.", file=sys.stderr)
+            return 1
+        if junit["total"] == 0:
+            print("\nJUNIT GATE FAILED: JUnit XML reports contain zero tests.", file=sys.stderr)
+            return 1
+        if junit["failed"] > 0:
+            print(f"\nJUNIT GATE FAILED: {junit['failed']} test(s) failed.", file=sys.stderr)
+            return 1
+        if junit["skipped"] > 0:
+            print(f"\nJUNIT GATE FAILED: {junit['skipped']} test(s) skipped.", file=sys.stderr)
+            return 1
+    if args.require_verified > 0 and len(junit["verified_ids"]) < args.require_verified:
+        print(
+            f"\nINVARIANT FLOOR FAILED: {len(junit['verified_ids'])} verified < required {args.require_verified}.",
+            file=sys.stderr,
+        )
         return 1
     return 0
 

@@ -58,6 +58,10 @@ jobs:
           chmod +x native/gradlew
           cd native
           ./gradlew testDebugUnitTest assembleDebug --no-daemon
+          # #83/F30 — the release-build DI purity unit test the invariant
+          # demands: the same F30 lock class run under the RELEASE variant
+          # (testReleaseUnitTest pins BuildConfig.BUILD_TYPE="release").
+          ./gradlew :app:testReleaseUnitTest --tests "com.tsf.music.F30_ReleasePurityLockTest" --no-daemon
 
       - name: Publish debug APK to rolling GitHub Release (0 MB artifact storage)
         if: steps.check.outputs.ready == 'true'
