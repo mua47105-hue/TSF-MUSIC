@@ -5,6 +5,7 @@ import com.tsf.music.core.audio.PlaybackEngineGraph
 import com.tsf.music.core.audio.PlaybackService
 import com.tsf.music.core.model.Track
 import com.tsf.music.core.model.TrackSource
+import java.io.File
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -68,10 +69,13 @@ class TsfPlaybackServiceIntegrationTest {
         assertSame(PlaybackEngineGraph.hub, appEngine.events)
         assertTrue((PlaybackEngineGraph.hub?.size() ?: 0) >= 1)
 
-        // Building the graph requests the real foreground service start.
+        // Building the graph ensures the real service is running (#81: a
+        // plain startService, never a startForegroundService — an idle
+        // player never discharges the FGS start timeout Media3 arms).
         val started = Shadows.shadowOf(app).nextStartedService
         assertNotNull(started)
         assertEquals(ComponentName(app, PlaybackService::class.java), started.component)
+        assertIdleLaunchStartsTheServicePlainly()
 
         // Starting the real service adopts the SAME engine (no second
         // ExoPlayer stack) and installs the service-side logic handlers.
@@ -110,7 +114,7 @@ class TsfPlaybackServiceIntegrationTest {
     }
 
     @Test
-    fun mainActivityInstallsNotificationRequesterAndStartsTheForegroundService() {
+    fun mainActivityInstallsNotificationRequesterAndStartsTheServicePlainly() {
         Robolectric.buildActivity(MainActivity::class.java).setup().get()
         // POST_NOTIFICATIONS requester consumed by the controller platform
         // seam on API 33+ (#37); invoking it on the shadowed activity must
@@ -119,7 +123,7 @@ class TsfPlaybackServiceIntegrationTest {
         assertNotNull(requester)
         requester?.invoke()
 
-        // The activity (and the audio graph) request the foreground service.
+        // The activity (and the audio graph) ensure the service is running.
         var sawPlaybackService = false
         while (true) {
             val next = Shadows.shadowOf(app).nextStartedService ?: break
@@ -128,6 +132,33 @@ class TsfPlaybackServiceIntegrationTest {
             }
         }
         assertTrue("PlaybackService must be started by MainActivity", sawPlaybackService)
+        assertIdleLaunchStartsTheServicePlainly()
+    }
+
+    /**
+     * #81 — the idle-launch service start must be a PLAIN `startService`:
+     * `startForegroundService` arms the foreground-service start timeout
+     * that Media3 only discharges when a notification must show, and an
+     * idle player never shows one (FGS timeout ANR/crash). Robolectric's
+     * started-service shadow does not distinguish foreground starts, so
+     * the mechanism is locked at the source level: zero
+     * `startForegroundService(...)` calls and a real
+     * `app.startService(intent)` in the shipped app sources.
+     */
+    private fun assertIdleLaunchStartsTheServicePlainly() {
+        val appDir = File(System.getProperty("tsf.app.dir") ?: error("tsf.app.dir not set"))
+        val sources = appDir.resolve("src/main").walkTopDown()
+            .filter { it.isFile && it.extension == "kt" }
+            .joinToString("\n") { it.readText() }
+        assertEquals(
+            "shipped app sources must contain zero startForegroundService calls (#81)",
+            0,
+            Regex("startForegroundService\\s*\\(").findAll(sources).count(),
+        )
+        assertTrue(
+            "the service start must be a plain app.startService (#81)",
+            sources.contains("app.startService(intent)"),
+        )
     }
 
     @Test

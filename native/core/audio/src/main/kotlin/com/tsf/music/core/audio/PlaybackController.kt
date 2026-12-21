@@ -103,6 +103,14 @@ class PlaybackController(
     /** Installed intelligence port (real MINDBEAT in the shipped app, #32). */
     val mindbeatPort: PlaybackMindbeat get() = mindbeat
 
+    /**
+     * #82 — the live app state this controller's transition-ownership gate
+     * (`providerOwnsTransition`) actually consults. Exposed so the shipped
+     * graph can be proven to read the shared process-wide state (G5
+     * single-owner) instead of a stale "active" default.
+     */
+    fun currentAppState(): String = appState()
+
     private val setupMutex = Mutex()
     private var setupDone: Boolean = false
     var setupAttempts: Int = 0

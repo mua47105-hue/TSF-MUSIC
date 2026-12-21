@@ -7,7 +7,6 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.widget.Toast
-import androidx.core.content.ContextCompat
 import androidx.media3.common.PlaybackException
 import com.tsf.music.core.audio.ControllerPlatform
 import com.tsf.music.core.audio.CrossfadeEngine
@@ -99,18 +98,34 @@ internal fun pulseFocusHaptic(app: Context) {
 }
 
 /**
- * #37 — starts the real `MediaSessionService` (foreground media playback).
- * Called from the audio-graph build and from MainActivity so the session,
- * media notification and lock-screen transport exist before first play.
+ * #37/#81 — ensures the real `MediaSessionService` (foreground media
+ * playback) is running so the session, media notification and lock-screen
+ * transport exist before first play.
+ *
+ * A plain [Context.startService] is used deliberately: the app is in
+ * the foreground when this runs (activity/graph build), so a regular
+ * service start is permitted, and Media3 promotes the service to the
+ * FOREGROUND itself — through the media notification — exactly when
+ * playback begins. `startForegroundService` on an idle launch instead arms
+ * the foreground-service start timeout that Media3 only discharges once a
+ * notification must show; an idle player (empty timeline, never prepared)
+ * shows no notification under Media3 1.11.1's
+ * `showNotificationForIdlePlayerMode = AFTER_STOP_OR_ERROR`, so Android
+ * raises `ForegroundServiceDidNotStartInTimeException` (ANR/crash) roughly
+ * ten seconds into every fresh launch. Plain-start keeps the session and
+ * lock-screen transport live while idle without arming that timeout.
  * Safe to call repeatedly; the service is per-process and idempotent.
  */
 internal fun startPlaybackService(app: Context) {
     try {
         val intent = Intent(app, PlaybackService::class.java)
-        ContextCompat.startForegroundService(app, intent)
+        // Plain Service.startService (the app is in the foreground here);
+        // ContextCompat has no non-foreground start helper, and
+        // startForegroundService must not be used (see KDoc above).
+        app.startService(intent)
     } catch (t: Throwable) {
-        // Foreground-service start restrictions (e.g. backgrounded app
-        // relaunch edge) must never break playback itself.
+        // Background-execution restrictions (e.g. backgrounded app relaunch
+        // edge) must never break playback itself.
         NetworkRuntime.bestEffortFailure("app.playback.service.start", t)
     }
 }
@@ -143,9 +158,11 @@ class TsfAudioGraph(
     val mindbeatRuntime: TsfMindbeatRuntime,
 ) {
     fun onAppState(newState: String) {
-        // #37 — foreground/background reaches both the in-process controller
-        // and the live service logic.
-        PlaybackEngineGraph.service?.currentAppState = newState
+        // #82 — foreground/background is written to the ONE process-wide
+        // app-state holder that BOTH the in-process controller ownership
+        // gate and the service-side logic ownership gate read, so exactly
+        // one side instruments each track transition (G5 single-owner).
+        PlaybackEngineGraph.currentAppState = newState
         scope.launch {
             try {
                 audio.onAppStateChanged(newState)
@@ -221,6 +238,9 @@ class TsfAudioGraph(
             )
 
             val mindbeatRuntime = TsfMindbeat.get(app, store)
+            // #82 — the app is launching; the controller owns transitions
+            // until the activity reports otherwise.
+            PlaybackEngineGraph.currentAppState = "active"
             val audio = PlaybackController(
                 engine = engine,
                 builder = builder,
@@ -235,6 +255,7 @@ class TsfAudioGraph(
                 crossfade = crossfade,
                 rate = rate,
                 replayGainDsp = engine,
+                appState = { PlaybackEngineGraph.currentAppState },
                 platform = platform,
                 scope = scope,
             )

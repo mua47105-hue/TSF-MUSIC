@@ -205,9 +205,17 @@ class PlaybackService : MediaSessionService() {
     /** True when this service adopted the app graph's shared engine (#37). */
     private var adoptedEngine: Boolean = false
 
-    /** Live foreground/background state forwarded by the app graph (#37). */
-    @Volatile
-    var currentAppState: String = "background"
+    /**
+     * Live foreground/background state (#37/#82). Aliases the ONE
+     * process-wide [PlaybackEngineGraph.currentAppState] holder that both
+     * ownership gates read, so the controller and this service agree on
+     * exactly one instrumentation owner per track transition (G5).
+     */
+    var currentAppState: String
+        get() = PlaybackEngineGraph.currentAppState
+        set(value) {
+            PlaybackEngineGraph.currentAppState = value
+        }
 
     /** Service-side engine event handlers, removable on destroy (#37). */
     private lateinit var engineEvents: Media3EngineEvents
@@ -229,6 +237,10 @@ class PlaybackService : MediaSessionService() {
         engine = PlaybackEngineGraph.acquireEngine(app)
         adoptedEngine = preExisting != null && preExisting === engine
         PlaybackEngineGraph.service = this
+        // #82 — a headless boot (the service created the engine because no
+        // app graph existed) means the service owns instrumentation until
+        // an app graph appears and reports otherwise.
+        if (!adoptedEngine) PlaybackEngineGraph.currentAppState = "background"
         facade = CrossfadePlayerFacade(engine)
 
         val prefs = app.getSharedPreferences("tsf.store.v1", Context.MODE_PRIVATE)

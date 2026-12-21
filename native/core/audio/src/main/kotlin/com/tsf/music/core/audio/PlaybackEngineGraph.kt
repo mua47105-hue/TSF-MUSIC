@@ -64,6 +64,20 @@ object PlaybackEngineGraph {
     var service: PlaybackService? = null
         internal set
 
+    /**
+     * #82 — process-wide live app foreground/background state: the ONE
+     * source of truth consulted by both the in-process
+     * [PlaybackController] ownership gate (`providerOwnsTransition`) and
+     * the service-side [PlaybackServiceLogic] ownership gate
+     * (`serviceOwnsTransition`), so exactly one side ever instruments a
+     * given track transition (G5 single-owner). The app graph writes it
+     * from `TsfAudioGraph.onAppState`; a headless service boot (no app
+     * graph) defaults it to background so the service owns transitions.
+     */
+    @Volatile
+    var currentAppState: String = "active"
+        public set
+
     val engine: Media3PlaybackEngine? get() = engineField
 
     val hub: EngineEventHub? get() = hubField
@@ -130,5 +144,6 @@ object PlaybackEngineGraph {
         engineField = null
         hubField = null
         service = null
+        currentAppState = "active"
     }
 }

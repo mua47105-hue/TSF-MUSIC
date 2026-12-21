@@ -4,6 +4,8 @@ import com.tsf.music.core.audio.HapticsTuning
 import com.tsf.music.core.audio.PlaybackEngineGraph
 import com.tsf.music.core.audio.PlaybackMindbeatProvider
 import com.tsf.music.core.audio.PlaybackService
+import com.tsf.music.core.audio.providerOwnsTransition
+import com.tsf.music.core.audio.serviceOwnsTransition
 import com.tsf.music.core.audio.optimizeQueueByVibe
 import com.tsf.music.core.database.MindbeatSchema
 import com.tsf.music.core.database.StoreKeys
@@ -29,6 +31,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -288,16 +291,88 @@ class CrossCuttingLawsLockTest {
         assertEquals(adapter, TsfMindbeat.get(app).playback)
 
         // One engine: the service adopts the same shared engine (one
-        // transport, one volume-writer path through the bus).
+        // transport, one volume-writer path through the bus). Read the
+        // SERVICE instance's own engine field — not the graph's — so the
+        // assertion proves the service really adopted it (#82: the old
+        // serviceEngine() helper read the graph holder back and was
+        // tautological).
         val service = org.robolectric.Robolectric
             .buildService(PlaybackService::class.java).create().get()
-        assertEquals(graph.engine, PlaybackEngineGraph.engine)
-        assertEquals(graph.engine, serviceEngine())
+        val engineField = PlaybackService::class.java.getDeclaredField("engine")
+        engineField.isAccessible = true
+        assertSame(
+            "the service instance must hold the app graph's shared engine",
+            graph.engine,
+            engineField.get(service),
+        )
         service.onDestroy()
     }
 
-    private fun serviceEngine(): com.tsf.music.core.audio.Media3PlaybackEngine? =
-        PlaybackEngineGraph.engine
+    /**
+     * #82 — G5 single-owner wiring: the in-process controller's ownership
+     * gate and the service-side ownership gate must read the SAME live
+     * process-wide app state, so background transitions flip exactly one
+     * owner (no phantom INSTANT_REJECT listens from double
+     * instrumentation).
+     */
+    @Test
+    fun G5_BothOwnershipGatesReadOneLiveAppStateExactlyOneOwnerPerTransition() {
+        val graph = TsfContainer.audioGraph()
+        val service = org.robolectric.Robolectric
+            .buildService(PlaybackService::class.java).create().get()
+        try {
+            // Controller default at app boot: the provider owns.
+            assertEquals("active", graph.audio.currentAppState())
+            assertEquals("active", service.currentAppState)
+            assertEquals("active", PlaybackEngineGraph.currentAppState)
+
+            // App backgrounded: BOTH gates flip to the service owner.
+            graph.onAppState("background")
+            assertEquals("background", graph.audio.currentAppState())
+            assertEquals("background", service.currentAppState)
+            assertEquals("background", PlaybackEngineGraph.currentAppState)
+            assertFalse(
+                "controller must cede background transitions",
+                providerOwnsTransition(graph.audio.currentAppState(), "track-b", "track-a"),
+            )
+            assertTrue(
+                "service must own background transitions",
+                serviceOwnsTransition(service.currentAppState),
+            )
+
+            // App foregrounded again: BOTH gates flip back to the provider.
+            graph.onAppState("active")
+            assertTrue(
+                "controller must own foreground transitions",
+                providerOwnsTransition(graph.audio.currentAppState(), "track-b", "track-a"),
+            )
+            assertFalse(
+                "service must cede foreground transitions",
+                serviceOwnsTransition(service.currentAppState),
+            )
+        } finally {
+            service.onDestroy()
+        }
+    }
+
+    /**
+     * #82 — a headless service boot (service created before any app graph)
+     * owns instrumentation: the shared state defaults to background until
+     * an app graph builds and reports the launching activity.
+     */
+    @Test
+    fun G5_HeadlessServiceBootOwnsTransitionsUntilTheAppGraphReports() {
+        val service = org.robolectric.Robolectric
+            .buildService(PlaybackService::class.java).create().get()
+        assertEquals("background", PlaybackEngineGraph.currentAppState)
+        assertEquals("background", service.currentAppState)
+        assertTrue(serviceOwnsTransition(service.currentAppState))
+
+        val graph = TsfContainer.audioGraph()
+        assertEquals("active", graph.audio.currentAppState())
+        assertTrue(providerOwnsTransition(graph.audio.currentAppState(), "b", "a"))
+        service.onDestroy()
+    }
 
     // ── G6: privacy ────────────────────────────────────────────────────
 

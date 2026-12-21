@@ -43,7 +43,11 @@ class MainActivity : ComponentActivity() {
         TsfContainer.postNotificationsRequester = {
             requestPostNotificationsOnce()
         }
-        // #37 — the service + its session exist before the first note.
+        // #37/#81 — the service + its session exist before the first note.
+        // Plain startService (foreground-app context): Media3 promotes the
+        // service to the foreground itself once playback starts and the
+        // media notification must show — a startForegroundService here would
+        // arm the FGS start timeout that an idle player never discharges.
         startPlaybackService(applicationContext)
         lifecycleScope.launch { TsfContainer.refreshAtBoot() }
         bindSessionController()
