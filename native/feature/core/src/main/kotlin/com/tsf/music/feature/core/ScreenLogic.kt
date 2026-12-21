@@ -190,6 +190,8 @@ data class SearchMeta(
 object SearchSpec {
     const val DEBOUNCE_MS = 700L
     const val SUGGEST_DEBOUNCE_MS = 120L
+    /** TS SearchScreen.tsx eager top-up: first pages under 15 rows compose page 2. */
+    const val FIRST_PAGE_TOPUP_THRESHOLD = 15
     const val BOTTOM_PROBE_PX = 480
     const val BROWSE_TILE_ASPECT = 1.45f
     const val BROWSE_COLUMN_CAP = 3

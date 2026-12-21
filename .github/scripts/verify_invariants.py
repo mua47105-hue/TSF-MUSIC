@@ -41,12 +41,10 @@ END_MARKER = "<!-- TELEMETRY:END -->"
 # behavior + lock test and restores its [x] in WHATS_NOT_BUILT.md.
 # All audit-reverted IDs are restored: E1/E3/E4/E5/E8/E9/E12/A47 (2026-12-19
 # Android migration), C3 (blame splits), G8 (2026-12-20 defensive-parse locks),
-# and A33 (WebView/minter host e4b5744 + #29 dead-page liveness guard).
-# F18 (#28 P1): Search UI layout/source locks and mislabeled Concert tests
-# carry F18 names, but the shipped Index tab still substring-filters the local
-# 8-track DemoCatalog — searchMusicV2/verifyLyrics/prefetch/seatbelt/FTS/page-2
-# are unwired, so the full F18 clause is NOT verified yet.
-REVERTED_IDS: set[str] = {"F18"}
+# A33 (WebView/minter host e4b5744 + #29 dead-page liveness guard), and F18
+# (#28: TsfSearchBackend over searchMusicV2/verifyLyrics/prefetch/YtAppend/FTS
+# + real :app Index-tab behavioral lock + thin-page eager top-up).
+REVERTED_IDS: set[str] = set()
 
 
 def load_canonical_invariants(doc_path: Path) -> set[str]:

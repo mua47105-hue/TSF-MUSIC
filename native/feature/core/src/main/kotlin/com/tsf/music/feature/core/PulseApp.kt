@@ -574,6 +574,57 @@ fun PulseApp(
         ytUnavailable = page.ytUnavailable,
     )
 
+    fun loadMoreSearch() {
+        val backend = searchBackend ?: return
+        val q = searchQuery
+        if (q.isBlank() || searchLoading || searchMeta.loadingMore || !searchMeta.hasMore || searchResults.isEmpty()) return
+        val gen = searchGeneration[0]
+        val source = searchSource
+        val nextPage = searchPage + 1
+        searchMeta = searchMeta.copy(loadingMore = true, endNote = null)
+        loadMoreJob?.cancel()
+        loadMoreJob = searchScope.launch {
+            try {
+                val response = backend.search(q, source, nextPage)
+                if (gen != searchGeneration[0]) return@launch
+                val pageData = response.page
+                val prev = searchResults
+                val merged = mergeUniqueTracks(prev, pageData.tracks)
+                val fresh = merged.size - prev.size
+                searchResults = merged
+                searchPage = nextPage
+                val more = if (source == SearchSource.YOUTUBE) {
+                    pageData.hasMore && merged.isNotEmpty()
+                } else {
+                    searchHasMore(pageData.receivedCount, fresh) && merged.isNotEmpty()
+                }
+                searchMeta = searchMeta.copy(
+                    verifiedCount = merged.size,
+                    loadingMore = false,
+                    hasMore = more,
+                    endNote = when {
+                        source == SearchSource.YOUTUBE -> pageData.endNote
+                        !more -> SearchSpec.END_OF_RESULTS
+                        else -> pageData.endNote
+                    },
+                    degraded = searchMeta.degraded || pageData.degraded,
+                    ytUnavailable = searchMeta.ytUnavailable || pageData.ytUnavailable,
+                )
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                if (gen == searchGeneration[0]) {
+                    NetworkRuntime.bestEffortFailure("search.ui.loadMore", t)
+                    searchMeta = searchMeta.copy(
+                        loadingMore = false,
+                        hasMore = false,
+                        endNote = "COULDN'T LOAD MORE — CHECK YOUR CONNECTION",
+                    )
+                }
+            }
+        }
+    }
+
     fun submitSearch(query: String, source: SearchSource, page: Int) {
         val q = query.trim()
         val backend = searchBackend
@@ -651,6 +702,16 @@ fun PulseApp(
                 val zeroQuery = if (nextTracks.isEmpty()) q else ""
                 searchMeta = pageToMeta(pageData, nextTracks.size, zeroQuery)
                 searchLoading = false
+                // TS SearchScreen.tsx: thin first page (<15 rows) eagerly
+                // composes page 2 from the same generation instead of making
+                // the user tap load-more.
+                if (
+                    targetPage <= 1 &&
+                    nextTracks.size < SearchSpec.FIRST_PAGE_TOPUP_THRESHOLD &&
+                    searchMeta.hasMore
+                ) {
+                    loadMoreSearch()
+                }
                 val verifier = response.verifyLyrics
                 if (verifier != null && targetPage <= 1 && nextTracks.isNotEmpty()) {
                     verifyJob?.cancel()
@@ -714,57 +775,6 @@ fun PulseApp(
                 }
             } finally {
                 if (gen == searchGeneration[0]) searchLoading = false
-            }
-        }
-    }
-
-    fun loadMoreSearch() {
-        val backend = searchBackend ?: return
-        val q = searchQuery
-        if (q.isBlank() || searchLoading || searchMeta.loadingMore || !searchMeta.hasMore || searchResults.isEmpty()) return
-        val gen = searchGeneration[0]
-        val source = searchSource
-        val nextPage = searchPage + 1
-        searchMeta = searchMeta.copy(loadingMore = true, endNote = null)
-        loadMoreJob?.cancel()
-        loadMoreJob = searchScope.launch {
-            try {
-                val response = backend.search(q, source, nextPage)
-                if (gen != searchGeneration[0]) return@launch
-                val pageData = response.page
-                val prev = searchResults
-                val merged = mergeUniqueTracks(prev, pageData.tracks)
-                val fresh = merged.size - prev.size
-                searchResults = merged
-                searchPage = nextPage
-                val more = if (source == SearchSource.YOUTUBE) {
-                    pageData.hasMore && merged.isNotEmpty()
-                } else {
-                    searchHasMore(pageData.receivedCount, fresh) && merged.isNotEmpty()
-                }
-                searchMeta = searchMeta.copy(
-                    verifiedCount = merged.size,
-                    loadingMore = false,
-                    hasMore = more,
-                    endNote = when {
-                        source == SearchSource.YOUTUBE -> pageData.endNote
-                        !more -> SearchSpec.END_OF_RESULTS
-                        else -> pageData.endNote
-                    },
-                    degraded = searchMeta.degraded || pageData.degraded,
-                    ytUnavailable = searchMeta.ytUnavailable || pageData.ytUnavailable,
-                )
-            } catch (c: CancellationException) {
-                throw c
-            } catch (t: Throwable) {
-                if (gen == searchGeneration[0]) {
-                    NetworkRuntime.bestEffortFailure("search.ui.loadMore", t)
-                    searchMeta = searchMeta.copy(
-                        loadingMore = false,
-                        hasMore = false,
-                        endNote = "COULDN'T LOAD MORE — CHECK YOUR CONNECTION",
-                    )
-                }
             }
         }
     }

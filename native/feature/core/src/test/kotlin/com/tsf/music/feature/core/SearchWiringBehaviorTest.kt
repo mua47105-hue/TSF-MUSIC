@@ -8,11 +8,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
@@ -237,27 +239,26 @@ class SearchWiringBehaviorTest {
 
     @Test
     fun pulseAppLoadMoreAppendsDedupedPageTwoAndHonestStopRuleEnds() {
-        val p1 = testTrack("saavn-m1", title = "Page One Alpha", artist = "Band A")
-        val p2 = testTrack("saavn-m2", title = "Page One Beta", artist = "Band B")
-        val p3 = testTrack("saavn-m3", title = "Page One Gamma", artist = "Band C")
-        val p4 = testTrack("saavn-m4", title = "Page One Delta", artist = "Band D")
-        val fresh = testTrack("saavn-m5", title = "Page Two Fresh", artist = "Band E")
+        val pageOne = (1..15).map { i ->
+            testTrack("saavn-m$i", title = "Page One $i", artist = "Band $i")
+        }
+        val fresh = testTrack("saavn-m16", title = "Page Two Fresh", artist = "Band E")
         val backend = FakeBackend { _, _, page, _ ->
             if (page == 1) {
                 PulseSearchResponse(
                     page = PulseSearchPage(
-                        tracks = listOf(p1, p2, p3, p4),
-                        verifiedCount = 4,
+                        tracks = pageOne,
+                        verifiedCount = pageOne.size,
                         sigState = "hit",
                         hasMore = true,
-                        receivedCount = 4,
+                        receivedCount = pageOne.size,
                     ),
                 )
             } else {
                 PulseSearchResponse(
                     page = PulseSearchPage(
-                        tracks = listOf(p2, fresh),
-                        verifiedCount = 5,
+                        tracks = listOf(pageOne[1], fresh),
+                        verifiedCount = pageOne.size + 1,
                         hasMore = true,
                         receivedCount = 10,
                     ),
@@ -270,26 +271,84 @@ class SearchWiringBehaviorTest {
         composeRule.onNodeWithTag(PulseTestTags.SEARCH_INPUT).performTextInput("page one")
         awaitCondition { backend.callCount() >= 1 }
         awaitCondition {
-            runCatching { composeRule.onNodeWithTag(PulseTestTags.SEARCH_LOAD_MORE).assertExists() }.isSuccess
+            runCatching { composeRule.onNodeWithText("15 VERIFIED").assertExists() }.isSuccess
         }
-        composeRule.onNodeWithText("4 VERIFIED").assertExists()
+        composeRule.onNodeWithText("15 VERIFIED").assertExists()
+        // 15 rows meets the TS eager-top-up threshold, so page 2 waits for the tap.
+        assertEquals(1, backend.callCount())
 
         composeRule.onNodeWithTag("search-list")
             .performScrollToNode(hasTestTag(PulseTestTags.SEARCH_LOAD_MORE))
         composeRule.onNodeWithTag(PulseTestTags.SEARCH_LOAD_MORE).performClick()
         awaitCondition { backend.callCount() >= 2 }
         awaitCondition {
-            runCatching { composeRule.onNodeWithText("5 VERIFIED").assertExists() }.isSuccess
+            runCatching { composeRule.onNodeWithTag(PulseTestTags.SEARCH_END_NOTE).assertExists() }.isSuccess
         }
 
         assertEquals(2, synchronized(backend.calls) { backend.calls.last() }.third)
-        composeRule.onNodeWithText("5 VERIFIED").assertExists()
+        composeRule.onNodeWithTag(PulseTestTags.SEARCH_END_NOTE).assertExists()
+        composeRule.onNodeWithTag("search-list")
+            .performScrollToNode(hasText("PAGE TWO FRESH"))
         composeRule.onNodeWithText("PAGE TWO FRESH").assertExists()
         composeRule.onNodeWithTag("search-list")
             .performScrollToNode(hasTestTag(PulseTestTags.SEARCH_END_NOTE))
         composeRule.onNodeWithTag(PulseTestTags.SEARCH_LOAD_MORE).assertDoesNotExist()
-        composeRule.onNodeWithTag(PulseTestTags.SEARCH_END_NOTE).assertExists()
         // 10 received rows with only 1 fresh row fails searchHasMore (ceil(10/4)=3).
+        composeRule.onNodeWithText(SearchSpec.END_OF_RESULTS).assertExists()
+        composeRule.onNodeWithTag("search-list").performScrollToIndex(0)
+        composeRule.onNodeWithText("16 VERIFIED").assertExists()
+    }
+
+    @Test
+    fun pulseAppThinFirstPageAutoTopsUpComposedTail() {
+        val first = testTrack("saavn-t1", title = "Thin Page Alpha", artist = "Band T")
+        val second = testTrack("saavn-t2", title = "Thin Page Beta", artist = "Band T")
+        val third = testTrack("saavn-t3", title = "Thin Page Tail", artist = "Band T")
+        val backend = FakeBackend { _, _, page, _ ->
+            if (page == 1) {
+                PulseSearchResponse(
+                    page = PulseSearchPage(
+                        tracks = listOf(first, second),
+                        verifiedCount = 2,
+                        sigState = "hit",
+                        hasMore = true,
+                        receivedCount = 2,
+                    ),
+                )
+            } else {
+                PulseSearchResponse(
+                    page = PulseSearchPage(
+                        tracks = listOf(second, third),
+                        verifiedCount = 3,
+                        hasMore = true,
+                        receivedCount = 8,
+                    ),
+                )
+            }
+        }
+
+        setApp(backend)
+        openSearch()
+        composeRule.onNodeWithTag(PulseTestTags.SEARCH_INPUT).performTextInput("thin page")
+        // A 2-row first page (<15) must compose page 2 without a manual tap.
+        awaitCondition { backend.callCount() >= 2 }
+        awaitCondition {
+            runCatching { composeRule.onNodeWithText("3 VERIFIED").assertExists() }.isSuccess
+        }
+
+        assertEquals(
+            listOf(
+                Triple("thin page", SearchSource.CATALOG, 1),
+                Triple("thin page", SearchSource.CATALOG, 2),
+            ),
+            synchronized(backend.calls) { backend.calls.toList() },
+        )
+        composeRule.onNodeWithText("THIN PAGE ALPHA").assertExists()
+        composeRule.onNodeWithText("THIN PAGE TAIL").assertExists()
+        composeRule.onNodeWithTag("search-list")
+            .performScrollToNode(hasTestTag(PulseTestTags.SEARCH_END_NOTE))
+        composeRule.onNodeWithTag(PulseTestTags.SEARCH_LOAD_MORE).assertDoesNotExist()
+        // 8 received rows with 1 fresh row ends honestly (ceil(8/4)=2 > 1).
         composeRule.onNodeWithText(SearchSpec.END_OF_RESULTS).assertExists()
     }
 
