@@ -21,6 +21,10 @@ name: "01 - fresh boot whatsnew onboarding front page"
 - tapOn:
     id: "onb-name-input"
 - inputText: "Zed"
+# The Compose onboarding pins CONTINUE to the bottom of the screen, so the
+# open IME covers it (uiautomator surfaces only the keyboard window); close
+# the keyboard before tapping through. Harmless for the RN lab.
+- hideKeyboard
 - tapOn:
     id: "onb-continue"
 - extendedWaitUntil:

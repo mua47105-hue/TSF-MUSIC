@@ -146,29 +146,7 @@ jobs:
           disable-animations: true
           emulator-boot-timeout: 900
           emulator-options: -no-window -gpu swiftshader_indirect -no-boot-anim -camera-back none -no-snapshot
-          script: |
-            chmod +x native/gradlew
-            cd native
-            ./gradlew :app:connectedDebugAndroidTest --no-daemon --stacktrace
-            RC=$?
-            echo "connectedDebugAndroidTest exit=$RC"
-            # Print every failing/erroring instrumentation case with its
-            # message so the log names the failure without artifact archaeology.
-            python3 - <<'PY'
-            import glob, xml.etree.ElementTree as ET
-            for f in glob.glob('app/build/outputs/androidTest-results/**/*.xml', recursive=True):
-                try:
-                    root = ET.parse(f).getroot()
-                except Exception:
-                    continue
-                for tc in root.iter('testcase'):
-                    err = tc.find('failure') or tc.find('error')
-                    if err is not None:
-                        print('FAILED-CASE:', tc.get('classname'), '::', tc.get('name'))
-                        print('   MSG:', (err.get('message') or '')[:600].replace('\n', ' | '))
-                        print('   STACK:', ((err.text or '').strip()[:800]).replace('\n', ' | '))
-            PY
-            exit $RC
+          script: (cd native && ./gradlew :app:connectedDebugAndroidTest --no-daemon --stacktrace); RC=$?; python3 .github/scripts/print_connected_failures.py || true; exit $RC
 
       - name: Upload instrumentation reports
         if: always()
