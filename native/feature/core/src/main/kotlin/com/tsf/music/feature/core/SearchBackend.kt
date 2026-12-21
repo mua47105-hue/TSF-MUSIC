@@ -67,4 +67,11 @@ interface PulseSearchBackend {
 
     /** Personal-note FTS hits for the query (empty below the 3-char gate). */
     suspend fun noteHits(query: String): List<NoteHit> = emptyList()
+
+    /**
+     * S5 learning (B23/C35): a result-row click reports the SEARCH_CLICK
+     * event through the real MINDBEAT ledger (kill-switch gated inside
+     * the facade). Fire-and-forget; never blocks playback.
+     */
+    fun noteResultClick(track: Track, rankInResults: Int) {}
 }

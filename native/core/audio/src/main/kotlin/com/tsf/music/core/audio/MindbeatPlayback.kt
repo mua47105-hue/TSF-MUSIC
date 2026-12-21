@@ -3,11 +3,8 @@ package com.tsf.music.core.audio
 import android.content.Context
 import com.tsf.music.core.mindbeat.Mindbeat
 import com.tsf.music.core.mindbeat.TrackBrief
-import com.tsf.music.core.mindbeat.TrackStartMeta
-import com.tsf.music.core.mindbeat.bakedToTrackFeatures
 import com.tsf.music.core.mindbeat.loadFeatureTable
 import com.tsf.music.core.mindbeat.lookupBakedFeatures
-import com.tsf.music.core.model.ReasonCode
 import com.tsf.music.core.model.SourceSurface
 import com.tsf.music.core.model.Track
 
@@ -46,6 +43,10 @@ class MindbeatPlaybackAdapter(
     private val mindbeat: Mindbeat,
     private val legacyRadioFallback: suspend (Track, Int) -> List<Track> = { _, _ -> emptyList() },
     private val onFailure: (String, Throwable) -> Unit = { _, _ -> },
+    /** #71 — the boot dispatcher for the deferred warm/rebuild pass (default IO). */
+    private val warmDispatcher: kotlinx.coroutines.CoroutineDispatcher = kotlinx.coroutines.Dispatchers.IO,
+    /** #71 — first-paint deferral before the 7 MB feature-table parse (TS: 300 ms). */
+    private val warmDelayMs: Long = 300L,
 ) : PlaybackMindbeat {
     private suspend fun refreshProfile(stage: String) {
         try {
@@ -60,21 +61,24 @@ class MindbeatPlaybackAdapter(
     private fun surfaceOf(raw: String?): SourceSurface =
         SourceSurface.entries.firstOrNull { it.wire == raw } ?: SourceSurface.USER_QUEUE
 
-    private fun reasonOf(track: Track): ReasonCode? =
-        ReasonCode.entries.firstOrNull { it.wire == track.reasonCode }
-
     override suspend fun init() {
+        // C49: cold-start snapshot serves immediately; the deferred rebuild
+        // runs once, behind first frame, off the boot critical path (#71).
         mindbeat.init()
-        refreshProfile("mindbeat.adapter.init.profile")
     }
 
     override suspend fun warmHeavyTables() {
-        mindbeat.ledger
-        try {
-            loadFeatureTable()
-        } catch (t: Throwable) {
-            rethrowCancellation(t)
-            Unit
+        // C31 (TS `setTimeout(..., 300)`): the 7 MB parse + bandit hydrate +
+        // deferred profile rebuild never run on the boot critical path.
+        kotlinx.coroutines.withContext(warmDispatcher) {
+            kotlinx.coroutines.delay(warmDelayMs)
+            try {
+                loadFeatureTable()
+            } catch (t: Throwable) {
+                rethrowCancellation(t)
+                Unit
+            }
+            mindbeat.warmHeavyTables()
         }
     }
 
@@ -87,62 +91,55 @@ class MindbeatPlaybackAdapter(
     }
 
     override suspend fun trackStarted(track: Track, surface: String) {
-        val ledger = mindbeat.ledger ?: return
-        val baked = lookupBakedFeatures(track.title, track.artist)
-        val features = if (baked != null) {
-            bakedToTrackFeatures(baked)
-        } else {
-            mindbeat.featuresForTrack(track.artist, track.title, track.album)
-        }
-        val meta = TrackStartMeta(
-            trackId = track.id,
-            artist = track.artist,
-            artistId = track.artistId,
-            title = track.title,
-            language = track.language,
-            genre = track.genre,
-            year = track.year,
-            durationMs = track.duration * 1000.0,
-            energy = features.energy,
-            valence = features.valence,
-            wasRecommended = track.isRecommended,
-            reasonCode = reasonOf(track),
-            explorationSlot = track.exploration,
-        )
-        ledger.trackStarted(meta, surfaceOf(surface))
+        // #73: the persisted kill switch gates every learning write (TS
+        // `if (!this.ledger || this.disabled) return`).
+        if (mindbeat.isDisabled()) return
+        // #72: duration-0 tracks keep the TS (track.duration || 210) fallback,
+        // calibrate applies, REC_EXPOSURE + favorite-genre backfill included.
+        mindbeat.trackStarted(track, surfaceOf(surface))
     }
 
     override suspend fun trackFinished(skip: Boolean, cause: String) {
+        // TS parity: no disabled check — a disabled trackStarted never
+        // creates an in-flight listen, so the facade finalize returns null
+        // and nothing is learned (brain/bandit/profile all no-op).
         mindbeat.trackFinished(skip, cause)
     }
 
     override fun markPendingSkip() {
+        if (mindbeat.recsDisabled()) return
         mindbeat.ledger?.markPendingSkip()
     }
 
     override suspend fun seek(fromMs: Long, toMs: Long) {
+        if (mindbeat.recsDisabled()) return
         mindbeat.ledger?.seek(fromMs.toDouble(), toMs.toDouble())
     }
 
     override suspend fun liked(track: Track, surface: String) {
+        if (mindbeat.recsDisabled()) return
         mindbeat.ledger?.liked(TrackBrief(track.id, track.artist, track.artistId), surfaceOf(surface))
         refreshProfile("mindbeat.adapter.liked.profile")
     }
 
     override suspend fun unliked(track: Track) {
+        if (mindbeat.recsDisabled()) return
         mindbeat.ledger?.unliked(TrackBrief(track.id, track.artist, track.artistId))
         refreshProfile("mindbeat.adapter.unliked.profile")
     }
 
     override suspend fun queueAdded(track: Track, surface: String) {
+        if (mindbeat.recsDisabled()) return
         mindbeat.ledger?.queueAdded(TrackBrief(track.id, track.artist, track.artistId), surfaceOf(surface))
     }
 
     override suspend fun queueRemoved(trackId: String, wasRecommended: Boolean) {
+        if (mindbeat.recsDisabled()) return
         mindbeat.ledger?.queueRemoved(trackId, wasRecommended)
     }
 
     override suspend fun heartbeat(positionMs: Long) {
+        if (mindbeat.recsDisabled()) return
         mindbeat.ledger?.heartbeat(positionMs.toDouble())
     }
 

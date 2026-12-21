@@ -217,6 +217,45 @@ class StoreWeeklyCrateCacheStore(private val store: TsfStore) : WeeklyCrateCache
     }
 }
 
+/** TsfStore-backed lyric-mood delta persistence (C33, `lyricMoodCache`). */
+class StoreLyricMoodKV(
+    private val store: TsfStore,
+    private val onFailure: (String, Throwable) -> Unit = { _, _ -> },
+) : com.tsf.music.core.mindbeat.LyricMoodKV {
+    override suspend fun get(key: String): Map<String, Double>? {
+        val raw = store.getRaw(KEY_PREFIX + key) ?: return null
+        return try {
+            val obj = Json.parseToJsonElement(raw) as? JsonObject ?: return null
+            val out = LinkedHashMap<String, Double>(obj.size)
+            for ((k, v) in obj) {
+                val d = (v as? JsonPrimitive)?.doubleOrNull
+                if (d != null) out[k] = d
+            }
+            out
+        } catch (t: Throwable) {
+            if (t is kotlinx.coroutines.CancellationException) throw t
+            onFailure("mindbeat.lyricMood.read", t)
+            null
+        }
+    }
+
+    override suspend fun set(key: String, value: Map<String, Double>) {
+        try {
+            val obj = buildJsonObject {
+                for ((k, v) in value) put(k, v)
+            }
+            store.putRaw(KEY_PREFIX + key, obj.toString())
+        } catch (t: Throwable) {
+            if (t is kotlinx.coroutines.CancellationException) throw t
+            onFailure("mindbeat.lyricMood.write", t)
+        }
+    }
+
+    private companion object {
+        const val KEY_PREFIX = "tsf.mindbeat.trust.v1."
+    }
+}
+
 /** Production MINDBEAT catalog over the real `:core:network` JioSaavn pipeline (#32). */
 class NetworkCatalogApi : CatalogApi {
     override suspend fun search(query: String, limit: Int): List<Track> =
@@ -265,6 +304,8 @@ fun buildTsfMindbeatRuntime(
     val ledgerStore = SqliteLedgerStore(db, onFailure = { stage, t -> onFailure(stage, t) })
     val trustKV = StoreTrustKV(store, onFailure = { stage, t -> onFailure(stage, t) })
     val sessionStore = StoreSessionSnapshotsStore(store, onFailure = { stage, t -> onFailure(stage, t) })
+    // C33: the lyric-mood cache persists under the same TsfStore KV prefix.
+    val lyricMoodKv = StoreLyricMoodKV(store, onFailure = { stage, t -> onFailure(stage, t) })
     val mindbeat = Mindbeat(
         catalog = catalog,
         ledgerStore = ledgerStore,
@@ -272,9 +313,19 @@ fun buildTsfMindbeatRuntime(
         localLibrary = StoreLocalLibrary(store),
         sessionSnapshotsStore = sessionStore,
         weeklyCacheStore = StoreWeeklyCrateCacheStore(store),
+        lyricMoodKv = lyricMoodKv,
         clock = clock,
         onFailure = { stage, t -> onFailure(stage, t) },
     )
+    // Phase 1 lazy backfill: a genre on play writes into the favorite row.
+    mindbeat.onFavoriteGenreBackfill = { trackId, genre ->
+        try {
+            store.backfillFavoriteGenre(trackId, genre)
+        } catch (t: Throwable) {
+            if (t is kotlinx.coroutines.CancellationException) throw t
+            onFailure("mindbeat.backfillFavoriteGenre", t)
+        }
+    }
     val playback = MindbeatPlaybackAdapter(
         mindbeat = mindbeat,
         onFailure = { stage, t -> onFailure(stage, t) },

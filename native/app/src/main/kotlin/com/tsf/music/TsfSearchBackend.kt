@@ -2,6 +2,8 @@ package com.tsf.music
 
 import com.tsf.music.core.model.Track
 import com.tsf.music.core.model.recordingKey
+import com.tsf.music.core.mindbeat.lookupBakedFeatures
+import com.tsf.music.core.mindbeat.QueryCorrection
 import com.tsf.music.core.network.AbortController
 import com.tsf.music.core.network.AbortSignal
 import com.tsf.music.core.network.NetworkRuntime
@@ -16,6 +18,7 @@ import com.tsf.music.core.search.EngineDeps
 import com.tsf.music.core.search.FRAGMENT_KEY
 import com.tsf.music.core.search.LearnEvent
 import com.tsf.music.core.search.ResolvedFragment
+import com.tsf.music.core.search.SessionVibe
 import com.tsf.music.core.search.SNAPSHOT_KEY
 import com.tsf.music.core.search.SearchV2Options
 import com.tsf.music.core.search.SearchV2Result
@@ -40,6 +43,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -68,6 +72,8 @@ class TsfSearchBackend(
     private class StoreEngineDeps(
         private val runtime: TsfContainer.Runtime,
     ) : EngineDeps {
+        private val mindbeat get() = runtime.mindbeat.mindbeat
+
         override suspend fun <T> kvGet(key: String): T? = withContext(Dispatchers.IO) {
             when (key) {
                 SNAPSHOT_KEY -> {
@@ -101,16 +107,46 @@ class TsfSearchBackend(
             }
         }
 
-        override suspend fun eventsSince(ts: Long): List<LearnEvent> = emptyList()
-
-        /**
-         * The shipped app does not yet persist the MINDBEAT kill switch
-         * (`TasteScreen` state is local), so engine learning is honestly
-         * enabled; reads still return neutral values below.
-         */
-        override fun disabled(): Boolean {
-            return false
+        /** S5 learning reads the real MINDBEAT ledger (SEARCH_CLICK joins). */
+        override suspend fun eventsSince(ts: Long): List<LearnEvent> {
+            val events = try {
+                mindbeat.eventsSince(ts)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                NetworkRuntime.bestEffortFailure("app.search.eventsSince", t)
+                null
+            } ?: return emptyList()
+            return events.map { e ->
+                LearnEvent(
+                    type = e.type.wire,
+                    ts = e.ts,
+                    trackId = e.trackId,
+                    payload = e.payload,
+                )
+            }
         }
+
+        /** The kill switch is the app-wide persisted MINDBEAT switch (C35/B23). */
+        override fun disabled(): Boolean = mindbeat.recsDisabled()
+
+        override fun artistAffinity(artist: String): Double {
+            val profile = mindbeat.profile
+            val key = artist.trim().lowercase(Locale.ROOT)
+            return profile.artists[key]?.w ?: 0.0
+        }
+
+        override fun mutedArtists(): Set<String> =
+            mindbeat.profile.corrections.mutedArtists.map { it.trim().lowercase(Locale.ROOT) }.toSet()
+
+        /** BAR 3.8 — the room's target energy via the facade's vibe context. */
+        override fun sessionVibe(): SessionVibe? {
+            val ctx = mindbeat.searchVibeContext() ?: return null
+            return SessionVibe(targetEnergy = ctx.targetEnergy, maxBonus = ctx.maxBonus)
+        }
+
+        override fun trackEnergy(title: String, artist: String): Double? =
+            lookupBakedFeatures(title, artist)?.e
     }
 
     private val deps: EngineDeps = StoreEngineDeps(runtime)
@@ -251,9 +287,19 @@ class TsfSearchBackend(
         if (ctrl.signal.aborted || !isCurrent(gen)) {
             return PulseSearchResponse(PulseSearchPage())
         }
+        // S5 learning (B23/C35): the correlated QUERY event + the click
+        // join context (kill-switch gated inside the facade).
+        reportQueryEvent(result, query)
         val page = result.toPage(hasMore = result.tracks.isNotEmpty())
         synchronized(lock) {
-            if (activeGen == gen) activeCatalogRows = result.tracks
+            if (activeGen == gen) {
+                activeCatalogRows = result.tracks
+                activeCorrelation = CorrelationContext(
+                    query = query,
+                    normalized = query.trim().lowercase(Locale.ROOT),
+                    correlationId = result.correlationId,
+                )
+            }
         }
         val plan = result.plan
         val verifier = if (plan != null && plan.kind == "lyric_fragment" && result.tracks.isNotEmpty()) {
@@ -428,6 +474,76 @@ class TsfSearchBackend(
         synchronized(lock) {
             activeGen += 1
             abortActiveLocked()
+            activeCorrelation = null
+        }
+    }
+
+    /** Last correlated query context (v2 join key for clicks). */
+    @Volatile
+    private var activeCorrelation: CorrelationContext? = null
+
+    private data class CorrelationContext(
+        val query: String,
+        val normalized: String,
+        val correlationId: String,
+    )
+
+    override fun noteResultClick(track: Track, rankInResults: Int) {
+        // Fire-and-forget: the ledger write must never block the click.
+        val ctx = synchronized(lock) { activeCorrelation }
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                if (ctx != null) {
+                    mindbeatFacade().searchClickedV2(
+                        trackId = track.id,
+                        rankInResults = rankInResults,
+                        query = ctx.query,
+                        normalizedQuery = ctx.normalized,
+                        correlationId = ctx.correlationId,
+                        lyricVerified = track.lyricMatch == true,
+                    )
+                } else {
+                    mindbeatFacade().searchClicked(track.id, rankInResults)
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                NetworkRuntime.bestEffortFailure("app.search.click", t)
+            }
+        }
+    }
+
+    private fun mindbeatFacade() = runtime.mindbeat.mindbeat
+
+    /** Fire-and-forget correlated SEARCH_QUERY event (S5). */
+    private fun reportQueryEvent(result: SearchV2Result, q: String) {
+        val facade = runtime.mindbeat.mindbeat
+        val probes = result.probes
+        val planKind = result.plan?.kind ?: ""
+        val latency = result.latencyMs.toDouble()
+        val correlationId = result.correlationId
+        val corrected = result.corrected
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                facade.searchQueriedV2(
+                    query = q,
+                    normalized = q.trim().lowercase(Locale.ROOT),
+                    resultCount = result.tracks.size,
+                    planKind = planKind,
+                    probes = probes,
+                    latencyMs = latency,
+                    corrections = if (corrected != null) {
+                        listOf(QueryCorrection(from = q, to = corrected))
+                    } else {
+                        emptyList()
+                    },
+                    correlationId = correlationId,
+                )
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                NetworkRuntime.bestEffortFailure("app.search.queryEvent", t)
+            }
         }
     }
 

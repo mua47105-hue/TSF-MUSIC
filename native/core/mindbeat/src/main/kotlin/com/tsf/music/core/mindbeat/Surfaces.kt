@@ -30,7 +30,7 @@ data class SurfaceCtx(
     /** Phase 3 — the bandit arm map (absent = pre-hydration). */
     val banditArms: Map<String, Arm>? = null,
     /** Emit REC_EXPOSURE for every served recommendation (survivorship-safe §5.1). */
-    val onExposure: ((trackId: String, surface: SourceSurface, rankInPool: Int, exploration: Boolean) -> Unit)? = null,
+    val onExposure: (suspend (trackId: String, surface: SourceSurface, rankInPool: Int, exploration: Boolean) -> Unit)? = null,
 )
 
 /** Track → engine candidate (proxy features attached). */

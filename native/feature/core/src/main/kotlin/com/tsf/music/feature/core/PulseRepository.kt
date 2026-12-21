@@ -58,10 +58,25 @@ interface PulseAppRepository {
     fun addMemory(trackId: String, note: String): List<SongMemory>?
     fun deleteMemory(trackId: String, memoryId: String): List<SongMemory>?
 
+    /**
+     * Track-aware memory/bookmark reads (#78): the full [Track] resolves a
+     * stable recording key even when the track id is absent from the
+     * persisted store index (search rows, network playlists, live queue).
+     * Defaults fall back to the id-keyed path above.
+     */
+    fun memories(track: Track): List<SongMemory> = memories(track.id)
+    fun addMemory(track: Track, note: String): List<SongMemory>? = addMemory(track.id, note)
+    fun deleteMemory(track: Track, memoryId: String): List<SongMemory>? = deleteMemory(track.id, memoryId)
+
     /** Player bookmarks in seconds (ContentStore stores whole-second rows). */
     fun bookmarks(trackId: String): List<Double>
     fun saveBookmark(trackId: String, seconds: Double): List<Double>?
     fun deleteBookmark(trackId: String, seconds: Double): List<Double>?
+
+    /** Track-aware bookmark paths (#78) — same key-resolution contract. */
+    fun bookmarks(track: Track): List<Double> = bookmarks(track.id)
+    fun saveBookmark(track: Track, seconds: Double): List<Double>? = saveBookmark(track.id, seconds)
+    fun deleteBookmark(track: Track, seconds: Double): List<Double>? = deleteBookmark(track.id, seconds)
 
     /** Offline download lifecycle; true only after a real persisted success. */
     fun downloadTrack(track: Track): Boolean

@@ -162,7 +162,7 @@ suspend fun buildDailyMixesV2(
         var yesterdayCount = 0
         val maxYesterday = ceil(total * Cadence.MIX_MAX_REPEAT_FROM_YESTERDAY).toInt()
 
-        fun take(n: Int, pools: List<CandidatePool>) {
+        suspend fun take(n: Int, pools: List<CandidatePool>) {
             var remaining = n
             for (c in ranked) {
                 if (remaining <= 0 || picks.size >= total) break

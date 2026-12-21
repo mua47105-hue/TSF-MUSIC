@@ -32,7 +32,11 @@ import com.tsf.music.core.mindbeat.GenerateOptions
 import com.tsf.music.core.mindbeat.MoodPoint
 import com.tsf.music.core.mindbeat.generatePlaylistV2
 import com.tsf.music.core.model.Track
+import com.tsf.music.core.network.FeedFetchers
+import com.tsf.music.core.network.FeedOptions
 import com.tsf.music.core.network.NetworkRuntime
+import com.tsf.music.core.network.searchAlbumCollections
+import com.tsf.music.core.network.searchSaavn
 import com.tsf.music.core.search.searchMusicV2
 import com.tsf.music.feature.ai.DecadeRadioMix
 import com.tsf.music.feature.ai.DnaBlendStatus
@@ -57,6 +61,7 @@ import com.tsf.music.feature.ai.concertRowToTracks
 import com.tsf.music.feature.ai.decodeConcert
 import com.tsf.music.feature.core.AndroidShareHost
 import com.tsf.music.feature.core.OnboardingSpec
+import com.tsf.music.feature.core.PagerHomeFeed
 import com.tsf.music.feature.core.PlayerController
 import com.tsf.music.feature.core.PulseApp
 import com.tsf.music.feature.core.SharedPreferencesOverlayStorage
@@ -140,6 +145,44 @@ fun TsfApp(controllerOverride: PlayerController? = null) {
     }
     val playerUiState by controller.state.collectAsState()
     var syncedLyricsByTrack by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+
+    // ── F17 host seams (#77): the endless home feed pager, the warm shelf
+    // bandit order and its engagement reward all route through the real
+    // MINDBEAT facade (kill-switch gated inside it).
+    val homeFeed = remember(runtime) {
+        PagerHomeFeed(
+            FeedFetchers(
+                searchSongs = { q, page, signal -> searchSaavn(q, 30, signal, page) },
+                searchAlbums = { q, page, signal -> searchAlbumCollections(q, page, 20, signal) },
+            ),
+            options = FeedOptions(
+                songQueryGenerator = { runtime.mindbeat.mindbeat.feedSongQueries() },
+            ),
+        )
+    }
+    var homeShelfOrder by remember { mutableStateOf<List<String>?>(null) }
+    LaunchedEffect(runtime) {
+        val facade = runtime.mindbeat.mindbeat
+        facade.init()
+        val present = listOf("crate", "mixes", "onTheRise", "because")
+        val ranked = facade.rankHomeShelves(present)
+        // TS HomeScreen parity: only a REAL bandit reordering changes the
+        // layout (cold arms return input order ⇒ keep null = legacy layout).
+        if (ranked != present) homeShelfOrder = ranked
+    }
+    val onShelfEngagement: (String) -> Unit = remember(runtime) {
+        { shelfId ->
+            scope.launch {
+                try {
+                    runtime.mindbeat.mindbeat.noteShelfEngagement(shelfId)
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (t: Throwable) {
+                    NetworkRuntime.bestEffortFailure("app.home.shelfEngagement", t)
+                }
+            }
+        }
+    }
 
     var screen by remember { mutableStateOf(TsfScreen.CORE) }
     var wireState by remember { mutableStateOf(WireUiState()) }
@@ -411,6 +454,9 @@ fun TsfApp(controllerOverride: PlayerController? = null) {
                 dataSaver = dataSaver,
                 wireContent = wireScreen,
                 searchBackend = searchBackend,
+                homeFeed = homeFeed,
+                homeShelfOrder = homeShelfOrder,
+                onShelfEngagement = onShelfEngagement,
                 overlayStorage = overlayStorage,
                 overlayLedger = overlayLedger,
                 mindbeatReady = mindbeatReady,

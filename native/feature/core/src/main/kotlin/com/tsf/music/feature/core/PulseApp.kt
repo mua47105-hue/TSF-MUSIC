@@ -652,6 +652,11 @@ fun PulseApp(
 
     fun play(tracks: List<Track>, index: Int) {
         if (tracks.isEmpty()) return
+        // B23/C35: report the SEARCH_CLICK learning event (fire-and-forget,
+        // kill-switch gated inside the facade) before playback takes over.
+        tracks.getOrNull(index)?.let { clicked ->
+            searchBackend?.noteResultClick(clicked, index + 1)
+        }
         playerController.playQueue(tracks, index)
         open(PulseOverlay.Player)
     }
@@ -1002,10 +1007,10 @@ fun PulseApp(
         parseLrc(syncedLyricsByTrack[activeShown?.id])
     }
     val activeMemories = remember(appRepository, activeShown?.id, memoriesVersion) {
-        activeShown?.let { appRepository.memories(it.id) }.orEmpty()
+        activeShown?.let { appRepository.memories(it) }.orEmpty()
     }
     val activeBookmarks = remember(appRepository, activeShown?.id, bookmarksVersion) {
-        activeShown?.let { appRepository.bookmarks(it.id) }.orEmpty()
+        activeShown?.let { appRepository.bookmarks(it) }.orEmpty()
     }
     val top = overlays.lastOrNull()
 
@@ -1196,7 +1201,7 @@ fun PulseApp(
                             onTagMemory = { note ->
                                 val track = activeShown
                                 if (track != null) {
-                                    if (appRepository.addMemory(track.id, note) != null) {
+                                    if (appRepository.addMemory(track, note) != null) {
                                         memoriesVersion += 1
                                     } else {
                                         toast = "COULD NOT SAVE THE MEMORY"
@@ -1206,7 +1211,7 @@ fun PulseApp(
                             onDeleteMemory = { id ->
                                 val track = activeShown
                                 if (track != null) {
-                                    if (appRepository.deleteMemory(track.id, id) != null) {
+                                    if (appRepository.deleteMemory(track, id) != null) {
                                         memoriesVersion += 1
                                     } else {
                                         toast = "COULD NOT REMOVE THE MEMORY"
@@ -1245,7 +1250,7 @@ fun PulseApp(
                                 val track = activeShown
                                 if (track != null) {
                                     val snappedMs = ProgressSpec.snapBookmarkPosition((sec * 1000.0).roundToInt().toLong())
-                                    if (appRepository.saveBookmark(track.id, snappedMs / 1000.0) != null) {
+                                    if (appRepository.saveBookmark(track, snappedMs / 1000.0) != null) {
                                         bookmarksVersion += 1
                                     } else {
                                         toast = "COULD NOT SAVE THE BOOKMARK"
@@ -1255,7 +1260,7 @@ fun PulseApp(
                             onBookmarkDelete = { sec ->
                                 val track = activeShown
                                 if (track != null) {
-                                    if (appRepository.deleteBookmark(track.id, sec) != null) {
+                                    if (appRepository.deleteBookmark(track, sec) != null) {
                                         bookmarksVersion += 1
                                     } else {
                                         toast = "COULD NOT REMOVE THE BOOKMARK"

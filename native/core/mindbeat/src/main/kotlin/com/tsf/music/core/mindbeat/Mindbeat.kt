@@ -2,15 +2,21 @@ package com.tsf.music.core.mindbeat
 
 import com.tsf.music.core.model.ListenGrade
 import com.tsf.music.core.model.PlayCountEntry
+import com.tsf.music.core.model.ReasonCode
 import com.tsf.music.core.model.SafetyFilter
+import com.tsf.music.core.model.SourceSurface
 import com.tsf.music.core.model.Track
 import com.tsf.music.core.model.TrackSource
 import com.tsf.music.core.model.WeeklyCrate
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.Calendar
 import java.util.Locale
+
+/** TS parity: `(track.duration || 210) * 1000` — unknown durations default to 210 s. */
+const val DEFAULT_TRACK_DURATION: Double = 210.0
 
 /**
  * MINDBEAT facade — the app's single intelligence entry point, ported
@@ -109,6 +115,7 @@ class Mindbeat(
     private val localLibrary: LocalLibrary = EmptyLocalLibrary,
     sessionSnapshotsStore: SessionSnapshotsStore = MemorySessionSnapshotsStore(),
     private val weeklyCacheStore: WeeklyCrateCacheStore = MemoryWeeklyCrateCacheStore(),
+    private val lyricMoodKv: LyricMoodKV? = null,
     private val clock: () -> Long = { System.currentTimeMillis() },
     private val onFailure: (String, Throwable) -> Unit = { _, _ -> },
 ) {
@@ -128,6 +135,9 @@ class Mindbeat(
     private val riseCache = OnTheRiseCache(clock)
     private var weeklyMem: WeeklyCrate? = null
     private var recSkipStrikes = 0
+
+    /** C33 — the lyric-mood delta cache (kv-backed, LRU-1000). */
+    private val lyricMood: LyricMoodCache = LyricMoodCache(lyricMoodKv)
 
     private val soundAlikeEngineLazy = lazy {
         SoundAlikeEngine(
@@ -159,6 +169,11 @@ class Mindbeat(
         }
     }
 
+    /** Cold-start handle from the last [init] (C49 snapshot + deferred rebuild). */
+    @Volatile
+    var coldStartHandle: ColdStartHandle? = null
+        private set
+
     private suspend fun doInit() {
         val store = ledgerStore
         if (store != null) {
@@ -188,15 +203,84 @@ class Mindbeat(
             },
             onFailure = onFailure,
         )
+        // C49: the snapshot serves immediately; the full rebuild is the
+        // deferred half of the handle — never run synchronously here.
         try {
-            t.coldStart(clock()) { rebuildProfileFor(t) }
+            coldStartHandle = t.coldStart(clock()) { rebuildProfileFor(t) }
         } catch (c: CancellationException) {
             throw c
         } catch (t2: Throwable) {
             onFailure("facade.init.trust", t2)
         }
         trust = t
-        guard("facade.init.bandit", Unit) { bandit.hydrate() }
+    }
+
+    /**
+     * C49 deferred rebuild: run the cold-start handle's rebuild exactly
+     * once, off the boot critical path (the app launches this after first
+     * frame — `MindbeatPlaybackAdapter.warmHeavyTables`). Safe to call
+     * repeatedly; only the first call rebuilds.
+     */
+    suspend fun runDeferredRebuild(): TasteProfile {
+        init()
+        val handle = coldStartHandle ?: return profile
+        val done = deferredRebuildDone
+        if (done != null) return done
+        val rebuilt = try {
+            handle.deferredRebuild()
+        } catch (c: CancellationException) {
+            throw c
+        } catch (t: Throwable) {
+            onFailure("facade.deferredRebuild", t)
+            return profile
+        }
+        deferredRebuildDone = rebuilt
+        return rebuilt
+    }
+
+    private var deferredRebuildDone: TasteProfile? = null
+
+    /** Await the deferred rebuild while the heavy warm pass runs (idempotent). */
+    suspend fun warmHeavyTables() {
+        loadHindiLexicon()
+        runDeferredRebuild()
+        guard("facade.warm.bandit", Unit) { bandit.hydrate() }
+        lyricMood.hydrate()
+        setLyricDeltaProvider { key -> lyricMood.get(key) }
+        rebuildObservations()
+    }
+
+    /** Tier-3 observation feed rebuilt from the last 90 days of listens. */
+    private suspend fun rebuildObservations() {
+        val l = ledger ?: return
+        val next = LinkedHashMap<String, MutableList<FeatureObservation>>()
+        try {
+            for (li in l.getListens(90)) {
+                val arr = next[li.trackId] ?: mutableListOf()
+                if (arr.size < 8) arr.add(FeatureObservation(li.energy, li.completionRatio))
+                next[li.trackId] = arr
+            }
+        } catch (c: CancellationException) {
+            throw c
+        } catch (t: Throwable) {
+            onFailure("facade.warm.observations", t)
+            return
+        }
+        if (next.size > 5000) {
+            // Law ⑧: trim to the 5000 most recent tracks.
+            val keep = next.entries.toList().takeLast(5000)
+            next.clear()
+            for ((k, v) in keep) next[k] = v
+        }
+        observations = next
+    }
+
+    private var observations: MutableMap<String, MutableList<FeatureObservation>> = LinkedHashMap()
+
+    private suspend fun feedObservation(trackId: String, energy: Double, completion: Double) {
+        val arr = observations.getOrPut(trackId) { mutableListOf() }
+        if (arr.size >= 8) arr.removeAt(0)
+        arr.add(FeatureObservation(energy, completion))
     }
 
     suspend fun ready() = init()
@@ -306,6 +390,9 @@ class Mindbeat(
         kv.put("onboardingSeeds", artists)
         kv.put("onboardingGenres", genres)
         kv.put("onboardingSeedTs", now)
+        // Onboarding is well past first frame: hydrate (idempotent) so the
+        // seeds land in arms now rather than queueing behind warm.
+        guard("facade.onboarding.banditHydrate", Unit) { bandit.hydrate() }
         for (artist in artists) bandit.seedArtist(artist)
         guard("facade.onboarding.bandit", Unit) { bandit.flushNow() }
         rebuildProfile()
@@ -323,6 +410,9 @@ class Mindbeat(
             l.finalizeTrack(userInitiated, cause)
         } ?: return null
         brain.push(record)
+        // A finish is always well past first frame: hydrate (idempotent)
+        // so the observation lands in arms now rather than queueing.
+        guard("facade.trackFinished.banditHydrate", Unit) { bandit.hydrate() }
         bandit.observe(record)
         guard("facade.trackFinished.bandit", Unit) { bandit.flushNow() }
         if (record.wasRecommended) {
@@ -331,8 +421,227 @@ class Mindbeat(
                 record.grade == ListenGrade.MID_SKIP
             recSkipStrikes = if (bad) recSkipStrikes + 1 else 0
         }
+        // BAR 7 — the SingAlong dwell fold (weak positive signal).
+        foldSingalongDwell(record)
+        // Tier-3 observation feed (bounded, per track).
+        feedObservation(record.trackId, record.energy, record.completionRatio)
         guard("facade.trackFinished.profile", Unit) { rebuildProfile() }
         return record
+    }
+
+    /** BAR 7 — SingAlong view visibility bookkeeping (fold at finish). */
+    fun noteSingAlongVisible(visible: Boolean) {
+        if (visible) {
+            if (singalongSince == null) singalongSince = clock()
+        } else if (singalongSince != null) {
+            accumulateSingalong(clock() - singalongSince!!, null)
+            singalongSince = null
+        }
+    }
+
+    private var singalongSince: Long? = null
+    private val singalongOpenMs = LinkedHashMap<String, Long>()
+    private var activeTrackIdForDwell: String = ""
+
+    private fun accumulateSingalong(deltaMs: Long, trackId: String?) {
+        if (deltaMs <= 0) return
+        val id = trackId ?: activeTrackIdForDwell
+        if (id.isEmpty()) return
+        singalongOpenMs[id] = (singalongOpenMs[id] ?: 0L) + deltaMs
+        // Law ⑧ — the accumulator holds at most a handful of rows; cap 8.
+        while (singalongOpenMs.size > 8) {
+            val oldest = singalongOpenMs.keys.firstOrNull() ?: break
+            singalongOpenMs.remove(oldest)
+        }
+    }
+
+    private suspend fun foldSingalongDwell(record: ListenRecord) {
+        val id = record.trackId
+        // An open window at finalize time belongs to THIS track (the finalize
+        // precedes the next trackStarted in the player flow): fold it in
+        // WITHOUT closing — the view stays open for the next track.
+        var openMs = singalongOpenMs[id] ?: 0L
+        val since = singalongSince
+        if (since != null) openMs += maxOf(0L, clock() - since)
+        singalongOpenMs.remove(id)
+        if (record.grade != ListenGrade.COMPLETED || !(record.durationMs > 0.0)) return
+        val ratio = openMs / record.durationMs
+        if (ratio < SingalongDwell.MIN_OPEN_RATIO) return
+        val l = ledger ?: return
+        guard("facade.singalong.dwell", Unit) {
+            l.singalongDwell(TrackBrief(record.trackId, record.artist, null), ratio, record.surface)
+        }
+        bandit.bumpExternal(trackArmKey(record.trackId), SingalongDwell.WEIGHT, 0.0)
+        bandit.bumpExternal(artistArmKey(record.artist), SingalongDwell.WEIGHT, 0.0)
+        scheduleRebuild()
+    }
+
+    /** Debounced rebuild — rapid likes fire ONE rebuild, not three (TS parity). */
+    fun scheduleRebuild() {
+        if (rebuildJob?.isActive == true) {
+            pendingRebuild = true
+            return
+        }
+        rebuildJob = backgroundScope.launch {
+            try {
+                guard("facade.rebuild.debounce", Unit) { rebuildProfile() }
+                // A request that arrived while the rebuild ran fires exactly
+                // one more pass (the TS clearTimeout + setTimeout collapse).
+                while (pendingRebuild) {
+                    pendingRebuild = false
+                    guard("facade.rebuild.debounce", Unit) { rebuildProfile() }
+                }
+            } finally {
+                rebuildJob = null
+            }
+        }
+    }
+
+    @Volatile
+    private var pendingRebuild = false
+    private var rebuildJob: kotlinx.coroutines.Job? = null
+    private val backgroundScope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default,
+    )
+
+    /**
+     * Player instrumentation: start a listen. TS `trackStarted` parity —
+     * the kill switch gates ALL learning writes (C48); duration falls back
+     * to the 210 s default when unknown; tier-3 calibration applies over
+     * the estimate; recommended tracks emit REC_EXPOSURE (survivorship-
+     * safe §5.1); a genre on play lazily backfills the favorite row; the
+     * SingAlong dwell window follows the track.
+     */
+    suspend fun trackStarted(track: Track, surface: SourceSurface) {
+        init()
+        if (isDisabled() || ledger == null) return
+        // BAR 7 — the dwell window follows the track: fold any open
+        // window into the PREVIOUS track's accumulator, then re-point it.
+        if (singalongSince != null && activeTrackIdForDwell.isNotEmpty() &&
+            activeTrackIdForDwell != track.id
+        ) {
+            accumulateSingalong(clock() - singalongSince!!, activeTrackIdForDwell)
+            singalongSince = clock() // the view stays open; time now bills to the new track
+        }
+        activeTrackIdForDwell = track.id
+        // Tier-0..2 estimate, then tier-3 behavioral calibration on top.
+        var feats = featuresForTrack(track.artist, track.title, track.album)
+        val obs = observations[track.id]
+        if (!obs.isNullOrEmpty()) feats = calibrate(feats, obs)
+        val meta = TrackStartMeta(
+            trackId = track.id,
+            artist = track.artist,
+            artistId = track.artistId,
+            title = track.title,
+            language = track.language,
+            genre = track.genre,
+            year = track.year,
+            durationMs = (track.duration.takeIf { it > 0.0 } ?: DEFAULT_TRACK_DURATION) * 1000.0,
+            energy = feats.energy,
+            valence = feats.valence,
+            wasRecommended = track.isRecommended,
+            reasonCode = track.reasonCode?.let { wire ->
+                ReasonCode.entries.firstOrNull { it.wire == wire }
+            },
+            explorationSlot = track.exploration,
+        )
+        ledger!!.trackStarted(meta, surface)
+        if (track.isRecommended) {
+            guard("facade.trackStarted.recExposed", Unit) {
+                ledger!!.recExposed(track.id, surface, 0, track.exploration)
+            }
+        }
+        // Phase 1 — lazy favorite-genre backfill on play.
+        val genre = track.genre
+        if (!genre.isNullOrEmpty()) {
+            onFavoriteGenreBackfill?.invoke(track.id, genre)
+        }
+    }
+
+    /** Favorite-genre lazy backfill seam (the app installs TsfStore's here). */
+    var onFavoriteGenreBackfill: ((trackId: String, genre: String) -> Unit)? = null
+
+    /** Explicit negative: NOT_FOR_ME ledger event + mutedTracks + rebuild. */
+    suspend fun notForMe(track: Track, surface: SourceSurface) {
+        init()
+        if (ledger == null) return
+        guard("facade.notForMe", Unit) {
+            ledger!!.notForMe(track.id, surface, track.reasonCode)
+        }
+        trust?.profile?.corrections?.mutedTracks?.add(track.id)
+        guard("facade.notForMe.rebuild", Unit) { rebuildProfile() }
+    }
+
+    /** C33 — score fetched lyrics, cache the bounded delta, persist. */
+    suspend fun noteLyricsFetched(title: String?, artist: String?, lyricsText: String?): Double? =
+        lyricMood.noteLyricsFetched(title, artist, lyricsText)
+
+    /** The lyric-mood cache exposed for app wiring/tests. */
+    val lyricMoodCache: LyricMoodCache get() = lyricMood
+
+    /** Player instrumentation: progress tick (ledger passthrough, TS parity). */
+    suspend fun heartbeat(elapsedMs: Double) {
+        ledger?.heartbeat(elapsedMs)
+    }
+
+    /** Player instrumentation: seek (ledger passthrough, TS parity). */
+    suspend fun seek(fromMs: Double, toMs: Double) {
+        ledger?.seek(fromMs, toMs)
+    }
+
+    /** Player instrumentation: pending-skip mark (ledger passthrough). */
+    fun markPendingSkip() {
+        ledger?.markPendingSkip()
+    }
+
+    /** SEARCH V2 (§5.6) — correlated query event; kill-switch gated (B23). */
+    suspend fun searchQueriedV2(
+        query: String,
+        normalized: String,
+        resultCount: Int,
+        planKind: String,
+        probes: List<String>,
+        latencyMs: Double,
+        corrections: List<QueryCorrection>,
+        correlationId: String,
+    ) {
+        init()
+        if (isDisabled() || ledger == null) return
+        guard("facade.searchQueriedV2", Unit) {
+            ledger!!.searchQueriedV2(query, normalized, resultCount, planKind, probes, latencyMs, corrections, correlationId)
+        }
+    }
+
+    /** SEARCH V2 (§5.6) — correlated click; kill-switch gated (B23). */
+    suspend fun searchClickedV2(
+        trackId: String,
+        rankInResults: Int,
+        query: String,
+        normalizedQuery: String,
+        correlationId: String,
+        lyricVerified: Boolean = false,
+    ) {
+        init()
+        if (isDisabled() || ledger == null) return
+        guard("facade.searchClickedV2", Unit) {
+            ledger!!.searchClickedV2(trackId, rankInResults, query, normalizedQuery, correlationId, lyricVerified)
+        }
+    }
+
+    /** Legacy S5 click (no correlation context). */
+    suspend fun searchClicked(trackId: String, rankInResults: Int) {
+        init()
+        if (isDisabled() || ledger == null) return
+        guard("facade.searchClicked", Unit) {
+            ledger!!.searchClicked(trackId, rankInResults)
+        }
+    }
+
+    /** Raw-event reader for the search learning loop (S5; null when absent). */
+    suspend fun eventsSince(ts: Long): List<LedgerEvent>? {
+        init()
+        val l = ledger ?: return null
+        return guard("facade.eventsSince", null) { l.getEventsSince(ts) }
     }
 
     suspend fun exportJSON(): String {
@@ -361,6 +670,14 @@ class Mindbeat(
         now = clock(),
         listens = listens,
         banditArms = bandit.snapshot(),
+        onExposure = { trackId, surface, rank, exploration ->
+            // Survivorship-safe §5.1: every served recommendation emits
+            // REC_EXPOSURE (best-effort, never throws into the surface).
+            val l = ledger ?: return@SurfaceCtx
+            guard("facade.surfaceCtx.recExposed", Unit) {
+                l.recExposed(trackId, surface, rank, exploration)
+            }
+        },
     )
 
     private suspend fun <T> guard(stage: String, fallback: T, block: suspend () -> T): T =
@@ -592,6 +909,29 @@ class Mindbeat(
 
     fun feedSongQueries(): List<String> =
         feedSongQueries(profile, currentSession(), disabled = disabledNow())
+
+    /** BAR 3 — home shelf calibration bandit (kill-switch gated, one pull/pass). */
+    private val shelfCalibration = ShelfCalibration(bandit)
+
+    /** Ranked AI home shelves (input order when cold/disabled — byte-identical). */
+    suspend fun rankHomeShelves(shelfIds: List<String>): List<String> {
+        init()
+        if (isDisabled()) return shelfIds
+        return guard("facade.rankHomeShelves", shelfIds) {
+            shelfCalibration.rankHomeShelves(shelfIds, clock(), profile.boundaries.toBoundaryOffsets())
+        }
+    }
+
+    /** The user opened a ranked shelf's collection: reward that context arm. */
+    suspend fun noteShelfEngagement(shelfId: String): Boolean {
+        init()
+        if (isDisabled()) return false
+        val ok = guard("facade.noteShelfEngagement", false) {
+            shelfCalibration.noteShelfEngagement(shelfId, clock())
+        }
+        if (ok) guard("facade.noteShelfEngagement.flush", Unit) { bandit.flushNow() }
+        return ok
+    }
 
     fun searchVibeContext(): SearchVibeContext? =
         searchVibeContext(currentSession(), disabled = disabledNow())

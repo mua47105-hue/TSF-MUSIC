@@ -484,24 +484,29 @@ class AndroidShareHost(
     override suspend fun isSharingAvailable(): Boolean = true // Android always owns an ACTION_SEND chooser.
 
     override suspend fun captureCard(layer: GraphicsLayer): String? {
+        // The 1080×1080 ARGB target (~4.7 MB) and the rendered source are
+        // recycled on EVERY path — success, compress-failure, exception
+        // (#76): no bitmap outlives the capture call.
+        var source: Bitmap? = null
+        var target: Bitmap? = null
         return try {
-            val source = renderLayer(layer)
-            val target = Bitmap.createBitmap(ShareSpec.CAPTURE_PX, ShareSpec.CAPTURE_PX, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(target)
+            source = renderLayer(layer)
+            val drawn = Bitmap.createBitmap(ShareSpec.CAPTURE_PX, ShareSpec.CAPTURE_PX, Bitmap.Config.ARGB_8888)
+            target = drawn
+            val canvas = Canvas(drawn)
             canvas.drawBitmap(
                 source,
                 null,
                 Rect(0, 0, ShareSpec.CAPTURE_PX, ShareSpec.CAPTURE_PX),
                 Paint(Paint.FILTER_BITMAP_FLAG),
             )
-            if (source !== target) source.recycle()
             val dir = File(context.cacheDir, ShareSpec.FILE_DIR).apply { mkdirs() }
             val file = File(dir, "${ShareSpec.FILE_NAME}.png")
+            var ok = false
             FileOutputStream(file).use { out ->
-                if (!target.compress(Bitmap.CompressFormat.PNG, ShareSpec.CAPTURE_QUALITY, out)) {
-                    return null
-                }
+                ok = drawn.compress(Bitmap.CompressFormat.PNG, ShareSpec.CAPTURE_QUALITY, out)
             }
+            if (!ok) return null
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
             uri.toString()
         } catch (c: CancellationException) {
@@ -509,6 +514,12 @@ class AndroidShareHost(
         } catch (t: Throwable) {
             NetworkRuntime.bestEffortFailure("share.capture", t)
             null
+        } finally {
+            // Defensive recycle: each bitmap at most once, never re-thrown.
+            val s = source
+            val t = target
+            if (s != null && s !== t) runCatching { s.recycle() }
+            if (t != null) runCatching { t.recycle() }
         }
     }
 

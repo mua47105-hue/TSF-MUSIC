@@ -76,8 +76,10 @@ class TsfPulseRepository(
         val feedNewAlbums: List<Collection> = feed?.newAlbums ?: emptyList()
         val feedFeatured: List<Collection> = feed?.featured ?: emptyList()
         for (album in feedNewAlbums + feedFeatured) {
+            // #78: only record chart entries that actually carry rows — an
+            // empty entry would shadow the kind-based fallback forever.
             val current: List<Track> = chartTracks[album.id] ?: emptyList()
-            chartTracks[album.id] = current
+            if (current.isNotEmpty()) chartTracks[album.id] = current
         }
     }
 
@@ -147,6 +149,13 @@ class TsfPulseRepository(
         store.getPlaylists().firstOrNull { it.id == collection.id }?.let { return it.tracks }
         val charts = store.getChartsCache(allowStale = true)?.shelves.orEmpty()
         charts.firstOrNull { it.collection.id == collection.id }?.let { return it.tracks }
+        val feed = store.getHomeFeedCache(allowStale = true)
+        // #78: feed-cache albums (newAlbums/featured) resolve through the
+        // persisted shelf rows when present, then the kind-based catalog.
+        if (feed != null && (feed.newAlbums + feed.featured).any { it.id == collection.id }) {
+            val shelfRows = synchronized(lock) { chartTracks[collection.id] }
+            if (!shelfRows.isNullOrEmpty()) return shelfRows
+        }
         val catalog = catalogTracks()
         return when (collection.kind) {
             CollectionKind.ARTIST ->
@@ -210,6 +219,21 @@ class TsfPulseRepository(
 
     private fun keyFor(trackId: String): String? = trackById(trackId)?.let { recordingKey(it) }
 
+    /**
+     * #78: resolve the recording key for the track at hand — the persisted
+     * index first, then the track's own identity (search rows, network
+     * playlists and live-queue tracks resolve even before any playback
+     * side-effect persists them).
+     */
+    private fun keyFor(track: Track): String {
+        trackById(track.id)?.let { known ->
+            val knownKey = recordingKey(known)
+            if (knownKey.isNotBlank()) return knownKey
+        }
+        record(track)
+        return recordingKey(track)
+    }
+
     private fun memoriesForKey(key: String): List<SongMemory> =
         content.listTags(key).sortedBy { it.at }.map { SongMemory(it.id, it.at, it.note) }
 
@@ -218,8 +242,25 @@ class TsfPulseRepository(
         return memoriesForKey(key)
     }
 
+    override fun memories(track: Track): List<SongMemory> = memoriesForKey(keyFor(track))
+
     override fun addMemory(trackId: String, note: String): List<SongMemory>? {
         val key = keyFor(trackId) ?: return null
+        val clean = note.trim()
+        if (clean.isEmpty()) return null
+        return try {
+            content.attachTag(key, now(), clean) ?: return null
+            memoriesForKey(key)
+        } catch (c: CancellationException) {
+            throw c
+        } catch (t: Throwable) {
+            NetworkRuntime.bestEffortFailure("pulse.repository.memory.add", t)
+            null
+        }
+    }
+
+    override fun addMemory(track: Track, note: String): List<SongMemory>? {
+        val key = keyFor(track)
         val clean = note.trim()
         if (clean.isEmpty()) return null
         return try {
@@ -247,6 +288,20 @@ class TsfPulseRepository(
         }
     }
 
+    override fun deleteMemory(track: Track, memoryId: String): List<SongMemory>? {
+        val key = keyFor(track)
+        if (content.listTags(key).none { it.id == memoryId }) return null
+        return try {
+            if (!content.removeTag(memoryId)) return null
+            memoriesForKey(key)
+        } catch (c: CancellationException) {
+            throw c
+        } catch (t: Throwable) {
+            NetworkRuntime.bestEffortFailure("pulse.repository.memory.delete", t)
+            null
+        }
+    }
+
     private fun bookmarksForKey(key: String): List<Double> =
         content.listBookmarks(key).map { it.positionMs / 1000.0 }.distinct().sorted()
 
@@ -254,6 +309,8 @@ class TsfPulseRepository(
         val key = keyFor(trackId) ?: return emptyList()
         return bookmarksForKey(key)
     }
+
+    override fun bookmarks(track: Track): List<Double> = bookmarksForKey(keyFor(track))
 
     override fun saveBookmark(trackId: String, seconds: Double): List<Double>? {
         val key = keyFor(trackId) ?: return null
@@ -270,8 +327,40 @@ class TsfPulseRepository(
         }
     }
 
+    override fun saveBookmark(track: Track, seconds: Double): List<Double>? {
+        val key = keyFor(track)
+        if (!seconds.isFinite() || seconds < 0.0) return null
+        val positionMs = Math.round(seconds * 1000.0)
+        return try {
+            content.addBookmark(key, positionMs, "", now()) ?: return null
+            bookmarksForKey(key)
+        } catch (c: CancellationException) {
+            throw c
+        } catch (t: Throwable) {
+            NetworkRuntime.bestEffortFailure("pulse.repository.bookmark.save", t)
+            null
+        }
+    }
+
     override fun deleteBookmark(trackId: String, seconds: Double): List<Double>? {
         val key = keyFor(trackId) ?: return null
+        if (!seconds.isFinite()) return null
+        val row = content.listBookmarks(key).firstOrNull {
+            abs(it.positionMs / 1000.0 - seconds) <= 0.5
+        } ?: return null
+        return try {
+            if (!content.removeBookmark(row.id)) return null
+            bookmarksForKey(key)
+        } catch (c: CancellationException) {
+            throw c
+        } catch (t: Throwable) {
+            NetworkRuntime.bestEffortFailure("pulse.repository.bookmark.delete", t)
+            null
+        }
+    }
+
+    override fun deleteBookmark(track: Track, seconds: Double): List<Double>? {
+        val key = keyFor(track)
         if (!seconds.isFinite()) return null
         val row = content.listBookmarks(key).firstOrNull {
             abs(it.positionMs / 1000.0 - seconds) <= 0.5

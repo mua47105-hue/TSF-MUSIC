@@ -198,7 +198,7 @@ suspend fun buildWeeklyCrate(
     var prevCount = 0
     val maxPrev = ceil(total * Cadence.WEEKLY_MAX_PREV_REPEAT).toInt()
 
-    fun take(n: Int, pools: List<CandidatePool>) {
+    suspend fun take(n: Int, pools: List<CandidatePool>) {
         var remaining = n
         for (c in ranked) {
             if (remaining <= 0 || picks.size >= total) break
