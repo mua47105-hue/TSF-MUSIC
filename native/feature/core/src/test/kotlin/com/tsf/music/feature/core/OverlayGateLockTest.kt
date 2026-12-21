@@ -6,10 +6,12 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
 import java.io.File
 
 class OverlayGateLockTest {
+    @DisplayName("F10: WhatsNewDialog shows once, marks seen, close writes dismissed timestamp")
     @Test
     fun whatsNewShowsOnceMarksSeenAndCloseWritesDismissedTimestamp() {
         val storage = MemoryOverlayStorage()
@@ -36,6 +38,7 @@ class OverlayGateLockTest {
         assertEquals("1", storage.get(WhatsNewSpec.SEEN_KEY))
     }
 
+    @DisplayName("F10: onboarding gate races mindbeat ready 4s and honors the dual done flag")
     @Test
     fun gateRacesMindbeatReadyWithFourSecondsAndHonorsDualDoneFlag() = runBlocking {
         val prefs = MemoryOverlayStorage()

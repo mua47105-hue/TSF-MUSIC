@@ -177,6 +177,12 @@ object WireSpec {
         "Naming the mix",
     )
 
+    /**
+     * F4 — each stage's acid highlight holds for the 540 ms design beat
+     * (`5 stages × 540ms` from the MINDBEAT pipeline animation).
+     */
+    const val STAGE_HIGHLIGHT_MS: Int = 540
+
     /** Phase → stage index, exact `PHASE_TO_STAGE` table. */
     val PHASE_TO_STAGE: Map<String, Int> = mapOf(
         "understanding" to 0,

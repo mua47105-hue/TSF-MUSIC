@@ -1,5 +1,8 @@
 package com.tsf.music.feature.ai
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -237,6 +240,16 @@ fun MindbeatWireScreen(
                     WireSpec.STAGES.forEachIndexed { index, label ->
                         val done = WireSpec.stageDone(state.stage, index)
                         val active = WireSpec.stageActive(state.stage, index)
+                        // F4 — the active stage's acid highlight eases in over
+                        // the 540 ms design beat (5 stages × 540ms pipeline).
+                        val stageHighlight by animateColorAsState(
+                            targetValue = if (active) PulseColors.acid else PulseColors.onInk40,
+                            animationSpec = tween(
+                                durationMillis = if (active) WireSpec.STAGE_HIGHLIGHT_MS else 0,
+                                easing = LinearEasing,
+                            ),
+                            label = "wireStageHighlight$index",
+                        )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -246,7 +259,7 @@ fun MindbeatWireScreen(
                                 text = label,
                                 size = 10.5.sp,
                                 color = when {
-                                    active -> PulseColors.acid
+                                    active -> stageHighlight
                                     done -> PulseColors.onInk
                                     else -> PulseColors.onInk40
                                 },

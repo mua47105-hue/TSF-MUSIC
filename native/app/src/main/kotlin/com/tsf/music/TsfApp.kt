@@ -66,8 +66,10 @@ import com.tsf.music.feature.core.PlayerController
 import com.tsf.music.feature.core.PulseApp
 import com.tsf.music.feature.core.SharedPreferencesOverlayStorage
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
@@ -198,6 +200,21 @@ fun TsfApp(controllerOverride: PlayerController? = null) {
         )
     }
     var toast by remember { mutableStateOf<String?>(null) }
+
+    // F7 — the app renders nothing until the bundled fonts are preloaded
+    // (the fonts-ready mark): first paint never flashes a fallback typeface.
+    // The first attempt runs synchronously during composition (a fast
+    // resource-cache pass); the async path retries only when that failed.
+    var fontsReady by remember(context.applicationContext) {
+        mutableStateOf(TsfFontGate.preloadBundledFonts(context.applicationContext))
+    }
+    LaunchedEffect(context.applicationContext, fontsReady) {
+        if (!fontsReady) {
+            fontsReady = withContext(Dispatchers.Default) {
+                TsfFontGate.preloadBundledFonts(context.applicationContext)
+            }
+        }
+    }
 
     val playResolved: suspend (List<Track>, Int) -> Int = remember(controller) {
         { tracks, startIndex ->
@@ -444,6 +461,13 @@ fun TsfApp(controllerOverride: PlayerController? = null) {
             onToast = { toast = it },
             journeyHost = wireJourneyHost,
         )
+    }
+
+    // F7 — nothing renders until the fonts-ready mark flips; the pending
+    // state is an honest empty paper shell (no fallback-typeface flash).
+    if (!fontsReady) {
+        Box(modifier = Modifier.fillMaxSize().background(PulseColors.paper))
+        return
     }
 
     Box(modifier = Modifier.fillMaxSize().background(PulseColors.paper)) {
