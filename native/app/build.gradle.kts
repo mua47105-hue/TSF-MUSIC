@@ -37,6 +37,30 @@ android {
             it.systemProperty("tsf.app.dir", projectDir.absolutePath)
         }
     }
+
+    signingConfigs {
+        // v6.0.0 signed release path: CI decodes ANDROID_KEYSTORE_BASE64 to
+        // ANDROID_KEYSTORE_PATH and passes the store/key passwords. Local
+        // builds without the env stay unsigned (honest, never fake-signed).
+        create("release") {
+            val ksPath = System.getenv("ANDROID_KEYSTORE_PATH")
+            if (ksPath != null) {
+                storeFile = File(ksPath)
+                storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("ANDROID_KEYSTORE_ALIAS")
+                keyPassword = System.getenv("ANDROID_KEYSTORE_KEY_PASSWORD")
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+            if (System.getenv("ANDROID_KEYSTORE_PATH") != null) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+        }
+    }
 }
 
 kotlin {

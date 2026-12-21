@@ -307,6 +307,12 @@ if [ "$FINAL_RESULT" = "green" ] && [ "$NEW_HEAD" != "$INITIAL_HEAD" ]; then
   else
     APK="$(find native/app/build/outputs/apk/debug -maxdepth 1 -type f -name '*.apk' -print -quit 2>/dev/null || true)"
     if [ -n "$APK" ]; then
+      # Standardized asset name (matches android-kotlin.yml): the rolling
+      # release always exposes exactly one `tsf-music-kotlin-debug.apk`.
+      STAGED_APK="/tmp/tsf-music-kotlin-debug.apk"
+      if cp "$APK" "$STAGED_APK"; then
+        APK="$STAGED_APK"
+      fi
       if gh release view nightly-kotlin-debug >/dev/null 2>&1; then
         if gh release upload nightly-kotlin-debug "$APK" --clobber &&
            gh release edit nightly-kotlin-debug --target "$INTEGRATION_BRANCH" --notes "Rolling debug APK from verified integration ${NEW_HEAD:0:8} (run ${RUN_ID})."; then
