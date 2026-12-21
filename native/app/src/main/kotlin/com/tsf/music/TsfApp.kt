@@ -28,23 +28,27 @@ import com.tsf.music.core.designsystem.MonoText
 import com.tsf.music.core.designsystem.PulseColors
 import com.tsf.music.core.network.NetworkRuntime
 import com.tsf.music.core.search.searchMusicV2
+import com.tsf.music.feature.ai.DnaBlendStatus
 import com.tsf.music.feature.ai.GenreExplorerScreen
 import com.tsf.music.feature.ai.MindbeatWireScreen
 import com.tsf.music.feature.ai.PremiumScreen
 import com.tsf.music.feature.ai.RewindUiState
 import com.tsf.music.feature.ai.StatsScreen
 import com.tsf.music.feature.ai.StatsUiState
+import com.tsf.music.feature.ai.TasteDnaActions
 import com.tsf.music.feature.ai.TasteScreen
 import com.tsf.music.feature.ai.TasteUiState
 import com.tsf.music.feature.ai.WireUiState
 import com.tsf.music.feature.ai.GeneratedMixUi
 import com.tsf.music.feature.ai.concertRowToTracks
 import com.tsf.music.feature.ai.decodeConcert
+import com.tsf.music.feature.core.OnboardingSpec
 import com.tsf.music.feature.core.PlayerController
 import com.tsf.music.feature.core.PulseApp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.io.File
 import java.util.Locale
 
 /**
@@ -103,6 +107,25 @@ fun TsfApp(controllerOverride: PlayerController? = null) {
     }
     var toast by remember { mutableStateOf<String?>(null) }
 
+    suspend fun refreshTasteNow() {
+        val loaded = loadTasteUiState(runtime, dataSaver)
+        tasteState = loaded
+        wireState = wireState.copy(disabled = loaded.recsOff, recsOff = loaded.recsOff)
+    }
+
+    fun refreshTaste(onFailure: () -> Unit = {}) {
+        scope.launch {
+            try {
+                refreshTasteNow()
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                NetworkRuntime.bestEffortFailure("app.taste.hydrate", t)
+                onFailure()
+            }
+        }
+    }
+
     fun openStats() {
         statsState = StatsUiState(
             stats = store.getStats(),
@@ -110,6 +133,10 @@ fun TsfApp(controllerOverride: PlayerController? = null) {
             radar = null,
         )
         screen = TsfScreen.STATS
+    }
+
+    LaunchedEffect(Unit) {
+        refreshTaste()
     }
 
     LaunchedEffect(toast) {
@@ -244,10 +271,73 @@ fun TsfApp(controllerOverride: PlayerController? = null) {
                 state = tasteState,
                 onBack = { screen = TsfScreen.WIRE },
                 onShareCode = { code -> shareText(context, code) },
-                onBlendCreated = { toast = "BLEND COMPUTED — NOT SAVED YET" },
+                onBlendCreated = { blend ->
+                    scope.launch {
+                        try {
+                            val outcome = saveTasteBlendPlaylist(blend, store)
+                            toast = when (outcome) {
+                                is TasteBlendSaveOutcome.Saved -> TasteDnaActions.blendCreatedMessage(
+                                    added = outcome.added,
+                                    shared = outcome.shared,
+                                    partial = outcome.partial,
+                                )
+                                TasteBlendSaveOutcome.NothingResolved ->
+                                    TasteDnaActions.blendToastMessage(DnaBlendStatus.NOTHING_RESOLVED)
+                                TasteBlendSaveOutcome.Failed ->
+                                    TasteDnaActions.blendToastMessage(DnaBlendStatus.FAILED)
+                            }
+                        } catch (c: CancellationException) {
+                            throw c
+                        } catch (t: Throwable) {
+                            NetworkRuntime.bestEffortFailure("app.taste.blend", t)
+                            toast = TasteDnaActions.blendToastMessage(DnaBlendStatus.CAUGHT)
+                        }
+                    }
+                },
+                onBoostArtist = { artist ->
+                    scope.launch {
+                        try {
+                            runtime.mindbeat.mindbeat.boostArtist(artist)
+                            refreshTasteNow()
+                        } catch (c: CancellationException) {
+                            throw c
+                        } catch (t: Throwable) {
+                            NetworkRuntime.bestEffortFailure("app.taste.boost", t)
+                            toast = "COULD NOT SAVE BOOST — TRY AGAIN"
+                        }
+                    }
+                },
+                onToggleMute = { artist, wasMuted ->
+                    scope.launch {
+                        try {
+                            if (wasMuted) {
+                                runtime.mindbeat.mindbeat.unmuteArtist(artist)
+                            } else {
+                                runtime.mindbeat.mindbeat.muteArtist(artist)
+                            }
+                            refreshTasteNow()
+                        } catch (c: CancellationException) {
+                            throw c
+                        } catch (t: Throwable) {
+                            NetworkRuntime.bestEffortFailure("app.taste.mute", t)
+                            toast = "COULD NOT SAVE MUTE — TRY AGAIN"
+                        }
+                    }
+                },
                 onToggleKill = { disabled ->
                     tasteState = tasteState.copy(recsOff = disabled)
                     wireState = wireState.copy(disabled = disabled, recsOff = disabled)
+                    scope.launch {
+                        try {
+                            runtime.mindbeat.mindbeat.setDisabled(disabled)
+                        } catch (c: CancellationException) {
+                            throw c
+                        } catch (t: Throwable) {
+                            NetworkRuntime.bestEffortFailure("app.taste.killSwitch", t)
+                            toast = "COULD NOT SAVE KILL SWITCH — TRY AGAIN"
+                            refreshTaste()
+                        }
+                    }
                 },
                 onToggleDataSaver = { enabled ->
                     dataSaver = enabled
@@ -255,9 +345,25 @@ fun TsfApp(controllerOverride: PlayerController? = null) {
                     store.setDataSaver(enabled)
                     NetworkRuntime.dataSaverActive = enabled
                 },
-                onExportJson = { json -> shareText(context, json) },
+                onExportJson = { json ->
+                    File(context.filesDir, "tsf-taste-profile.json").writeText(json)
+                    shareText(context, json)
+                },
                 onReset = {
-                    tasteState = TasteUiState(profile = null, recsOff = tasteState.recsOff, dataSaver = dataSaver)
+                    scope.launch {
+                        try {
+                            runtime.mindbeat.mindbeat.resetProfile()
+                            store.putRaw("${StoreTrustKV.PREFIX}onboardingDone", "false")
+                            store.removeRaw(OnboardingSpec.DONE_KEY)
+                            store.removeRaw(OnboardingSpec.PROGRESS_KEY)
+                            refreshTasteNow()
+                        } catch (c: CancellationException) {
+                            throw c
+                        } catch (t: Throwable) {
+                            NetworkRuntime.bestEffortFailure("app.taste.reset", t)
+                            toast = "COULD NOT RESET TASTE MODEL — TRY AGAIN"
+                        }
+                    }
                 },
                 onToast = { toast = it },
             )
@@ -292,7 +398,16 @@ fun TsfApp(controllerOverride: PlayerController? = null) {
 
         TsfNavDock(
             current = screen,
-            onSelect = { target -> if (target == TsfScreen.STATS) openStats() else screen = target },
+            onSelect = { target ->
+                when (target) {
+                    TsfScreen.STATS -> openStats()
+                    TsfScreen.TASTE -> {
+                        screen = target
+                        refreshTaste()
+                    }
+                    else -> screen = target
+                }
+            },
             modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 4.dp),
         )
 
@@ -354,6 +469,8 @@ private fun shareText(context: Context, text: String) {
     try {
         context.startActivity(chooser)
     } catch (t: ActivityNotFoundException) {
+        NetworkRuntime.bestEffortFailure("app.share", t)
+    } catch (t: RuntimeException) {
         NetworkRuntime.bestEffortFailure("app.share", t)
     }
 }

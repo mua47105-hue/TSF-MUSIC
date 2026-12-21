@@ -332,4 +332,39 @@ class MindbeatTrustTest {
         assertEquals(now, fresh.profile.builtAt)
         assertTrue(fresh.profile.artists.isEmpty())
     }
+
+    @Test
+    @DisplayName("F22/C48: boost/mute/unmute persist corrections + snapshot and survive restart")
+    fun tasteDnaCorrectionsPersist() = runBlocking {
+        val kv = MemoryTrustKV()
+        val first = MindbeatTrust(kv = kv, clock = { now })
+        val handle = first.coldStart(now) { populatedProfile(now) }
+        handle.deferredRebuild()
+
+        first.boostArtist("  Arijit Singh ")
+        first.muteArtist("Diljit Dosanjh")
+        assertEquals(2.0, first.profile.corrections.boosts["arijit singh"] ?: 0.0, 1e-12)
+        assertTrue(first.profile.corrections.mutedArtists.contains("diljit dosanjh"))
+
+        val persisted = kv.get("corrections") as Corrections
+        assertEquals(2.0, persisted.boosts["arijit singh"] ?: 0.0, 1e-12)
+        assertTrue(persisted.mutedArtists.contains("diljit dosanjh"))
+        val snapshot = kv.get("profileSnapshot") as TasteProfile
+        assertTrue(snapshot.corrections.mutedArtists.contains("diljit dosanjh"))
+
+        // Restart: a fresh trust instance cold-starts from the persisted snapshot.
+        val second = MindbeatTrust(kv = kv, clock = { now })
+        second.coldStart(now) { emptyProfile(now) }
+        assertEquals(2.0, second.profile.corrections.boosts["arijit singh"] ?: 0.0, 1e-12)
+        assertTrue(second.profile.corrections.mutedArtists.contains("diljit dosanjh"))
+
+        second.unmuteArtist("Diljit Dosanjh")
+        assertFalse(second.profile.corrections.mutedArtists.contains("diljit dosanjh"))
+        assertFalse((kv.get("corrections") as Corrections).mutedArtists.contains("diljit dosanjh"))
+
+        // Blank artist names are ignored rather than persisted as empty keys.
+        val before = second.profile.corrections.boosts.toMap()
+        second.boostArtist("   ")
+        assertEquals(before, second.profile.corrections.boosts)
+    }
 }

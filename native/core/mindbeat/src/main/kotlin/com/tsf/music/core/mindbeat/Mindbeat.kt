@@ -262,6 +262,22 @@ class Mindbeat(
 
     fun recsDisabled(): Boolean = disabledNow()
 
+    /** Taste DNA actions (§6.6): boost/mute/un-mute persist in the trust profile. */
+    suspend fun boostArtist(artist: String) {
+        init()
+        trust?.boostArtist(artist)
+    }
+
+    suspend fun muteArtist(artist: String) {
+        init()
+        trust?.muteArtist(artist)
+    }
+
+    suspend fun unmuteArtist(artist: String) {
+        init()
+        trust?.unmuteArtist(artist)
+    }
+
     suspend fun resetProfile() {
         init()
         trust?.resetProfile(clock())

@@ -129,7 +129,7 @@ class StoreTrustKV(
         return out
     }
 
-    private companion object {
+    internal companion object {
         const val PREFIX = "tsf.mindbeat.trust.v1."
     }
 }

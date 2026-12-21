@@ -125,6 +125,38 @@ class MindbeatTrust(
         listeners.forEach { it(value) }
     }
 
+    /** Taste DNA action (§6.6): boost an artist ×2 and persist corrections. */
+    suspend fun boostArtist(artist: String) {
+        val key = normalizeArtist(artist)
+        if (key.isEmpty()) return
+        profile.corrections.boosts[key] = 2.0
+        persistCorrections()
+    }
+
+    /** Taste DNA action (§6.6): mute an artist and persist corrections. */
+    suspend fun muteArtist(artist: String) {
+        val key = normalizeArtist(artist)
+        if (key.isEmpty()) return
+        if (!profile.corrections.mutedArtists.contains(key)) {
+            profile.corrections.mutedArtists.add(key)
+        }
+        persistCorrections()
+    }
+
+    /** Taste DNA action (§6.6): un-mute an artist and persist corrections. */
+    suspend fun unmuteArtist(artist: String) {
+        val key = normalizeArtist(artist)
+        if (key.isEmpty()) return
+        profile.corrections.mutedArtists.removeAll { it == key }
+        persistCorrections()
+    }
+
+    private suspend fun persistCorrections() {
+        kv.put(TRUST_KEY_CORRECTIONS, profile.corrections)
+        kv.put(TRUST_KEY_SNAPSHOT, profile)
+        listeners.forEach { it(profile) }
+    }
+
     /** Kill switch: disable all recommendations (classic-only, §10.4). */
     suspend fun setDisabled(off: Boolean) {
         disabled = off
