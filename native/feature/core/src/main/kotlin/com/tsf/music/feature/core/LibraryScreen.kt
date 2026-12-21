@@ -45,6 +45,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.tsf.music.core.designsystem.Brutal
 import com.tsf.music.core.designsystem.MonoText
 import com.tsf.music.core.designsystem.OutlineText
@@ -146,6 +147,7 @@ fun LibraryScreen(
                             shadow = 2.dp,
                             modifier = Modifier
                                 .size(38.dp)
+                                .testTag("library-create-btn")
                                 .border(1.5.dp, PulseColors.ink)
                                 .background(PulseColors.paper),
                         ) {
@@ -492,7 +494,10 @@ fun LibraryScreen(
     }
 
     menuFor?.let { playlist ->
-        Dialog(onDismissRequest = { menuFor = null }) {
+        Dialog(
+            onDismissRequest = { menuFor = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
             Box(
                 modifier = Modifier.fillMaxSize().background(Color(0x8C161513)).padding(24.dp),
                 contentAlignment = Alignment.Center,
@@ -569,7 +574,10 @@ private fun LibraryDialog(
     onConfirm: (String) -> Unit,
 ) {
     var text by remember(initial) { mutableStateOf(initial) }
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
         Box(
             modifier = Modifier.fillMaxSize().background(Color(0x8C161513)).padding(24.dp),
             contentAlignment = Alignment.Center,
@@ -640,7 +648,10 @@ private fun LibraryDialog(
                         onClick = { onConfirm(text) },
                         shadow = 0.dp,
                         pressOffset = 1.dp,
-                        modifier = Modifier.border(1.5.dp, PulseColors.ink).background(PulseColors.acid),
+                        modifier = Modifier
+                            .testTag("library-dialog-confirm")
+                            .border(1.5.dp, PulseColors.ink)
+                            .background(PulseColors.acid),
                     ) {
                         MonoText(
                             text = confirmLabel,
@@ -679,6 +690,7 @@ private fun LibraryListRow(
         modifier = Modifier
             .fillMaxWidth()
             .background(PulseColors.paper)
+            .testTag("library-item-${item.key}")
             .pointerInput(item.key) {
                 detectTapGestures(onTap = { onOpen() }, onLongPress = { onLongPress() })
             }
@@ -733,6 +745,7 @@ private fun LibraryGridCard(
         Column(
             modifier = Modifier
                 .background(PulseColors.paper)
+                .testTag("library-item-${item.key}")
                 .pointerInput(item.key) {
                     detectTapGestures(onTap = { onOpen() }, onLongPress = { onLongPress() })
                 },

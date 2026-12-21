@@ -493,6 +493,9 @@ sealed interface PulseOverlay {
  * Index search state is owned here and delegates to [searchBackend] (wired by
  * `:app` to the real `:core:search` pipeline); without a backend the Index
  * renders an honest "engine not connected" end note instead of local data.
+ * Library, playlist, memory/bookmark, download and palette state delegate to
+ * [repository] (wired by `:app` to the real stores); without one the shell
+ * keeps the preview/demo defaults.
  */
 @Composable
 fun PulseApp(
@@ -512,15 +515,24 @@ fun PulseApp(
      * payloads keep the plain excerpt / honest miss card.
      */
     syncedLyricsByTrack: Map<String, String> = emptyMap(),
+    /**
+     * #34 host seam: persisted library/content/download/palette adapter.
+     * Null keeps the deterministic demo repository for previews/tests.
+     */
+    repository: PulseAppRepository? = null,
 ) {
     val fallbackController = remember { InMemoryPlayerController() }
     val playerController = controller ?: fallbackController
     val uiState by playerController.state.collectAsState()
+    val appRepository = remember(repository) { repository ?: DemoPulseAppRepository() }
+    val shellSnapshot = remember(appRepository) { appRepository.snapshot() }
     var tab by remember { mutableStateOf(PulseTab.HOME) }
     var overlays by remember { mutableStateOf<List<PulseOverlay>>(emptyList()) }
     var toast by remember { mutableStateOf<String?>(null) }
-    var playlists by remember { mutableStateOf(DemoCatalog.initialPlaylists) }
-    var nextPlaylistNumber by remember { mutableIntStateOf(1) }
+    var playlists by remember(appRepository) { mutableStateOf(shellSnapshot.playlists) }
+    var downloads by remember(appRepository) { mutableStateOf(shellSnapshot.downloads) }
+    var memoriesVersion by remember { mutableIntStateOf(0) }
+    var bookmarksVersion by remember { mutableIntStateOf(0) }
     var searchQuery by remember { mutableStateOf("") }
     var searchSource by remember { mutableStateOf(SearchSource.CATALOG) }
     var searchResults by remember { mutableStateOf<List<Track>>(emptyList()) }
@@ -535,8 +547,6 @@ fun PulseApp(
     var verifyJob by remember { mutableStateOf<Job?>(null) }
     val searchGeneration = remember { intArrayOf(0) }
     val searchScope = rememberCoroutineScope()
-    var memoriesByTrack by remember { mutableStateOf<Map<String, List<SongMemory>>>(emptyMap()) }
-    var bookmarksByTrack by remember { mutableStateOf<Map<String, List<Double>>>(emptyMap()) }
 
     LaunchedEffect(searchBackend) {
         val backend = searchBackend ?: return@LaunchedEffect
@@ -851,17 +861,31 @@ fun PulseApp(
         }
     }
 
-    fun openCollection(collection: Collection, tracks: List<Track> = DemoCatalog.tracksForCollection(collection)) {
-        open(PulseOverlay.CollectionRoute(collection, tracks))
+    val likedTracks = remember(appRepository, uiState.favorites) {
+        appRepository.favoriteTracks(uiState.favorites)
+    }
+
+    fun openCollection(collection: Collection, tracks: List<Track>? = null) {
+        open(PulseOverlay.CollectionRoute(collection, tracks ?: appRepository.tracksForCollection(collection)))
+    }
+
+    fun artistCollection(artist: String, artwork: String = ""): Collection = Collection(
+        id = "artist-${artist.lowercase().replace(' ', '-')}",
+        title = artist,
+        artwork = artwork,
+        subtitle = "Artist",
+        kind = CollectionKind.ARTIST,
+    )
+
+    fun openArtist(artist: String, artwork: String = "") {
+        val collection = artistCollection(artist, artwork)
+        openCollection(collection, appRepository.tracksForCollection(collection))
     }
 
     fun handleLibraryItem(item: LibraryItem) {
         when {
             item.kind == "stats" || item.kind == "crates-retry" -> open(PulseOverlay.Premium)
-            item.kind == "liked" -> openCollection(
-                DemoCatalog.likedCollection,
-                DemoCatalog.tracks.filter { uiState.favorites.contains(it.id) },
-            )
+            item.kind == "liked" -> openCollection(shellSnapshot.likedCollection, likedTracks)
             item.playlistId != null -> open(PulseOverlay.PlaylistRoute(item.playlistId))
             item.kind == "crate" -> openCollection(
                 Collection(
@@ -876,10 +900,7 @@ fun PulseApp(
                 Collection(id = item.key, title = item.title, artwork = item.artwork, subtitle = "Album", kind = CollectionKind.ALBUM),
                 item.tracks,
             )
-            item.kind == "artist" -> openCollection(
-                DemoCatalog.artistCollection(item.title),
-                DemoCatalog.tracks.filter { it.artist == item.title },
-            )
+            item.kind == "artist" -> openArtist(item.title, item.artwork)
             item.tracks.isNotEmpty() -> openCollection(
                 Collection(id = "item-${item.key}", title = item.title, artwork = item.artwork, subtitle = item.subtitle, kind = CollectionKind.ALBUM),
                 item.tracks,
@@ -888,17 +909,36 @@ fun PulseApp(
         }
     }
 
-    val likedTracks = DemoCatalog.tracks.filter { uiState.favorites.contains(it.id) }
     val libraryData = LibraryData(
         playlists = playlists,
         favorites = likedTracks,
-        recents = DemoCatalog.tracks.take(4),
-        downloads = emptyList(),
-        crates = DemoCatalog.crates,
+        recents = shellSnapshot.recents,
+        downloads = downloads,
+        crates = shellSnapshot.crates,
     )
+
+    fun saveTrackOffline(track: Track): Boolean {
+        val ok = appRepository.downloadTrack(track)
+        if (ok) {
+            downloads = listOf(track) + downloads.filterNot { it.id == track.id }
+        }
+        return ok
+    }
+
+    val homeData = remember(shellSnapshot.home, likedTracks) {
+        shellSnapshot.home.copy(
+            favorites = if (likedTracks.isEmpty()) shellSnapshot.home.favorites else likedTracks,
+        )
+    }
     val activeShown = uiState.active ?: uiState.optimistic
     val activeSyncedLines = remember(syncedLyricsByTrack, activeShown?.id) {
         parseLrc(syncedLyricsByTrack[activeShown?.id])
+    }
+    val activeMemories = remember(appRepository, activeShown?.id, memoriesVersion) {
+        activeShown?.let { appRepository.memories(it.id) }.orEmpty()
+    }
+    val activeBookmarks = remember(appRepository, activeShown?.id, bookmarksVersion) {
+        activeShown?.let { appRepository.bookmarks(it.id) }.orEmpty()
     }
     val top = overlays.lastOrNull()
 
@@ -913,16 +953,9 @@ fun PulseApp(
             ) {
                     when (tab) {
                         PulseTab.HOME -> HomeScreen(
-                            data = DemoCatalog.homeData.copy(
-                                favorites = if (likedTracks.isEmpty()) DemoCatalog.homeData.favorites else likedTracks,
-                            ),
+                            data = homeData,
                             onPlay = ::play,
-                            onOpenArtist = { artist ->
-                                openCollection(
-                                    DemoCatalog.artistCollection(artist),
-                                    DemoCatalog.tracks.filter { it.artist == artist },
-                                )
-                            },
+                            onOpenArtist = { artist -> openArtist(artist) },
                             onOpenCollection = { col -> openCollection(col) },
                             onOpenAI = {
                                 val ai = playlists.firstOrNull { it.aiGenerated }
@@ -941,7 +974,7 @@ fun PulseApp(
                             recents = emptyList(),
                             recentSearches = searchRecents,
                             noteHits = searchNoteHits,
-                            charts = DemoCatalog.charts,
+                            charts = shellSnapshot.home.charts,
                             initialSource = searchSource,
                             loading = searchLoading,
                             onQuerySubmit = ::submitSearch,
@@ -978,7 +1011,7 @@ fun PulseApp(
                             data = libraryData,
                             onOpenPlaylist = { p -> open(PulseOverlay.PlaylistRoute(p.id)) },
                             onOpenItem = ::handleLibraryItem,
-                            onOpenLiked = { tracks -> openCollection(DemoCatalog.likedCollection, tracks) },
+                            onOpenLiked = { tracks -> openCollection(shellSnapshot.likedCollection, tracks) },
                             onOpenPremium = { open(PulseOverlay.Premium) },
                             onOpenGenreMap = { tab = PulseTab.SEARCH },
                             onOpenStats = { open(PulseOverlay.Premium) },
@@ -987,15 +1020,9 @@ fun PulseApp(
                                 if (name.isEmpty()) {
                                     null
                                 } else {
-                                    val created = Playlist(
-                                        id = "user-$nextPlaylistNumber",
-                                        name = name,
-                                        createdAt = System.currentTimeMillis(),
-                                        tracks = emptyList(),
-                                    )
-                                    nextPlaylistNumber += 1
-                                    playlists = playlists + created
-                                    created
+                                    appRepository.createPlaylist(name)?.also { created ->
+                                        playlists = playlists + created
+                                    }
                                 }
                             },
                             onRenamePlaylist = { target, rawName ->
@@ -1003,15 +1030,21 @@ fun PulseApp(
                                 if (name.isEmpty()) {
                                     false
                                 } else {
-                                    playlists = playlists.map {
-                                        if (it.id == target.id) it.copy(name = name) else it
+                                    val persisted = appRepository.renamePlaylist(target.id, name)
+                                    if (persisted) {
+                                        playlists = playlists.map {
+                                            if (it.id == target.id) it.copy(name = name) else it
+                                        }
                                     }
-                                    true
+                                    persisted
                                 }
                             },
                             onDeletePlaylist = { target ->
-                                playlists = playlists.filterNot { it.id == target.id }
-                                true
+                                val persisted = appRepository.deletePlaylist(target.id)
+                                if (persisted) {
+                                    playlists = playlists.filterNot { it.id == target.id }
+                                }
+                                persisted
                             },
                             reduceMotion = reduceMotion,
                             dataSaver = dataSaver,
@@ -1055,112 +1088,148 @@ fun PulseApp(
         } else {
             key(top) {
                 when (top) {
-                    PulseOverlay.Player -> PlayerScreen(
-                        controller = playerController,
-                        state = uiState,
-                        palette = activeShown?.let { PaletteEngine.fallbackPalette(it.id) },
-                        energy = activeShown?.let { (abs(PaletteEngine.hashSeed(it.id)) % 100) / 100.0 },
-                        trackKey = activeShown?.id,
-                        lyricsExcerpt = activeShown?.lyricsSnippet,
-                        lyricMiss = activeShown?.hasLyrics == false,
-                        syncedLines = activeSyncedLines,
-                        memories = activeShown?.let { memoriesByTrack[it.id] }.orEmpty(),
-                        bookmarksSec = activeShown?.let { bookmarksByTrack[it.id] }.orEmpty(),
-                        onBack = ::close,
-                        onShare = { toast = "SHARE CARD READY" },
-                        onCast = {},
-                        onSave = { toast = "OFFLINE SAVE NEEDS THE DOWNLOAD ENGINE" },
-                        onArmFocus = { minutes -> playerController.armFocus(minutes) },
-                        onCancelFocus = { playerController.cancelFocus() },
-                        onSkipFocusPhase = { playerController.skipFocusPhase() },
-                        onTagMemory = { note ->
-                            val track = activeShown
-                            if (track != null) {
-                                val entry = SongMemory(
-                                    id = "mem-${System.nanoTime()}",
-                                    at = System.currentTimeMillis(),
-                                    note = note,
-                                )
-                                memoriesByTrack = memoriesByTrack + (
-                                    track.id to ((memoriesByTrack[track.id] ?: emptyList()) + entry)
-                                    )
-                            }
-                        },
-                        onDeleteMemory = { id ->
-                            val track = activeShown
-                            if (track != null) {
-                                memoriesByTrack = memoriesByTrack + (
-                                    track.id to (memoriesByTrack[track.id] ?: emptyList()).filterNot { it.id == id }
-                                    )
-                            }
-                        },
-                        onShiftVibe = { toast = "VIBE SHIFT — THE QUEUE ENGINE IS NOT WIRED IN THIS DEMO" },
-                        onSortByVibe = { toast = "SHUFFLE BY VIBE — THE QUEUE ENGINE IS NOT WIRED IN THIS DEMO" },
-                        onSurpriseMe = { toast = "SURPRISE ME — THE MIND BEAT ENGINE IS NOT WIRED IN THIS DEMO" },
-                        onConcertShare = {
-                            toast = if (uiState.queue.isEmpty()) {
-                                "NOTHING TO SHARE YET — QUEUE SOME SONGS"
-                            } else {
-                                "CONCERT CODE READY — SHARE SHEET OPENS FROM THE OS"
-                            }
-                        },
-                        onBookmarkSave = { sec ->
-                            val track = activeShown
-                            if (track != null) {
-                                val snappedMs = ProgressSpec.snapBookmarkPosition((sec * 1000.0).roundToInt().toLong())
-                                val next = ((bookmarksByTrack[track.id] ?: emptyList()) + snappedMs / 1000.0)
-                                    .distinct()
-                                    .sorted()
-                                bookmarksByTrack = bookmarksByTrack + (track.id to next)
-                            }
-                        },
-                        onBookmarkDelete = { sec ->
-                            val track = activeShown
-                            if (track != null) {
-                                val next = (bookmarksByTrack[track.id] ?: emptyList())
-                                    .filterNot { abs(it - sec) <= 0.5 }
-                                bookmarksByTrack = bookmarksByTrack + (track.id to next)
-                            }
-                        },
-                    )
+                    PulseOverlay.Player -> {
+                        val playerPalette = if (activeShown != null) {
+                            rememberPulsePalette(activeShown.id, activeShown.artwork, appRepository)
+                        } else {
+                            null
+                        }
+                        PlayerScreen(
+                            controller = playerController,
+                            state = uiState,
+                            palette = playerPalette,
+                            energy = activeShown?.let { (abs(PaletteEngine.hashSeed(it.id)) % 100) / 100.0 },
+                            trackKey = activeShown?.id,
+                            lyricsExcerpt = activeShown?.lyricsSnippet,
+                            lyricMiss = activeShown?.hasLyrics == false,
+                            syncedLines = activeSyncedLines,
+                            memories = activeMemories,
+                            bookmarksSec = activeBookmarks,
+                            onBack = ::close,
+                            onShare = { toast = "SHARE CARD READY" },
+                            onCast = {},
+                            onSave = {
+                                val track = activeShown
+                                when {
+                                    track == null -> toast = "NOTHING PLAYING TO SAVE"
+                                    downloads.any { it.id == track.id } -> toast = "ALREADY SAVED OFFLINE"
+                                    saveTrackOffline(track) -> toast = "SAVED OFFLINE — ${track.title.uppercase()}"
+                                    else -> toast = "OFFLINE SAVE FAILED — DOWNLOAD DID NOT COMPLETE"
+                                }
+                            },
+                            onArmFocus = { minutes -> playerController.armFocus(minutes) },
+                            onCancelFocus = { playerController.cancelFocus() },
+                            onSkipFocusPhase = { playerController.skipFocusPhase() },
+                            onTagMemory = { note ->
+                                val track = activeShown
+                                if (track != null) {
+                                    if (appRepository.addMemory(track.id, note) != null) {
+                                        memoriesVersion += 1
+                                    } else {
+                                        toast = "COULD NOT SAVE THE MEMORY"
+                                    }
+                                }
+                            },
+                            onDeleteMemory = { id ->
+                                val track = activeShown
+                                if (track != null) {
+                                    if (appRepository.deleteMemory(track.id, id) != null) {
+                                        memoriesVersion += 1
+                                    } else {
+                                        toast = "COULD NOT REMOVE THE MEMORY"
+                                    }
+                                }
+                            },
+                            onShiftVibe = { toast = "VIBE SHIFT — THE QUEUE ENGINE IS NOT WIRED IN THIS DEMO" },
+                            onSortByVibe = { toast = "SHUFFLE BY VIBE — THE QUEUE ENGINE IS NOT WIRED IN THIS DEMO" },
+                            onSurpriseMe = { toast = "SURPRISE ME — THE MIND BEAT ENGINE IS NOT WIRED IN THIS DEMO" },
+                            onConcertShare = {
+                                toast = if (uiState.queue.isEmpty()) {
+                                    "NOTHING TO SHARE YET — QUEUE SOME SONGS"
+                                } else {
+                                    "CONCERT CODE READY — SHARE SHEET OPENS FROM THE OS"
+                                }
+                            },
+                            onBookmarkSave = { sec ->
+                                val track = activeShown
+                                if (track != null) {
+                                    val snappedMs = ProgressSpec.snapBookmarkPosition((sec * 1000.0).roundToInt().toLong())
+                                    if (appRepository.saveBookmark(track.id, snappedMs / 1000.0) != null) {
+                                        bookmarksVersion += 1
+                                    } else {
+                                        toast = "COULD NOT SAVE THE BOOKMARK"
+                                    }
+                                }
+                            },
+                            onBookmarkDelete = { sec ->
+                                val track = activeShown
+                                if (track != null) {
+                                    if (appRepository.deleteBookmark(track.id, sec) != null) {
+                                        bookmarksVersion += 1
+                                    } else {
+                                        toast = "COULD NOT REMOVE THE BOOKMARK"
+                                    }
+                                }
+                            },
+                        )
+                    }
 
-                    is PulseOverlay.CollectionRoute -> CollectionScreen(
-                        collection = top.collection,
-                        tracks = top.tracks,
-                        favorites = uiState.favorites,
-                        artistAlbums = if (top.collection.kind == CollectionKind.ARTIST) DemoCatalog.artistAlbums else emptyList(),
-                        palette = PaletteEngine.fallbackPalette(top.collection.id),
-                        onBack = ::close,
-                        onPlay = ::play,
-                        onToggleLike = { playerController.toggleLike(it) },
-                        isDownloaded = { false },
-                        onDownloadTrack = { false },
-                        onOpenCollection = { col -> openCollection(col) },
-                    )
+                    is PulseOverlay.CollectionRoute -> {
+                        val artwork = top.collection.artwork.ifBlank {
+                            top.tracks.firstOrNull()?.artwork.orEmpty()
+                        }
+                        val collectionPalette = rememberPulsePalette(top.collection.id, artwork, appRepository)
+                        CollectionScreen(
+                            collection = top.collection,
+                            tracks = top.tracks,
+                            favorites = uiState.favorites,
+                            artistAlbums = if (top.collection.kind == CollectionKind.ARTIST) {
+                                shellSnapshot.artistAlbums
+                            } else {
+                                emptyList()
+                            },
+                            palette = collectionPalette,
+                            onBack = ::close,
+                            onPlay = ::play,
+                            onToggleLike = { playerController.toggleLike(it) },
+                            isDownloaded = { track -> downloads.any { it.id == track.id } },
+                            onDownloadTrack = ::saveTrackOffline,
+                            onOpenCollection = { col -> openCollection(col) },
+                        )
+                    }
 
                     is PulseOverlay.PlaylistRoute -> {
                         val playlist = playlists.firstOrNull { it.id == top.playlistId }
                         if (playlist != null) {
+                            val playlistPalette = rememberPulsePalette(
+                                playlist.id,
+                                playlist.tracks.firstOrNull()?.artwork,
+                                appRepository,
+                            )
                             PlaylistScreen(
                                 playlist = playlist,
-                                palette = PaletteEngine.fallbackPalette(playlist.id),
+                                palette = playlistPalette,
                                 onBack = ::close,
                                 onPlay = ::play,
                                 onRemoveTrack = { trackId ->
-                                    playlists = playlists.map { p ->
-                                        if (p.id == playlist.id) {
-                                            p.copy(tracks = CollectionSpec.removeTrack(p.tracks, trackId))
-                                        } else {
-                                            p
+                                    if (appRepository.removeTrackFromPlaylist(playlist.id, trackId)) {
+                                        playlists = playlists.map { p ->
+                                            if (p.id == playlist.id) {
+                                                p.copy(tracks = CollectionSpec.removeTrack(p.tracks, trackId))
+                                            } else {
+                                                p
+                                            }
                                         }
                                     }
                                 },
                                 onPersistPin = { pinned ->
-                                    playlists = playlists.map { p ->
-                                        if (p.id == playlist.id) {
-                                            p.copy(pinnedAt = if (pinned) System.currentTimeMillis() else null)
-                                        } else {
-                                            p
+                                    if (appRepository.setPlaylistPinned(playlist.id, pinned)) {
+                                        val refreshed = appRepository.snapshot().playlists
+                                            .firstOrNull { it.id == playlist.id }
+                                        if (refreshed != null) {
+                                            playlists = playlists.map { p ->
+                                                if (p.id == playlist.id) refreshed else p
+                                            }
                                         }
                                     }
                                 },
