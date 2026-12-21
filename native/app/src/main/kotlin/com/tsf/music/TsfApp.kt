@@ -27,7 +27,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tsf.music.core.designsystem.MonoText
 import com.tsf.music.core.designsystem.PulseColors
+import com.tsf.music.core.mindbeat.CatalogApi
+import com.tsf.music.core.mindbeat.GenerateOptions
 import com.tsf.music.core.mindbeat.MoodPoint
+import com.tsf.music.core.mindbeat.generatePlaylistV2
 import com.tsf.music.core.model.Track
 import com.tsf.music.core.network.NetworkRuntime
 import com.tsf.music.core.search.searchMusicV2
@@ -47,6 +50,7 @@ import com.tsf.music.feature.ai.TasteDnaActions
 import com.tsf.music.feature.ai.TasteScreen
 import com.tsf.music.feature.ai.TasteUiState
 import com.tsf.music.feature.ai.WireJourneyHost
+import com.tsf.music.feature.ai.WireSpec
 import com.tsf.music.feature.ai.WireUiState
 import com.tsf.music.feature.ai.GeneratedMixUi
 import com.tsf.music.feature.ai.concertRowToTracks
@@ -75,6 +79,20 @@ enum class TsfTab(val route: String, val label: String, val testTag: String) {
 }
 
 /** Wave 7 (#17) integration destinations wired to the real feature modules. */
+/**
+ * #59 Wire catalog adapter: `generatePlaylistV2` hunts through the real
+ * `:core:search` pipeline (`searchMusicV2`) rather than raw provider calls.
+ */
+private class SearchV2CatalogApi : CatalogApi {
+    override suspend fun search(query: String, limit: Int): List<Track> =
+        searchMusicV2(query).tracks.take(limit.coerceAtLeast(0))
+
+    override suspend fun artistTracks(artist: String, limit: Int): List<Track> =
+        searchMusicV2("$artist songs").tracks.take(limit.coerceAtLeast(0))
+
+    override suspend fun trending(limit: Int): List<Track> = NetworkCatalogApi().trending(limit)
+}
+
 private enum class TsfScreen(val label: String, val tag: String) {
     CORE("MUSIC", "app-nav-core"),
     WIRE("WIRE", "app-nav-wire"),
@@ -213,6 +231,30 @@ fun TsfApp(controllerOverride: PlayerController? = null) {
         }
     }
 
+    suspend fun refreshWireSoundNow() {
+        val sound = try {
+            loadWireSound(runtime)
+        } catch (c: CancellationException) {
+            throw c
+        } catch (t: Throwable) {
+            NetworkRuntime.bestEffortFailure("app.wire.sound.hydrate", t)
+            null
+        }
+        wireState = wireState.copy(sound = sound)
+    }
+
+    fun refreshWireSound() {
+        scope.launch {
+            try {
+                refreshWireSoundNow()
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                NetworkRuntime.bestEffortFailure("app.wire.sound.hydrate", t)
+            }
+        }
+    }
+
     fun openStats() {
         screen = TsfScreen.STATS
         scope.launch {
@@ -228,6 +270,7 @@ fun TsfApp(controllerOverride: PlayerController? = null) {
 
     LaunchedEffect(Unit) {
         refreshTaste()
+        refreshWireSound()
     }
 
     val activeTrack = playerUiState.active ?: playerUiState.optimistic
@@ -259,34 +302,48 @@ fun TsfApp(controllerOverride: PlayerController? = null) {
             wireState.copy(busy = true, stage = 0, result = null)
         }
         scope.launch {
-            val tracks = try {
-                searchMusicV2(q).tracks
+            try {
+                val generated = generatePlaylistV2(
+                    catalog = SearchV2CatalogApi(),
+                    prompt = q,
+                    onStage = { stage ->
+                        if (journeyLabel == null) {
+                            wireState = wireState.copy(stage = WireSpec.stageForPhase(stage.phase))
+                        }
+                    },
+                    opts = GenerateOptions(soundAlikeSeed = activeTrack),
+                )
+                if (generated.tracks.isEmpty()) {
+                    wireState = wireState.copy(
+                        busy = false,
+                        stage = 5,
+                        journeyBusy = null,
+                    )
+                    toast = WireSpec.NO_SONGS_MATCHED
+                } else {
+                    wireState = wireState.copy(
+                        busy = false,
+                        stage = 5,
+                        journeyBusy = null,
+                        result = GeneratedMixUi(
+                            name = generated.name.uppercase(Locale.ROOT).take(40),
+                            description = generated.description,
+                            tracks = generated.tracks.take(25),
+                        ),
+                    )
+                }
             } catch (c: CancellationException) {
                 throw c
             } catch (t: Throwable) {
                 NetworkRuntime.bestEffortFailure("app.wire.run", t)
-                emptyList()
-            }
-            wireState = if (tracks.isEmpty()) {
-                wireState.copy(
+                wireState = wireState.copy(
                     busy = false,
                     stage = 5,
                     journeyBusy = null,
-                    result = wireState.result,
                 )
-            } else {
-                wireState.copy(
-                    busy = false,
-                    stage = 5,
-                    journeyBusy = null,
-                    result = GeneratedMixUi(
-                        name = (journeyLabel ?: q).uppercase(Locale.ROOT).take(40),
-                        description = "GENERATED ON DEVICE",
-                        tracks = tracks.take(25),
-                    ),
-                )
+                toast = WireSpec.NETWORK_HICCUP
             }
-            if (tracks.isEmpty()) toast = "NO MATCHES — TRY A DIFFERENT VIBE"
+            refreshWireSound()
         }
     }
 
@@ -347,6 +404,23 @@ fun TsfApp(controllerOverride: PlayerController? = null) {
                 overlayLedger = overlayLedger,
                 mindbeatReady = mindbeatReady,
                 overlayArtists = overlayArtists,
+                onOnboardingDone = { result ->
+                    scope.launch {
+                        try {
+                            val mindbeat = runtime.mindbeat.mindbeat
+                            mindbeat.setOnboardingSeeds(result.picked, result.genres)
+                            if (result.name.isNotBlank()) {
+                                runtime.mindbeat.trustKV.put("userName", result.name)
+                            }
+                            refreshTasteNow()
+                            refreshWireSoundNow()
+                        } catch (c: CancellationException) {
+                            throw c
+                        } catch (t: Throwable) {
+                            NetworkRuntime.bestEffortFailure("app.onboarding.seeds", t)
+                        }
+                    }
+                },
                 syncedLyricsByTrack = syncedLyricsByTrack,
             )
 
@@ -461,10 +535,16 @@ fun TsfApp(controllerOverride: PlayerController? = null) {
                     scope.launch {
                         try {
                             runtime.mindbeat.mindbeat.resetProfile()
-                            store.putRaw("${StoreTrustKV.PREFIX}onboardingDone", "false")
                             store.removeRaw(OnboardingSpec.DONE_KEY)
                             store.removeRaw(OnboardingSpec.PROGRESS_KEY)
+                            store.removeRaw(OnboardingSpec.KV_SEEDS_KEY)
+                            store.removeRaw(OnboardingSpec.KV_GENRES_KEY)
+                            store.removeRaw(OnboardingSpec.KV_USER_NAME_KEY)
+                            store.removeRaw(OnboardingSpec.USER_NAME_KEY)
+                            store.removeRaw("${StoreTrustKV.PREFIX}onboardingDone")
+                            store.removeRaw("${StoreTrustKV.PREFIX}userName")
                             refreshTasteNow()
+                            refreshWireSoundNow()
                         } catch (c: CancellationException) {
                             throw c
                         } catch (t: Throwable) {

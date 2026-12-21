@@ -138,6 +138,7 @@ class TsfTasteIntegrationTest {
         runtime.store.putRaw(OnboardingSpec.DONE_KEY, "1")
         runtime.store.putRaw(OnboardingSpec.PROGRESS_KEY, "{}")
         runtime.store.putRaw("${StoreTrustKV.PREFIX}onboardingDone", "true")
+        runtime.store.putRaw("${StoreTrustKV.PREFIX}userName", "\"Meera\"")
         seedListening(runtime, listOf("Arijit Singh", "Pritam"))
         val mindbeat = runtime.mindbeat.mindbeat
         kotlinx.coroutines.runBlocking { mindbeat.rebuildProfile() }
@@ -248,7 +249,8 @@ class TsfTasteIntegrationTest {
         assertTrue(mindbeat.profile.corrections.mutedArtists.isEmpty())
         assertNull(runtime.store.getRaw(OnboardingSpec.DONE_KEY))
         assertNull(runtime.store.getRaw(OnboardingSpec.PROGRESS_KEY))
-        assertEquals("false", runtime.store.getRaw("${StoreTrustKV.PREFIX}onboardingDone"))
+        assertNull(runtime.store.getRaw("${StoreTrustKV.PREFIX}onboardingDone"))
+        assertNull(runtime.store.getRaw("${StoreTrustKV.PREFIX}userName"))
         assertTrue(File(app.filesDir, "tsf-taste-profile.json").exists())
     }
 

@@ -509,6 +509,8 @@ fun PulseApp(
     overlayLedger: PulseOverlayStorage? = overlayStorage,
     mindbeatReady: (suspend () -> Unit)? = null,
     overlayArtists: List<OnboardingArtist> = OnboardingSpec.ARTIST_SEEDS,
+    /** Fired after the onboarding finish writes commit; host seeds MINDBEAT. */
+    onOnboardingDone: (OnboardingModel.FinishResult) -> Unit = {},
     /**
      * F24 SingAlong seam: raw LRC payloads keyed by track id. Parsed through
      * the shared `:core:audio` timeline once per map change; absent/blank
@@ -1271,6 +1273,7 @@ fun PulseApp(
                 ready = mindbeatReady,
                 catalog = overlayArtists,
                 modifier = Modifier.fillMaxSize(),
+                onOnboardingDone = onOnboardingDone,
             )
         }
     }

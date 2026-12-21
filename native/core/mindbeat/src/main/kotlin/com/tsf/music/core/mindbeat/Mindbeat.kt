@@ -196,6 +196,7 @@ class Mindbeat(
             onFailure("facade.init.trust", t2)
         }
         trust = t
+        guard("facade.init.bandit", Unit) { bandit.hydrate() }
     }
 
     suspend fun ready() = init()
@@ -281,7 +282,57 @@ class Mindbeat(
     suspend fun resetProfile() {
         init()
         trust?.resetProfile(clock())
+        recSkipStrikes = 0
+        bandit.cancelPendingWrites()
+        bandit.resetForTests()
+        guard("facade.reset.bandit", Unit) {
+            kv.put("banditArms", emptyMap<String, Arm>())
+            bandit.hydrate()
+        }
         weeklyMem = null
+    }
+
+    /** Current bandit arms (read-only diagnostic/decision surface). */
+    fun banditSnapshot(): Map<String, Arm> = bandit.snapshot()
+
+    /**
+     * C16/C28 onboarding setup: persist the trust-KV seeds, seed each chosen
+     * artist's bandit arm (alpha=3, beta=1) and flush, then rebuild the
+     * profile so Day-1 surfaces reflect the onboarding tier immediately.
+     */
+    suspend fun setOnboardingSeeds(artists: List<String>, genres: List<String> = emptyList()) {
+        init()
+        val now = clock()
+        kv.put("onboardingSeeds", artists)
+        kv.put("onboardingGenres", genres)
+        kv.put("onboardingSeedTs", now)
+        for (artist in artists) bandit.seedArtist(artist)
+        guard("facade.onboarding.bandit", Unit) { bandit.flushNow() }
+        rebuildProfile()
+    }
+
+    /**
+     * C19/C28-C30/C36 playback finish pipeline: finalize the in-flight listen,
+     * push it into the session brain, observe + persist the bandit arms, and
+     * update the 2-strike recommended-skip retreat state.
+     */
+    suspend fun trackFinished(userInitiated: Boolean, cause: String = "end"): ListenRecord? {
+        init()
+        val l = ledger ?: return null
+        val record = guard("facade.trackFinished.finalize", null) {
+            l.finalizeTrack(userInitiated, cause)
+        } ?: return null
+        brain.push(record)
+        bandit.observe(record)
+        guard("facade.trackFinished.bandit", Unit) { bandit.flushNow() }
+        if (record.wasRecommended) {
+            val bad = record.grade == ListenGrade.INSTANT_REJECT ||
+                record.grade == ListenGrade.EARLY_SKIP ||
+                record.grade == ListenGrade.MID_SKIP
+            recSkipStrikes = if (bad) recSkipStrikes + 1 else 0
+        }
+        guard("facade.trackFinished.profile", Unit) { rebuildProfile() }
+        return record
     }
 
     suspend fun exportJSON(): String {

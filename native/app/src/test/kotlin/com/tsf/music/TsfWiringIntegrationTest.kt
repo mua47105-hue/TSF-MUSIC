@@ -11,6 +11,8 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import com.tsf.music.core.mindbeat.AffinitySource
+import com.tsf.music.core.mindbeat.Arm
 import com.tsf.music.core.mindbeat.HistoricalDay
 import com.tsf.music.core.mindbeat.HistoricalTrack
 import com.tsf.music.core.mindbeat.ListenRecord
@@ -355,7 +357,65 @@ class TsfWiringIntegrationTest {
         assertEquals(null, runtime.store.getRaw(OnboardingSpec.PROGRESS_KEY))
         assertFalse(runtime.store.getRaw(WhatsNewSpec.SEEN_KEY).isNullOrEmpty())
         assertFalse(runtime.store.getRaw(WhatsNewSpec.DISMISSED_KEY).isNullOrEmpty())
+        val mindbeat = runtime.mindbeat.mindbeat
+        awaitCondition {
+            val seeds = runBlocking { runtime.mindbeat.trustKV.get("onboardingSeeds") } as? List<*>
+            val arms = runBlocking { runtime.mindbeat.trustKV.get("banditArms") } as? Map<*, *>
+            val name = runBlocking { runtime.mindbeat.trustKV.get("userName") }
+            seeds?.size == 3 && !arms.isNullOrEmpty() && name == "Meera" &&
+                mindbeat.profile.artists.isNotEmpty()
+        }
+        val seeds = runBlocking { runtime.mindbeat.trustKV.get("onboardingSeeds") } as List<*>
+        val genres = runBlocking { runtime.mindbeat.trustKV.get("onboardingGenres") } as List<*>
+        assertTrue(genres.isNotEmpty())
+        assertNotNull(runtime.store.getRaw("${StoreTrustKV.PREFIX}onboardingSeedTs"))
+        val arms = runBlocking { runtime.mindbeat.trustKV.get("banditArms") } as Map<*, *>
+        val firstArtist = seeds.first().toString().trim().lowercase()
+        val seededArm = arms["a:$firstArtist"] as? Arm
+        assertNotNull("onboarding must seed the first artist's bandit arm", seededArm)
+        assertEquals(3.0, seededArm!!.alpha, 1e-6)
+        assertEquals(1.0, seededArm.beta, 1e-6)
+        assertEquals(AffinitySource.ONBOARDING, mindbeat.profile.artists[firstArtist]?.source)
+        assertEquals(3.0, mindbeat.profile.artists[firstArtist]?.w ?: 0.0, 1e-3)
+        val firstGenre = genres.first().toString().trim().lowercase()
+        assertEquals(2.2, mindbeat.profile.genres[firstGenre]?.w ?: 0.0, 1e-3)
+        assertEquals("Meera", runBlocking { runtime.mindbeat.trustKV.get("userName") })
+        // Reset clears trust seeds and bandit arms as well as raw gating keys.
+        runBlocking { mindbeat.resetProfile() }
+        assertTrue((runBlocking { runtime.mindbeat.trustKV.get("onboardingSeeds") } as? List<*>)?.isEmpty() == true)
+        assertTrue(mindbeat.banditSnapshot().isEmpty())
         compose.onNodeWithTag("home-feed").assertIsDisplayed()
+    }
+
+    @Test
+    fun shippedWirePromptRunsGeneratorAndHydratesYourSound() {
+        val app = RuntimeEnvironment.getApplication()
+        val runtime = TsfContainer.init(app)
+        markOverlaysDone(runtime)
+        seedListening(runtime)
+        installProviderStub()
+        val stats = runBlocking { runtime.mindbeat.mindbeat.stats() }
+        assertNotNull("ledger stats must hydrate", stats)
+        assertEquals(12, stats!!.streams)
+        val expectedTopArtist = stats.topArtists.first().artist
+        val fake = RecordingController()
+        compose.setContent { TsfApp(controllerOverride = fake) }
+
+        compose.onNodeWithTag("app-nav-wire").performClick()
+        awaitCondition {
+            runCatching { compose.onNodeWithText("12 STREAMS").assertExists() }.isSuccess
+        }
+        compose.onNodeWithText(expectedTopArtist).assertExists()
+        compose.onNodeWithTag("wire-vibe-input").performTextInput("arijit singh sad songs")
+        compose.onNodeWithTag("wire-send").performClick()
+        awaitCondition {
+            runCatching { compose.onNodeWithTag("wire-track-0").assertExists() }.isSuccess
+        }
+        // The synthesized pre-#59 name/description are gone: the result is
+        // the C42 generator's narrated dispatch, hunted via searchMusicV2.
+        compose.onNodeWithText("ARIJIT SINGH SAD SONGS").assertDoesNotExist()
+        compose.onNodeWithText("TSF AI ·", substring = true).assertExists()
+        assertTrue("generator hunts must reach the real search provider", providerRows.isNotEmpty())
     }
 
     @Test

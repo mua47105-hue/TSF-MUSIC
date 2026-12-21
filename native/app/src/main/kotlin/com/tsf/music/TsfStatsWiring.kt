@@ -14,11 +14,53 @@ import com.tsf.music.feature.ai.RewindSummaryUi
 import com.tsf.music.feature.ai.RewindTrackUi
 import com.tsf.music.feature.ai.RewindUiState
 import com.tsf.music.feature.ai.SessionSnapshotUi
+import com.tsf.music.feature.ai.SoundAuditUi
 import com.tsf.music.feature.ai.StatsMerge
 import com.tsf.music.feature.ai.StatsUiState
 import com.tsf.music.feature.ai.TimeMachineUi
 import kotlinx.coroutines.CancellationException
 import kotlin.math.roundToInt
+
+/**
+ * #59 Wire "Your Sound" audit hydration (TS MindbeatWireScreen effect):
+ * prefer the MINDBEAT ledger when it has at least one counted stream, else
+ * fall back to the persisted `TsfStore` legacy play stats. Never fabricates
+ * numbers — a cold ledger produces the honest zero-stream warming state.
+ */
+internal suspend fun loadWireSound(runtime: TsfContainer.Runtime): SoundAuditUi {
+    val mindbeat = runtime.mindbeat.mindbeat
+    mindbeat.ready()
+    val ledger = try {
+        mindbeat.stats()
+    } catch (c: CancellationException) {
+        throw c
+    } catch (t: Throwable) {
+        NetworkRuntime.bestEffortFailure("app.wire.sound.ledger", t)
+        null
+    }
+    val legacy = try {
+        runtime.store.getStats()
+    } catch (c: CancellationException) {
+        throw c
+    } catch (t: Throwable) {
+        NetworkRuntime.bestEffortFailure("app.wire.sound.legacy", t)
+        null
+    }
+    val usable = ledger?.takeIf { it.streams > 0 }
+    val topArtist = if (usable != null) {
+        usable.topArtists.firstOrNull()?.let { it.artist to it.plays }
+    } else {
+        legacy?.topArtists?.firstOrNull()?.let { it.artist to it.plays }
+    }
+    return SoundAuditUi(
+        minutes = usable?.minutes ?: legacy?.minutesEstimate?.roundToInt() ?: 0,
+        streakDays = usable?.streakDays,
+        skipRate = usable?.skipRate,
+        topArtist = topArtist?.first,
+        topArtistPlays = topArtist?.second,
+        streams = usable?.streams ?: legacy?.totalPlays ?: 0,
+    )
+}
 
 /**
  * #44 production Stats hydration: projects the real MINDBEAT ledger/mindbeat

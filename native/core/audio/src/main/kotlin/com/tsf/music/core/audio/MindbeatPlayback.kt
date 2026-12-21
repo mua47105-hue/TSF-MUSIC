@@ -113,9 +113,7 @@ class MindbeatPlaybackAdapter(
     }
 
     override suspend fun trackFinished(skip: Boolean, cause: String) {
-        if (mindbeat.ledger?.finalizeTrack(skip, cause) != null) {
-            refreshProfile("mindbeat.adapter.trackFinished.profile")
-        }
+        mindbeat.trackFinished(skip, cause)
     }
 
     override fun markPendingSkip() {

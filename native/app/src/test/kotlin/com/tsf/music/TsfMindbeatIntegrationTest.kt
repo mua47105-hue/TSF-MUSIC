@@ -157,6 +157,26 @@ class TsfMindbeatIntegrationTest {
             seedId,
             graph.mindbeatRuntime.ledgerStore.getListens().last { it.trackId == seedId }.trackId,
         )
+        // #55 finish orchestration: the finalized record feeds the session
+        // brain, the bandit store and persists its arms under banditArms.
+        val facade = graph.mindbeatRuntime.mindbeat
+        assertTrue(
+            "session brain must receive the finished listen",
+            facade.brain.state.window.any { it.trackId == seedId },
+        )
+        assertTrue("bandit arms must observe the finished listen", facade.banditSnapshot().isNotEmpty())
+        val storedArms = graph.mindbeatRuntime.trustKV.get("banditArms") as? Map<*, *>
+        assertTrue("banditArms must persist in TrustKV", !storedArms.isNullOrEmpty())
+
+        // C36: two consecutive early-skipped recommended tracks arm retreat.
+        val recOne = seed.copy(id = "rec-$suffix-1", title = "Rec One $suffix", isRecommended = true)
+        val recTwo = seed.copy(id = "rec-$suffix-2", title = "Rec Two $suffix", isRecommended = true)
+        graph.audio.mindbeatPort.trackStarted(recOne, SourceSurface.SMART_SHUFFLE.wire)
+        graph.audio.mindbeatPort.trackFinished(true, "skip")
+        assertFalse(facade.shuffleRetreatActive())
+        graph.audio.mindbeatPort.trackStarted(recTwo, SourceSurface.SMART_SHUFFLE.wire)
+        graph.audio.mindbeatPort.trackFinished(true, "skip")
+        assertTrue("two recommended skips must arm shuffle retreat", facade.shuffleRetreatActive())
 
         // Queue mutations also persist as ledger events.
         graph.audio.mindbeatPort.queueAdded(seed, SourceSurface.USER_QUEUE.wire)
