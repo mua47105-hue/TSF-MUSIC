@@ -160,7 +160,6 @@ class PlaybackController(
             }
             if (result.isSuccess) {
                 setupDone = true
-                askNotificationPermissionOnce()
                 true
             } else {
                 false
@@ -299,6 +298,12 @@ class PlaybackController(
             _state.value = _state.value.copy(optimistic = null)
             return 0
         }
+        // #84/RN parity (PlayerProvider.tsx:568-569): the POST_NOTIFICATIONS
+        // ask rides the FIRST PLAY — when the media notification is actually
+        // imminent — never cold launch. Asking from ensureSetup/boot put a
+        // system permission dialog over the fresh shell at every launch,
+        // blocking onboarding/navigation (E2E lab run 50860672016).
+        askNotificationPermissionOnce()
         return try {
             val wanted = tracks.getOrNull(startIndex)
             val wantedId = wanted?.id

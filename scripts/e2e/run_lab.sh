@@ -27,6 +27,11 @@ trap 'kill $LOGCAT_PID 2>/dev/null || true' EXIT
 
 # ── cold start: first launch of the freshly installed app ─────────────
 adb install -r "$APK"
+# #84: pre-grant POST_NOTIFICATIONS (API 33+) so the app's first-play ask
+# (RN parity: the ask rides playQueue, never cold launch) never blocks a
+# flow; a clearState inside flow 01 may revoke it, and the playing flows
+# handle the dialog conditionally. Harmless on API < 33.
+adb shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS 2>/dev/null || true
 sleep 2
 adb shell am start -W -n "$ACT" | tee "$ART/am-start.txt"
 sleep 4 # let the fresh boot settle before flow 01 restarts it clean

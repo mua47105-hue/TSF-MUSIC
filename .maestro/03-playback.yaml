@@ -30,6 +30,24 @@ name: "03 - playback search result to playing"
       - tapOn:
           id: "track-row"
           index: 0
+# The API 33+ POST_NOTIFICATIONS ask fires on the first play (RN parity:
+# the ask rides playQueue, never cold launch). A clearState'd flow 01 may
+# have revoked the lab's pre-grant, so the system dialog can sit over the
+# app here: grant it so the flows exercise the media-notification path.
+# Optional-wait + conditional tap = a no-op when the dialog never appears
+# (the RN lab on API 30).
+- extendedWaitUntil:
+    visible:
+      id: "com.android.permissioncontroller:id/permission_allow_button"
+    timeout: 8000
+    optional: true
+- runFlow:
+    when:
+      visible:
+        id: "com.android.permissioncontroller:id/permission_allow_button"
+    commands:
+      - tapOn:
+          id: "com.android.permissioncontroller:id/permission_allow_button"
 - extendedWaitUntil:
     visible:
       id: "player-toggle"

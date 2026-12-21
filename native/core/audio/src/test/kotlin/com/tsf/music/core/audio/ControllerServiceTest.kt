@@ -41,19 +41,27 @@ class ControllerServiceTest {
 
         assertTrue(controller.ensureSetup())
         assertEquals(4, controller.setupAttempts)
+        // #84/RN parity (PlayerProvider.tsx:568-569): the ask rides the
+        // FIRST PLAY, not engine setup — asking at boot put the system
+        // permission dialog over the fresh shell at every cold launch.
+        assertFalse(controller.notificationAsked)
+        assertEquals(0, controller.notificationPermissionRequests)
+        assertEquals(0, world.notificationRequests)
+        assertEquals(4, world.engine.setupCalls)
+
+        // Success is cached; the first playQueue asks exactly once.
+        assertEquals(1, controller.playQueue(listOf(testTrack("first-play", streamUrl = "https://cdn/first")), 0))
         assertTrue(controller.notificationAsked)
         assertEquals(1, controller.notificationPermissionRequests)
         assertEquals(1, world.notificationRequests)
-        assertEquals(4, world.engine.setupCalls)
-
-        // Success is cached; notification permission is never asked again.
-        assertTrue(controller.ensureSetup())
-        assertEquals(4, world.engine.setupCalls)
+        assertEquals(1, controller.playQueue(listOf(testTrack("second-play", streamUrl = "https://cdn/second")), 0))
         assertEquals(1, world.notificationRequests)
 
-        // Below API 33 the flag is set but no runtime request is made.
+        // Below API 33 the flag is set on first play but no runtime request.
         val old = AudioWorld(apiLevel = 32)
         assertTrue(old.controller.ensureSetup())
+        assertFalse(old.controller.notificationAsked)
+        assertEquals(1, old.controller.playQueue(listOf(testTrack("old-play", streamUrl = "https://cdn/old")), 0))
         assertTrue(old.controller.notificationAsked)
         assertEquals(0, old.controller.notificationPermissionRequests)
         assertEquals(0, old.notificationRequests)

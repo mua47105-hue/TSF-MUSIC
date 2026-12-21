@@ -16,6 +16,20 @@ name: "07 - stretch wire vibe dispatch"
     id: "wire-vibe-input"
 - inputText: "monsoon 90s bollywood"
 - pressKey: Enter
+# See 03-playback.yaml: the vibe dispatch starts playback, which may trigger
+# the API 33+ POST_NOTIFICATIONS ask; grant it, no-op when absent.
+- extendedWaitUntil:
+    visible:
+      id: "com.android.permissioncontroller:id/permission_allow_button"
+    timeout: 8000
+    optional: true
+- runFlow:
+    when:
+      visible:
+        id: "com.android.permissioncontroller:id/permission_allow_button"
+    commands:
+      - tapOn:
+          id: "com.android.permissioncontroller:id/permission_allow_button"
 - takeScreenshot: 07-wire-running
 - waitForAnimationToEnd
 - takeScreenshot: 07-wire-result

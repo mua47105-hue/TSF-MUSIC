@@ -29,6 +29,20 @@ name: "04 - skip x5 rapid next presses"
       - tapOn:
           id: "track-row"
           index: 0
+# See 03-playback.yaml: conditionally grant the API 33+ POST_NOTIFICATIONS
+# dialog (first play), no-op when absent.
+- extendedWaitUntil:
+    visible:
+      id: "com.android.permissioncontroller:id/permission_allow_button"
+    timeout: 8000
+    optional: true
+- runFlow:
+    when:
+      visible:
+        id: "com.android.permissioncontroller:id/permission_allow_button"
+    commands:
+      - tapOn:
+          id: "com.android.permissioncontroller:id/permission_allow_button"
 - extendedWaitUntil:
     visible:
       id: "player-toggle"
