@@ -2,17 +2,18 @@
 # The user-reported "hihiz" bug class: fast keystroke appends doubling up.
 # We type "ari" then immediately "jit" — the field must commit "arijit" and
 # produce real results. Latency comes from the search-run → search-results
-# [TSF-PERF] pair in logcat. Tab opened by its label text (a11y-safe).
+# [TSF-PERF] pair in logcat. Tab selected by its unambiguous testID (#91).
 appId: com.tsf.music
 name: "02 - search rapid two-part typing"
 ---
 - launchApp
+- runFlow: subflows/ensure-home.yaml
 - extendedWaitUntil:
     visible:
       id: "home-avatar"
     timeout: 25000
 - tapOn:
-    text: "Index"
+    id: "tab-search"
 - extendedWaitUntil:
     visible:
       id: "search-input"

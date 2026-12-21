@@ -5,8 +5,9 @@ Reads the captured logcat, pairs request/playing marks into latency
 samples, checks them against the gauntlet bars, and writes perf-report.json.
 
 Exit codes:
-  0  report written, no hard-ceiling breach
-  2  report written, at least one HARD ceiling breached (fails the lab)
+  0  report written, all required metrics captured under their hard ceilings
+  2  report written, at least one HARD ceiling breached, a required metric
+     had NO_DATA, or a crash/ANR hygiene breach (fails the lab)
   3  input problems (no logcat / no marks at all)
 
 Bars (set per the user's "Spotify-grade" directive):
@@ -140,6 +141,9 @@ def main() -> int:
             p50 = None
         if p50 is None:
             entry["verdict"] = "NO_DATA"
+            # #84 — a missing required metric is a failed measurement, not a
+            # pass: the lab must not report green when a flow never ran.
+            hard_fail = True
             issues.append(f"{metric}: no samples — pairing failed or flow skipped")
         else:
             v = verdict(metric, p50)

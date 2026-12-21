@@ -6,6 +6,7 @@ appId: com.tsf.music
 name: "05 - artist page from front page shelf"
 ---
 - launchApp
+- runFlow: subflows/ensure-home.yaml
 - extendedWaitUntil:
     visible:
       id: "home-avatar"
@@ -28,5 +29,5 @@ name: "05 - artist page from front page shelf"
     id: "collection-back"
 - extendedWaitUntil:
     visible:
-      text: "Front"
+      id: "tab-home"
     timeout: 15000

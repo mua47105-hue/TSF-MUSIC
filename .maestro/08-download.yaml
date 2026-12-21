@@ -1,18 +1,18 @@
 # 08 — STRETCH (failure recorded, does not fail the lab): start playback
-# fresh (the queue from earlier flows may have drained), then download the
-# current song from the player's track menu and wait for the honest
-# "Downloaded" toast.
+# fresh (the queue from earlier flows may have drained), then save the
+# current song from the player foot and wait for the honest "SAVED OFFLINE" toast.
 appId: com.tsf.music
 name: "08 - stretch download from player menu"
 ---
 - launchApp
+- runFlow: subflows/ensure-home.yaml
 - runFlow:
     when:
       notVisible:
         id: "player-dismiss"
     commands:
       - tapOn:
-          text: "Index"
+          id: "tab-search"
       - extendedWaitUntil:
           visible:
             id: "search-input"
@@ -49,14 +49,11 @@ name: "08 - stretch download from player menu"
     timeout: 30000
 - tapOn:
     text: "SAVE"
+# Native parity (#84/#91): SAVE kicks the offline download immediately and
+# toasts "SAVED OFFLINE — <title>" (or "ALREADY SAVED OFFLINE"); there is no
+# "Download"/"Downloaded" track-menu path on the PULSE player.
 - extendedWaitUntil:
     visible:
-      text: "Download"
-    timeout: 10000
-- tapOn:
-    text: "Download"
-- extendedWaitUntil:
-    visible:
-      text: "Downloaded"
+      text: ".*SAVED OFFLINE.*"
     timeout: 120000
 - takeScreenshot: 08-downloaded

@@ -6,13 +6,14 @@ appId: com.tsf.music
 name: "04 - skip x5 rapid next presses"
 ---
 - launchApp
+- runFlow: subflows/ensure-home.yaml
 - runFlow:
     when:
       notVisible:
         id: "player-dismiss"
     commands:
       - tapOn:
-          text: "Index"
+          id: "tab-search"
       - extendedWaitUntil:
           visible:
             id: "search-input"

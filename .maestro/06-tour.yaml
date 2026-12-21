@@ -1,30 +1,31 @@
-# 06 — the tour: all four tabs (by their label texts — a11y-safe), the
+# 06 — the tour: all four tabs (by unambiguous testIDs), the
 # Crates Liked hero (top of screen), the Wire desk, the avatar shortcut
 # into Stats, and back. Proves core navigation survives a full lap.
 appId: com.tsf.music
 name: "06 - tab tour crates wire stats home"
 ---
 - launchApp
+- runFlow: subflows/ensure-home.yaml
 - extendedWaitUntil:
     visible:
       id: "home-avatar"
     timeout: 25000
 - tapOn:
-    text: "Crates"
+    id: "tab-library"
 - extendedWaitUntil:
     visible:
       id: "liked-hero"
     timeout: 20000
 - takeScreenshot: 06-crates
 - tapOn:
-    text: "Wire"
+    id: "tab-wire"
 - extendedWaitUntil:
     visible:
       id: "wire-vibe-input"
     timeout: 15000
 - takeScreenshot: 06-wire
 - tapOn:
-    text: "Front"
+    id: "tab-home"
 - extendedWaitUntil:
     visible:
       id: "home-avatar"
@@ -35,5 +36,5 @@ name: "06 - tab tour crates wire stats home"
 - pressKey: Back
 - extendedWaitUntil:
     visible:
-      text: "Front"
+      id: "tab-home"
     timeout: 15000

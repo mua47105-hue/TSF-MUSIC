@@ -56,6 +56,20 @@ class F32_E2EFlowGateLockTest {
         assertTrue(searchFlow.contains("search-input"))
         val playbackFlow = maestro.resolve("03-playback.yaml").readText()
         assertTrue(playbackFlow.contains("player-toggle"))
+
+        // #84/#91 — native SAVE path (no RN "Download"/"Downloaded" menu) and
+        // state-isolated flows that target unambiguous PULSE tab testIDs.
+        val downloadFlow = maestro.resolve("08-download.yaml").readText()
+        assertTrue(downloadFlow.contains("SAVED OFFLINE"))
+        assertTrue(!downloadFlow.contains("text: \"Downloaded\""))
+        val tourFlow = maestro.resolve("06-tour.yaml").readText()
+        assertTrue(tourFlow.contains("id: \"tab-library\""))
+        assertTrue(tourFlow.contains("id: \"tab-wire\""))
+        assertTrue(tourFlow.contains("id: \"tab-home\""))
+        val wireFlow = maestro.resolve("07-wire-vibe.yaml").readText()
+        assertTrue(wireFlow.contains("id: \"tab-wire\""))
+        assertTrue(wireFlow.contains("id: \"app-nav\""))
+        assertTrue(maestro.resolve("subflows/ensure-home.yaml").isFile)
     }
 
     @Test
@@ -80,24 +94,80 @@ class F32_E2EFlowGateLockTest {
         // The lab verdict + latency evidence ride artifacts (parse gate
         // exit codes 2/3 fail the lab — enforced by run_lab.sh itself).
         assertTrue(e2e.contains("lab-artifacts"))
-        val rnLab = repoRoot().resolve(".github/workflows/android-e2e.yml").readText()
-        assertTrue("[TSF-PERF] marks are the lab's latency source", rnLab.contains("TSF-PERF"))
-        assertTrue(
-            "Crash / ANR / hard-latency-ceiling breaches fail the lab",
-            rnLab.contains("Crash / ANR / hard-latency-ceiling breaches fail the lab"),
-        )
-        assertTrue("Required flows (01-06) gate the run", rnLab.contains("Required flows (01-06) gate the run"))
 
         // The lab script honors TSF_APK so the SAME flows/perf gate run
-        // against the native APK.
+        // against the native APK, and fails on parse exit 2/3.
         val lab = repoRoot().resolve("scripts/e2e/run_lab.sh").readText()
         assertTrue("run_lab.sh must honor TSF_APK", lab.contains("TSF_APK"))
+        assertTrue("run_lab.sh must gate on the parser exit code", lab.contains("PARSE"))
 
         // The W5 CI smoke gate runs the Kotlin unit suite + APK build on
         // every push to the native branch.
         val ci = repoRoot().resolve(".github/workflows/android-kotlin.yml").readText()
         assertTrue(ci.contains("testDebugUnitTest"))
         assertTrue(ci.contains("assembleDebug"))
+    }
+
+    private fun runPerfParser(dir: File, logcat: String, amStart: String): Pair<Int, String> {
+        val log = File(dir, "logcat.txt").apply { writeText(logcat) }
+        val am = File(dir, "am-start.txt").apply { writeText(amStart) }
+        val out = File(dir, "perf-report.json")
+        val script = repoRoot().resolve("scripts/e2e/parse_perf.py")
+        val proc = ProcessBuilder(
+            "python3",
+            script.absolutePath,
+            log.absolutePath,
+            "--amstart",
+            am.absolutePath,
+            "--out",
+            out.absolutePath,
+        )
+            .directory(repoRoot())
+            .redirectErrorStream(true)
+            .start()
+        val text = proc.inputStream.bufferedReader().readText()
+        return proc.waitFor() to text
+    }
+
+    /**
+     * #84 — the perf parser is exercised on fixture logcats (behavior, not
+     * comment strings): all metrics under target passes; a hard-ceiling
+     * breach, a missing required metric (NO_DATA), or a crash/ANR fails; an
+     * empty logcat is an input error.
+     */
+    @Test
+    fun f32PerfParserGatesHardBreachesMissingMetricsAndHygiene() {
+        val dir = java.nio.file.Files.createTempDirectory("f32-perf").toFile()
+        val goodLog = listOf(
+            "[TSF-PERF] t=1000 event=play-request detail=track",
+            "[TSF-PERF] t=2000 event=audio-playing detail=track",
+            "[TSF-PERF] t=3000 event=skip-request detail=track",
+            "[TSF-PERF] t=4000 event=audio-playing detail=track",
+            "[TSF-PERF] t=5000 event=search-run detail=arijit",
+            "[TSF-PERF] t=6000 event=search-results detail=3",
+        ).joinToString("\n")
+        val am = "TotalTime: 2500\n"
+
+        val good = runPerfParser(dir, goodLog, am)
+        assertEquals("all metrics in target must pass", 0, good.first)
+
+        val hardLog = goodLog.replace(
+            "[TSF-PERF] t=6000 event=search-results detail=3",
+            "[TSF-PERF] t=16000 event=search-results detail=3",
+        )
+        val hard = runPerfParser(dir, hardLog, am)
+        assertEquals("hard ceiling breach must fail the lab", 2, hard.first)
+        assertTrue("hard breach reason reported", hard.second.contains("BREACHES hard ceiling"))
+
+        val missing = runPerfParser(dir, "[TSF-PERF] t=1000 event=search-run detail=x", am)
+        assertEquals("NO_DATA required metric must fail the lab", 2, missing.first)
+        assertTrue("NO_DATA verdict reported", missing.second.contains("NO_DATA"))
+
+        val crash = runPerfParser(dir, goodLog + "\nFATAL EXCEPTION: main", am)
+        assertEquals("crash hygiene breach must fail the lab", 2, crash.first)
+
+        val empty = runPerfParser(dir, "no marks here", am)
+        assertEquals("missing marks are an input error", 3, empty.first)
     }
 
     /**

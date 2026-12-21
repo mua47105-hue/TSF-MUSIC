@@ -6,8 +6,11 @@ appId: com.tsf.music
 name: "07 - stretch wire vibe dispatch"
 ---
 - launchApp
+- runFlow: subflows/ensure-home.yaml
+- assertNotVisible:
+    id: "app-nav"
 - tapOn:
-    text: "Wire"
+    id: "tab-wire"
 - extendedWaitUntil:
     visible:
       id: "wire-vibe-input"

@@ -11,13 +11,14 @@ appId: com.tsf.music
 name: "09 - stretch share card to native sheet"
 ---
 - launchApp
+- runFlow: subflows/ensure-home.yaml
 - runFlow:
     when:
       notVisible:
         id: "player-dismiss"
     commands:
       - tapOn:
-          text: "Index"
+          id: "tab-search"
       - extendedWaitUntil:
           visible:
             id: "search-input"

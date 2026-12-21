@@ -7,13 +7,14 @@ appId: com.tsf.music
 name: "03 - playback search result to playing"
 ---
 - launchApp
+- runFlow: subflows/ensure-home.yaml
 - runFlow:
     when:
       notVisible:
         id: "player-dismiss"
     commands:
       - tapOn:
-          text: "Index"
+          id: "tab-search"
       - extendedWaitUntil:
           visible:
             id: "search-input"

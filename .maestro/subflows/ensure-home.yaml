@@ -1,0 +1,64 @@
+# Shared setup (#91): make every flow independent of the previous flow's
+# state. Dismiss What's New and complete onboarding if they are still on
+# screen, then prove the PULSE shell is unobstructed and on Home.
+appId: com.tsf.music
+name: "ensure PULSE home with onboarding completed"
+---
+- runFlow:
+    when:
+      visible:
+        id: "whatsnew-continue"
+    commands:
+      - tapOn:
+          id: "whatsnew-continue"
+- runFlow:
+    when:
+      visible:
+        id: "onb-name-input"
+    commands:
+      - tapOn:
+          id: "onb-name-input"
+      - inputText: "Zed"
+      - hideKeyboard
+      - tapOn:
+          id: "onb-continue"
+      - extendedWaitUntil:
+          visible:
+            id: "onb-artist"
+          timeout: 25000
+      - tapOn:
+          id: "onb-artist"
+          index: 0
+      - tapOn:
+          id: "onb-artist"
+          index: 1
+      - tapOn:
+          id: "onb-artist"
+          index: 2
+      - tapOn:
+          id: "onb-continue"
+      - extendedWaitUntil:
+          visible:
+            id: "onb-genre"
+          timeout: 15000
+      - tapOn:
+          id: "onb-genre"
+          index: 0
+      - tapOn:
+          id: "onb-continue"
+- extendedWaitUntil:
+    notVisible:
+      id: "onboarding-screen"
+    timeout: 25000
+- extendedWaitUntil:
+    notVisible:
+      id: "whatsnew-continue"
+    timeout: 10000
+- extendedWaitUntil:
+    visible:
+      id: "tab-home"
+    timeout: 20000
+- assertNotVisible:
+    id: "app-nav"
+- tapOn:
+    id: "tab-home"
