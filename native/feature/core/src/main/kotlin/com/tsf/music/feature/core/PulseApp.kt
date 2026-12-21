@@ -180,6 +180,51 @@ class InMemoryPlayerController(
         }
     }
 
+    override fun armFocus(minutes: Int) {
+        val now = System.currentTimeMillis()
+        mutable.update { s ->
+            s.copy(
+                focusPhase = PlayerFocusPhase.FOCUS,
+                focusMinutes = maxOf(1, minutes),
+                focusEndAtMs = PlayerSpec.focusEndAt(minutes, now),
+                focusFading = false,
+            )
+        }
+    }
+
+    override fun cancelFocus() {
+        mutable.update { s ->
+            s.copy(
+                focusPhase = null,
+                focusMinutes = null,
+                focusEndAtMs = null,
+                focusFading = false,
+            )
+        }
+    }
+
+    override fun skipFocusPhase() {
+        val now = System.currentTimeMillis()
+        mutable.update { s ->
+            when (s.focusPhase) {
+                PlayerFocusPhase.FOCUS -> s.copy(
+                    focusPhase = PlayerFocusPhase.BREAK,
+                    focusMinutes = 5,
+                    focusEndAtMs = now + 5 * 60_000L,
+                    focusFading = false,
+                    isPlaying = false,
+                )
+                PlayerFocusPhase.BREAK -> s.copy(
+                    focusPhase = null,
+                    focusMinutes = null,
+                    focusEndAtMs = null,
+                    focusFading = false,
+                )
+                null -> s
+            }
+        }
+    }
+
     override fun setPlaybackRate(rate: Double) {
         if (rate in PlayerSpec.PLAYBACK_RATES) {
             mutable.update { it.copy(playbackRate = rate) }
@@ -1025,7 +1070,9 @@ fun PulseApp(
                         onShare = { toast = "SHARE CARD READY" },
                         onCast = {},
                         onSave = { toast = "OFFLINE SAVE NEEDS THE DOWNLOAD ENGINE" },
-                        onCancelFocus = { toast = "FOCUS CANCELLED — VOLUME AND UI RESTORED" },
+                        onArmFocus = { minutes -> playerController.armFocus(minutes) },
+                        onCancelFocus = { playerController.cancelFocus() },
+                        onSkipFocusPhase = { playerController.skipFocusPhase() },
                         onTagMemory = { note ->
                             val track = activeShown
                             if (track != null) {

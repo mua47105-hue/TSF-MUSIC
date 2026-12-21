@@ -126,8 +126,9 @@ fun PlayerScreen(
     onShare: () -> Unit = {},
     onCast: () -> Unit = {},
     onSave: () -> Unit = {},
-    onArmFocus: (Int) -> Unit = {},
-    onCancelFocus: () -> Unit = {},
+    onArmFocus: (Int) -> Unit = { controller.armFocus(it) },
+    onCancelFocus: () -> Unit = { controller.cancelFocus() },
+    onSkipFocusPhase: () -> Unit = { controller.skipFocusPhase() },
     onTagMemory: (String) -> Unit = {},
     onDeleteMemory: (String) -> Unit = {},
     onShiftVibe: () -> Unit = {},
@@ -154,18 +155,15 @@ fun PlayerScreen(
     var showQueue by remember { mutableStateOf(false) }
     var showSleep by remember { mutableStateOf(false) }
     var showFocus by remember { mutableStateOf(false) }
-    var focusEndAtMs by remember { mutableStateOf<Long?>(null) }
     var nowMs by remember { mutableStateOf(nowProvider()) }
+    val focusPhase = state.focusPhase
+    val armedFocus = state.focusEndAtMs
 
+    // Presentation-only second clock: phase transitions, fade and cancel are
+    // owned by the :core:audio FocusMode engine behind the controller.
     LaunchedEffect(Unit) {
         while (true) {
-            val now = nowProvider()
-            nowMs = now
-            val focusEnd = focusEndAtMs
-            if (focusEnd != null && now >= focusEnd) {
-                focusEndAtMs = null
-                onCancelFocus()
-            }
+            nowMs = nowProvider()
             delay(1000L)
         }
     }
@@ -225,8 +223,7 @@ fun PlayerScreen(
             modifier = Modifier.fillMaxSize(),
         )
 
-        val armedFocus = focusEndAtMs
-        if (armedFocus != null) {
+        if (armedFocus != null && focusPhase != null) {
             val remainingMs = (armedFocus - nowMs).coerceAtLeast(0L)
             Column(
                 modifier = Modifier
@@ -236,7 +233,11 @@ fun PlayerScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 MonoText(
-                    text = "FOCUS — FIND YOUR RHYTHM",
+                    text = if (focusPhase == PlayerFocusPhase.BREAK) {
+                        "BREAK — BREATHE"
+                    } else {
+                        "FOCUS — FIND YOUR RHYTHM"
+                    },
                     size = 9.5.sp,
                     bold = true,
                     color = PulseColors.orange,
@@ -251,6 +252,18 @@ fun PlayerScreen(
                     lineHeight = 72.sp,
                     modifier = Modifier.padding(top = 8.dp),
                 )
+                if (focusPhase == PlayerFocusPhase.BREAK) {
+                    MonoText(
+                        text = "PHASE COMPLETE — TAKE A FIVE MINUTE BREAK",
+                        size = 8.5.sp,
+                        bold = true,
+                        color = PulseColors.ink60,
+                        letterSpacing = 1.6.sp,
+                        modifier = Modifier
+                            .padding(top = 4.dp)
+                            .testTag("focus-break"),
+                    )
+                }
                 Box(
                     modifier = Modifier.padding(top = 16.dp),
                     contentAlignment = Alignment.Center,
@@ -278,7 +291,7 @@ fun PlayerScreen(
                 Row(
                     modifier = Modifier.padding(top = 24.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Brutal(
                         onClick = { controller.togglePlay() },
@@ -297,9 +310,22 @@ fun PlayerScreen(
                             )
                         }
                     }
+                    if (focusPhase == PlayerFocusPhase.BREAK) {
+                        Brutal(
+                            onClick = onSkipFocusPhase,
+                            shadow = 0.dp,
+                            pressOffset = 1.dp,
+                            modifier = Modifier
+                                .border(2.dp, PulseColors.ink)
+                                .background(PulseColors.acid)
+                                .padding(horizontal = 14.dp, vertical = 12.dp)
+                                .testTag("focus-skip-break"),
+                        ) {
+                            MonoText(text = "SKIP BREAK", size = 10.sp, bold = true, color = PulseColors.ink)
+                        }
+                    }
                     Brutal(
                         onClick = {
-                            focusEndAtMs = null
                             onCancelFocus()
                             notify("FOCUS CANCELLED — VOLUME AND UI RESTORED")
                         },
@@ -308,10 +334,23 @@ fun PlayerScreen(
                         modifier = Modifier
                             .border(2.dp, PulseColors.ink)
                             .background(PulseColors.paper)
-                            .padding(horizontal = 18.dp, vertical = 12.dp),
+                            .padding(horizontal = 18.dp, vertical = 12.dp)
+                            .testTag("focus-cancel"),
                     ) {
                         MonoText(text = "CANCEL", size = 10.sp, bold = true, color = PulseColors.ink)
                     }
+                }
+                if (focusPhase == PlayerFocusPhase.FOCUS && state.focusFading) {
+                    MonoText(
+                        text = "WINDING THE VOLUME DOWN…",
+                        size = 8.5.sp,
+                        bold = true,
+                        color = PulseColors.ink40,
+                        letterSpacing = 2.sp,
+                        modifier = Modifier
+                            .padding(top = 12.dp)
+                            .testTag("focus-fading"),
+                    )
                 }
             }
         } else {
@@ -993,7 +1032,7 @@ fun PlayerScreen(
                     FootButton(
                         label = if (armedFocus != null) PlayerSpec.focusClock((armedFocus - nowMs).coerceAtLeast(0L)) else "FOCUS",
                         glyph = "◷",
-                        onClick = { if (focusEndAtMs == null) showFocus = true },
+                        onClick = { if (focusPhase == null) showFocus = true },
                     )
                 }
             }
@@ -1031,7 +1070,6 @@ fun PlayerScreen(
                 nowMs = nowMs,
                 onClose = { showFocus = false },
                 onChoose = { minutes ->
-                    focusEndAtMs = PlayerSpec.focusEndAt(minutes, nowMs)
                     showFocus = false
                     onArmFocus(minutes)
                 },

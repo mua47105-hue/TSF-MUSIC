@@ -52,6 +52,8 @@ dependencies {
     implementation(project(":core:network"))
     implementation(project(":core:database"))
     implementation(project(":core:audio"))
+    // #41 Focus Mode playlist picks use the baked-energy lookup (C31).
+    implementation(project(":core:mindbeat"))
     implementation(libs.media3.common)
     implementation(project(":core:search"))
     implementation(libs.kotlinx.serialization.json)

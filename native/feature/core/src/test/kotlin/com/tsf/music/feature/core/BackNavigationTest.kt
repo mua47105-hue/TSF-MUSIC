@@ -100,37 +100,29 @@ class BackNavigationTest {
     }
 
     @Test
-    fun focusSheetTimerExpiresAndCancelsModeExactlyOnce() {
-        var fakeNow = 1_700_000_000_000L
-        var cancelled = 0
+    fun focusModeProjectsBreakOfferAndSkipThroughController() {
         val controller = seededController()
-        composeRule.setContent {
-            PulseTheme {
-                Box(modifier = Modifier.requiredSize(400.dp, 1300.dp)) {
-                    val state by controller.state.collectAsState()
-                    PlayerScreen(
-                        controller = controller,
-                        state = state,
-                        reduceMotion = true,
-                        onCancelFocus = { cancelled += 1 },
-                        nowProvider = { fakeNow },
-                    )
-                }
-            }
-        }
+        mountPlayer(controller)
 
         composeRule.onNodeWithTag("player-content").performScrollToNode(hasText("FOCUS"))
         composeRule.onNodeWithText("FOCUS").performClick()
         composeRule.onNodeWithTag("focus-sheet").assertIsDisplayed()
         composeRule.onNodeWithText("15 MIN").performClick()
         composeRule.waitForIdle()
+        assertEquals(PlayerFocusPhase.FOCUS, controller.state.value.focusPhase)
         composeRule.onNodeWithTag("focus-kicker").assertExists()
-        assertEquals(0, cancelled)
 
-        fakeNow += 15 * 60_000L
-        composeRule.waitUntil(timeoutMillis = 5_000) { cancelled == 1 }
+        // The engine owns phase transitions: focus end enters the 5-minute break.
+        controller.skipFocusPhase()
         composeRule.waitForIdle()
-        assertEquals(1, cancelled)
+        assertEquals(PlayerFocusPhase.BREAK, controller.state.value.focusPhase)
+        assertEquals(5, controller.state.value.focusMinutes)
+        composeRule.onNodeWithTag("focus-break").assertExists()
+        composeRule.onNodeWithText("SKIP BREAK").assertExists()
+
+        composeRule.onNodeWithText("SKIP BREAK").performClick()
+        composeRule.waitForIdle()
+        assertEquals(null, controller.state.value.focusPhase)
         composeRule.onNodeWithTag("focus-kicker").assertDoesNotExist()
         composeRule.onNodeWithTag("player-content").assertExists()
     }

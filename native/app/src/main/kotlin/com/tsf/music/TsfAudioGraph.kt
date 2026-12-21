@@ -2,10 +2,14 @@ package com.tsf.music
 
 import android.content.Context
 import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.widget.Toast
 import androidx.media3.common.PlaybackException
 import com.tsf.music.core.audio.ControllerPlatform
 import com.tsf.music.core.audio.CrossfadeEngine
+import com.tsf.music.core.audio.FocusMode
 import com.tsf.music.core.audio.HttpImagePrefetcher
 import com.tsf.music.core.audio.HttpRangeFetcher
 import com.tsf.music.core.audio.ImagePrewarmManager
@@ -53,6 +57,45 @@ internal fun shippedPrewarmResolver(resolver: PlaybackStreamResolver): PrewarmRe
     networkPrewarmResolver(resolver)
 
 /**
+ * Shipped Focus Mode (D36/#41): the timer is ticked by the app graph ticker
+ * rather than its own auto-ticker so one audio-graph clock owns transport,
+ * focus fade and phase transitions.
+ */
+internal fun createShippedFocusMode(
+    bus: VolumeBus,
+    pause: suspend () -> Unit,
+    play: suspend () -> Unit,
+    hapticPulse: suspend () -> Unit,
+    scope: CoroutineScope,
+    now: () -> Long = { System.currentTimeMillis() },
+): FocusMode = FocusMode(
+    bus = bus,
+    pause = pause,
+    play = play,
+    hapticPulse = hapticPulse,
+    now = now,
+    scope = scope,
+    autoTick = false,
+)
+
+/** Real Android haptic pulse for Focus phase ends (#41/D36). */
+internal fun pulseFocusHaptic(app: Context) {
+    val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        app.getSystemService(VibratorManager::class.java)?.defaultVibrator
+    } else {
+        @Suppress("DEPRECATION")
+        app.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+    }
+    if (vibrator?.hasVibrator() != true) return
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        vibrator.vibrate(VibrationEffect.createOneShot(30L, VibrationEffect.DEFAULT_AMPLITUDE))
+    } else {
+        @Suppress("DEPRECATION")
+        vibrator.vibrate(30L)
+    }
+}
+
+/**
  * Wave 7 (#17) real audio graph constructed from `:core:audio` production
  * components (mirrors `PlaybackService.onCreate`): Media3 dual-ExoPlayer
  * engine, network stream resolver, SharedPreferences-backed library/queue
@@ -68,6 +111,8 @@ class TsfAudioGraph(
     val engine: Media3PlaybackEngine,
     val audio: PlaybackController,
     val sleep: SleepTimer,
+    val focus: FocusMode,
+    val bus: VolumeBus,
     val scope: CoroutineScope,
     val player: PlayerController,
 ) {
@@ -158,9 +203,17 @@ class TsfAudioGraph(
                 pause = { if (audio.state.value.isPlaying) audio.togglePlay() },
                 scope = scope,
             )
+            val focus = createShippedFocusMode(
+                bus = bus,
+                pause = { if (audio.state.value.isPlaying) audio.togglePlay() },
+                play = { if (!audio.state.value.isPlaying) audio.togglePlay() },
+                hapticPulse = { pulseFocusHaptic(app) },
+                scope = scope,
+            )
             val player = TsfPlayerController(
                 audio = audio,
                 sleep = sleep,
+                focus = focus,
                 smartVolume = smartVolume,
                 crossfade = crossfade,
                 rate = rate,
@@ -207,6 +260,8 @@ class TsfAudioGraph(
                 while (isActive) {
                     delay(1_000L)
                     try {
+                        // D36 Focus fade/phase transitions share the graph tick.
+                        focus.focusTick(System.currentTimeMillis())
                         if (engine.state.value.queue.isNotEmpty()) {
                             engine.pollProgress()
                             audio.updateEngineState(engine.state.value)
@@ -218,7 +273,7 @@ class TsfAudioGraph(
                     }
                 }
             }
-            return TsfAudioGraph(engine, audio, sleep, scope, player)
+            return TsfAudioGraph(engine, audio, sleep, focus, bus, scope, player)
         }
     }
 }

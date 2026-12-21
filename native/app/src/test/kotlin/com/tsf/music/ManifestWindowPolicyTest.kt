@@ -140,6 +140,8 @@ class ManifestWindowPolicyTest {
             .toSet()
         val expected = setOf(
             "android.permission.INTERNET",
+            // #41: Focus Mode phase-end haptic pulse (D36).
+            "android.permission.VIBRATE",
             "android.permission.WAKE_LOCK",
             "android.permission.FOREGROUND_SERVICE",
             "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",

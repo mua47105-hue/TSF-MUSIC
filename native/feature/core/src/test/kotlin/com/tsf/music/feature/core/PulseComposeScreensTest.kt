@@ -377,16 +377,12 @@ class PulseComposeScreensTest {
                 favorites = setOf("p1"),
             ),
         )
-        var armedMinutes: Int? = null
-        var cancelled = 0
         setScreen(width = 360.dp, height = 1300.dp) {
             val state by controller.state.collectAsState()
             PlayerScreen(
                 controller = controller,
                 state = state,
                 reduceMotion = true,
-                onArmFocus = { armedMinutes = it },
-                onCancelFocus = { cancelled += 1 },
             )
         }
 
@@ -411,12 +407,15 @@ class PulseComposeScreensTest {
         composeRule.onNodeWithTag("focus-sheet").assertExists()
         composeRule.onNodeWithText("15 MIN").performClick()
         composeRule.waitForIdle()
-        assertEquals(15, armedMinutes)
+        assertEquals(15, controller.state.value.focusMinutes)
+        assertEquals(PlayerFocusPhase.FOCUS, controller.state.value.focusPhase)
+        assertTrue(controller.state.value.focusEndAtMs != null)
         composeRule.onNodeWithTag("focus-kicker").assertExists()
 
         composeRule.onNodeWithText("CANCEL").performClick()
         composeRule.waitForIdle()
-        assertEquals(1, cancelled)
+        assertEquals(null, controller.state.value.focusPhase)
+        assertEquals(null, controller.state.value.focusEndAtMs)
         composeRule.onNodeWithTag("player-content").assertExists()
     }
 }
