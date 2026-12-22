@@ -76,6 +76,8 @@ fun LibraryScreen(
     onCreatePlaylist: (String) -> Playlist? = { null },
     onRenamePlaylist: (Playlist, String) -> Boolean = { _, _ -> false },
     onDeletePlaylist: (Playlist) -> Boolean = { false },
+    /** F19 live smart-crates refresh; fired on Crates selection/re-selection. */
+    onRefreshCrates: () -> Unit = {},
     modifier: Modifier = Modifier,
     initialChip: LibraryChip = LibraryChip.PLAYLISTS,
     initialSortRecent: Boolean = true,
@@ -100,10 +102,15 @@ fun LibraryScreen(
     val effectiveData = data.copy(playlists = localPlaylists.toList())
     val libraryItems = LibrarySpec.buildItems(chip, effectiveData, sortRecent)
 
+    LaunchedEffect(Unit) {
+        if (chip == LibraryChip.CRATES) onRefreshCrates()
+    }
+
     fun openItem(item: LibraryItem) {
         when {
             item.kind == "stats" -> onOpenStats()
             item.kind == "liked" -> onOpenLiked(data.favorites)
+            item.key == "crates-unavailable" -> onRefreshCrates()
             item.kind == "crate" && item.tracks.isEmpty() -> {
                 toast = "${item.title.uppercase()} IS EMPTY — KEEP LISTENING AND IT FILLS ITSELF"
             }
@@ -168,18 +175,9 @@ fun LibraryScreen(
                             Brutal(
                                 onClick = {
                                     chip = option
-                                    if (option == LibraryChip.CRATES) {
-                                        // Re-selecting Crates retries the live query via host data.
-                                        onOpenItem(
-                                            LibraryItem(
-                                                key = "crates-retry",
-                                                title = "Crates",
-                                                subtitle = "",
-                                                seed = "crates",
-                                                kind = "crates-retry",
-                                            ),
-                                        )
-                                    }
+                                    // F19 — selecting/re-selecting Crates re-queries
+                                    // the live smart-crates host; it never navigates.
+                                    if (option == LibraryChip.CRATES) onRefreshCrates()
                                 },
                                 shadow = 2.dp,
                                 haptic = !active,

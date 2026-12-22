@@ -28,6 +28,7 @@ import com.tsf.music.core.model.CollectionKind
 import com.tsf.music.core.model.Playlist
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -180,6 +181,7 @@ class PulseComposeScreensTest {
         var liked = 0
         var premium = 0
         var genreMap = 0
+        var refreshCrates = 0
         var openedItem: LibraryItem? = null
         setScreen(width = 400.dp, height = 1600.dp) {
             LibraryScreen(
@@ -193,6 +195,7 @@ class PulseComposeScreensTest {
                 onOpenLiked = { liked += 1 },
                 onOpenPremium = { premium += 1 },
                 onOpenGenreMap = { genreMap += 1 },
+                onRefreshCrates = { refreshCrates += 1 },
             )
         }
 
@@ -206,7 +209,13 @@ class PulseComposeScreensTest {
 
         composeRule.onNodeWithTag("library-chip-crates").performClick()
         composeRule.waitForIdle()
-        assertEquals("crates-retry", openedItem?.kind)
+        assertNull(openedItem)
+        assertEquals(1, refreshCrates)
+        // F19 — re-selecting Crates re-queries live crates, never Premium.
+        composeRule.onNodeWithTag("library-chip-crates").performClick()
+        composeRule.waitForIdle()
+        assertNull(openedItem)
+        assertEquals(2, refreshCrates)
 
         composeRule.onNodeWithTag("library-chip-downloaded").performClick()
         composeRule.waitForIdle()

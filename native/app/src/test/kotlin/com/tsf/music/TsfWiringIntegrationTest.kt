@@ -6,6 +6,7 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -24,6 +25,7 @@ import com.tsf.music.core.model.TrackSource
 import com.tsf.music.core.network.FetchFn
 import com.tsf.music.core.network.FetchResponse
 import com.tsf.music.core.network.NetworkRuntime
+import com.tsf.music.feature.ai.ConcertInput
 import com.tsf.music.feature.ai.DnaWeight
 import com.tsf.music.feature.ai.GenreExplorerSpec
 import com.tsf.music.feature.ai.StatsSpec
@@ -31,6 +33,7 @@ import com.tsf.music.feature.ai.TasteDna
 import com.tsf.music.feature.ai.TasteDnaSpec
 import com.tsf.music.feature.ai.TasteSpec
 import com.tsf.music.feature.ai.WireSpec
+import com.tsf.music.feature.ai.encodeConcert
 import com.tsf.music.feature.ai.encodeTasteDna
 import com.tsf.music.feature.core.OnboardingSpec
 import com.tsf.music.feature.core.PlayerController
@@ -531,6 +534,82 @@ class TsfWiringIntegrationTest {
             }.isSuccess
         }
         compose.onNodeWithTag("create-blend-btn").assertIsEnabled()
+    }
+
+    @Test
+    fun shippedWireSaveRefreshesLiveLibraryPlaylistsWithoutRestart() {
+        val app = RuntimeEnvironment.getApplication()
+        val runtime = TsfContainer.init(app)
+        markOverlaysDone(runtime)
+        installProviderStub()
+        val fake = RecordingController()
+        compose.setContent { TsfApp(controllerOverride = fake) }
+        compose.waitForIdle()
+
+        compose.onNodeWithTag("tab-wire").performClick()
+        compose.onNodeWithTag("wire-vibe-input").performTextInput("arijit singh sad songs")
+        compose.onNodeWithTag("wire-send").performClick()
+        awaitCondition {
+            runCatching { compose.onNodeWithTag("wire-track-0").assertExists() }.isSuccess
+        }
+        compose.onNodeWithTag("wire-save").performScrollTo().performClick()
+        awaitCondition { runtime.store.getPlaylists().isNotEmpty() }
+        val saved = runtime.store.getPlaylists().first()
+
+        compose.onNodeWithTag("tab-library").performClick()
+        awaitCondition {
+            compose.onAllNodesWithText(saved.name).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithTag("library-item-${saved.id}").assertExists()
+        // Persisted and visible without restart, through the repository write.
+        assertTrue(runtime.store.getPlaylists().any { it.name == saved.name && it.tracks.isNotEmpty() })
+    }
+
+    @Test
+    fun shippedConcertJoinReportsQueuedAndLateCopyFromTheRealHostCallback() {
+        val app = RuntimeEnvironment.getApplication()
+        val runtime = TsfContainer.init(app)
+        markOverlaysDone(runtime)
+        val fake = RecordingController()
+        compose.setContent { TsfApp(controllerOverride = fake) }
+        compose.waitForIdle()
+        compose.onNodeWithTag("tab-wire").performClick()
+
+        compose.onNodeWithTag("concert-import-input").performScrollTo()
+        val now = System.currentTimeMillis()
+        val immediate = encodeConcert(
+            listOf(ConcertInput(id = "room-t1", title = "Room Song", artist = "Room Artist")),
+            startAt = now + 1_400L,
+            now = now,
+        )!!
+        compose.onNodeWithTag("concert-import-input").performTextInput(immediate)
+        compose.onNodeWithTag("concert-import-btn").performScrollTo().performClick()
+        awaitCondition {
+            compose.onAllNodesWithText(WireSpec.concertJoinedMessage(1, false))
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+
+        val late = encodeConcert(
+            listOf(ConcertInput(id = "room-t2", title = "Room Song Two", artist = "Room Artist")),
+            startAt = now - 5_000L,
+            now = now,
+        )!!
+        compose.onNodeWithTag("concert-import-input").performScrollTo().performTextInput(late)
+        compose.onNodeWithTag("concert-import-btn").performScrollTo().performClick()
+        awaitCondition {
+            compose.onAllNodesWithText(WireSpec.concertJoinedMessage(1, true))
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        assertTrue(fake.played.flatten().any { it.id == "room-t1" })
+        assertTrue(fake.played.flatten().any { it.id == "room-t2" })
+    }
+
+    @Test
+    fun concertJoinResultToastCoversResolveFailureQueuedAndLate() {
+        assertEquals(WireSpec.CONCERT_RESOLVE_FAILED, concertJoinResultToast(0, false))
+        assertEquals(WireSpec.CONCERT_RESOLVE_FAILED, concertJoinResultToast(-1, true))
+        assertEquals(WireSpec.concertJoinedMessage(3, false), concertJoinResultToast(3, false))
+        assertEquals(WireSpec.concertJoinedMessage(2, true), concertJoinResultToast(2, true))
     }
 
     private class RecordingController(

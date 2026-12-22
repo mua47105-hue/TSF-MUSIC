@@ -209,7 +209,7 @@ class AiScreensRobolectricTest {
         compose.setContent {
             MindbeatWireScreen(
                 state = WireUiState(),
-                onJoinConcert = { joins.add(it) },
+                onJoinConcert = { code, _ -> joins.add(code) },
                 onToast = { toasts.add(it) },
             )
         }
@@ -224,26 +224,51 @@ class AiScreensRobolectricTest {
     @Test
     fun wireScreenConcertImportJoinsImmediatelyAndClearsTheInput() {
         val joins = mutableListOf<String>()
+        val lateFlags = mutableListOf<Boolean>()
         val toasts = mutableListOf<String>()
+        compose.setContent {
+            MindbeatWireScreen(
+                state = WireUiState(),
+                onJoinConcert = { code, late -> joins.add(code); lateFlags.add(late) },
+                onToast = { toasts.add(it) },
+            )
+        }
+        compose.onNodeWithTag("concert-import-input").performScrollTo()
         val now = System.currentTimeMillis()
         val code = encodeConcert(
             listOf(ConcertInput(id = "t1", title = "Tum Hi Ho", artist = "Arijit Singh")),
-            startAt = now + 300L,
+            startAt = now + 1_400L,
+            now = now,
+        )!!
+        compose.onNodeWithTag("concert-import-input").performTextInput(code)
+        compose.onNodeWithTag("concert-import-btn").assertIsEnabled()
+        compose.onNodeWithTag("concert-import-btn").performScrollTo().performClick()
+        assertEquals(listOf(code), joins)
+        assertEquals(listOf(false), lateFlags)
+        assertTrue(toasts.isEmpty())
+        compose.onNodeWithTag("concert-import-btn").assertIsNotEnabled()
+    }
+
+    @Test
+    fun wireScreenConcertImportForwardsLateFlagForAlreadyStartedRoom() {
+        val joins = mutableListOf<String>()
+        val lateFlags = mutableListOf<Boolean>()
+        val now = System.currentTimeMillis()
+        val code = encodeConcert(
+            listOf(ConcertInput(id = "t-late", title = "Tum Hi Ho", artist = "Arijit Singh")),
+            startAt = now - 5_000L,
             now = now,
         )!!
         compose.setContent {
             MindbeatWireScreen(
                 state = WireUiState(),
-                onJoinConcert = { joins.add(it) },
-                onToast = { toasts.add(it) },
+                onJoinConcert = { value, late -> joins.add(value); lateFlags.add(late) },
             )
         }
         compose.onNodeWithTag("concert-import-input").performScrollTo().performTextInput(code)
-        compose.onNodeWithTag("concert-import-btn").assertIsEnabled()
         compose.onNodeWithTag("concert-import-btn").performScrollTo().performClick()
         assertEquals(listOf(code), joins)
-        assertTrue(toasts.isEmpty())
-        compose.onNodeWithTag("concert-import-btn").assertIsNotEnabled()
+        assertEquals(listOf(true), lateFlags)
     }
 
     @Test
@@ -260,7 +285,7 @@ class AiScreensRobolectricTest {
         compose.setContent {
             MindbeatWireScreen(
                 state = WireUiState(),
-                onJoinConcert = { joins.add(it) },
+                onJoinConcert = { code, _ -> joins.add(code) },
                 onToast = { toasts.add(it) },
             )
         }

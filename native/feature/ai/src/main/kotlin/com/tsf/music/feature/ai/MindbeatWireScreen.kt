@@ -70,7 +70,7 @@ fun MindbeatWireScreen(
     onSave: () -> Unit = {},
     onPlayAll: (shuffle: Boolean) -> Unit = {},
     onPlayTrack: (Int) -> Unit = {},
-    onJoinConcert: (String) -> Unit = {},
+    onJoinConcert: (String, Boolean) -> Unit = { _, _ -> },
     onMoodJourney: (MoodJourneySpec) -> Unit = {},
     onOpenStats: () -> Unit = {},
     onToast: (String) -> Unit = {},
@@ -416,11 +416,11 @@ fun MindbeatWireScreen(
                                 concertJob?.cancel()
                                 concertJob = concertScope.launch {
                                     delay(plan.delayMs)
-                                    currentOnJoinConcert.value(code)
+                                    currentOnJoinConcert.value(code, plan.late)
                                 }
                             } else {
                                 concertJob?.cancel()
-                                currentOnJoinConcert.value(code)
+                                currentOnJoinConcert.value(code, plan.late)
                                 concertCode = ""
                             }
                             concertBusy = false

@@ -206,6 +206,20 @@ class TsfPulseRepositoryTest {
     }
 
     @Test
+    fun savedWirePlaylistPersistsTracksAndAppearsInFreshSnapshot() {
+        val track = hostTrack("wire-saved-1")
+        val first = repository()
+        val created = first.createPlaylist("Wire Dispatch", listOf(track))
+        assertNotNull(created)
+        assertEquals(listOf("wire-saved-1"), created!!.tracks.map { it.id })
+
+        val second = repository()
+        val restored = second.snapshot().playlists.single { it.id == created.id }
+        assertEquals("Wire Dispatch", restored.name)
+        assertEquals(listOf("wire-saved-1"), restored.tracks.map { it.id })
+    }
+
+    @Test
     fun shippedAppLibraryReadsAndWritesPersistedPlaylists() {
         val runtime = TsfContainer.get()
         val seeded = runtime.store.createPlaylist("Persisted Crate", listOf(hostTrack()))

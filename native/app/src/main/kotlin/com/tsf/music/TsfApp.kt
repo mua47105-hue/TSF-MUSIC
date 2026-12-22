@@ -16,6 +16,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -115,6 +116,14 @@ enum class TsfScreen(val label: String, val tag: String) {
 }
 
 /**
+ * F23 — honest concert join result copy: queued count from the engine, late
+ * join copy when the room started beyond the ±500ms drift window, and the
+ * exact resolve-failure toast when no rows reached the engine.
+ */
+internal fun concertJoinResultToast(queued: Int, late: Boolean): String =
+    if (queued <= 0) WireSpec.CONCERT_RESOLVE_FAILED else WireSpec.concertJoinedMessage(queued, late)
+
+/**
  * Real integrated app shell (#17): mounts `:feature:core`'s `PulseApp` over
  * the real `:core:audio` controller from [TsfContainer], and routes to the
  * real `:feature:ai` Compose screens (Wire, Stats, Taste DNA, Genre Explorer,
@@ -155,6 +164,7 @@ fun TsfApp(
                 onTheRise = {
                     runtime.mindbeat.mindbeat.onTheRise()?.tracks?.map { pick -> pick.track }.orEmpty()
                 },
+                smartFolders = { runtime.mindbeat.mindbeat.smartFolders() },
             ),
         )
     }
@@ -218,6 +228,7 @@ fun TsfApp(
     var returnScreen by remember { mutableStateOf(TsfScreen.WIRE) }
     var tasteReturnScreen by remember { mutableStateOf(TsfScreen.WIRE) }
     var wireState by remember { mutableStateOf(WireUiState()) }
+    var pulseRefreshTick by remember { mutableIntStateOf(0) }
     var dataSaver by remember { mutableStateOf(initialDataSaver) }
     var tasteState by remember { mutableStateOf(TasteUiState(profile = null, dataSaver = initialDataSaver)) }
     var statsState by remember {
@@ -458,8 +469,13 @@ fun TsfApp(
                 if (result == null || result.tracks.isEmpty()) {
                     toast = "NOTHING TO SAVE YET — RUN A PROMPT FIRST"
                 } else {
-                    store.createPlaylist(result.name, result.tracks)
-                    toast = "SAVED TO CRATES — ${result.tracks.size} TRACKS"
+                    val saved = pulseRepository.createPlaylist(result.name, result.tracks)
+                    if (saved == null) {
+                        toast = WireSpec.SAVE_FAILED
+                    } else {
+                        pulseRefreshTick += 1
+                        toast = "SAVED TO CRATES — ${result.tracks.size} TRACKS"
+                    }
                 }
             },
             onPlayAll = { shuffle ->
@@ -475,7 +491,7 @@ fun TsfApp(
                 val tracks = wireState.result?.tracks.orEmpty()
                 if (tracks.isNotEmpty()) controller.playQueue(tracks, index.coerceIn(0, tracks.lastIndex))
             },
-            onJoinConcert = { code ->
+            onJoinConcert = { code, late ->
                 val payload = decodeConcert(code)
                 if (payload == null) {
                     toast = "CONCERT CODE NOT FOUND"
@@ -484,7 +500,17 @@ fun TsfApp(
                     if (tracks.isEmpty()) {
                         toast = "CONCERT CODE HAS NO TRACKS"
                     } else {
-                        controller.playQueue(tracks, 0)
+                        scope.launch {
+                            val queued = try {
+                                playResolved(tracks, 0)
+                            } catch (c: CancellationException) {
+                                throw c
+                            } catch (t: Throwable) {
+                                NetworkRuntime.bestEffortFailure("app.concert.join", t)
+                                0
+                            }
+                            toast = concertJoinResultToast(queued, late)
+                        }
                     }
                 }
             },
@@ -559,6 +585,7 @@ fun TsfApp(
                 },
                 syncedLyricsByTrack = syncedLyricsByTrack,
                 repository = pulseRepository,
+                refreshSignal = pulseRefreshTick,
                 concertShareHost = concertShareHost,
                 onOpenStats = { openStats(returnTo = TsfScreen.CORE) },
                 onOpenGenreMap = {

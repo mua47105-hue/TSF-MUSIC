@@ -21,7 +21,7 @@ fun AiScreen(
     onSave: () -> Unit = {},
     onPlayAll: (shuffle: Boolean) -> Unit = {},
     onPlayTrack: (Int) -> Unit = {},
-    onJoinConcert: (String) -> Unit = {},
+    onJoinConcert: (String, Boolean) -> Unit = { _, _ -> },
     onMoodJourney: (MoodJourneySpec) -> Unit = {},
     onOpenStats: () -> Unit = {},
     onToast: (String) -> Unit = {},

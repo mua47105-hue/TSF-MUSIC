@@ -50,8 +50,15 @@ interface PulseAppRepository {
     fun tracksForCollection(collection: Collection): List<Track>
 
     /**
+     * F19 live smart crates: re-resolve the listener's ledger-backed crates
+     * on demand. Null means the query could not open the ledger (honest
+     * `crates-unavailable` row + retry); an empty list is a real empty result.
+     */
+    suspend fun refreshCrates(): List<LibraryCrate>? = snapshot().crates
+
+    /**
      * F20 lazy collection loading: host-side fetch by kind (album ladder,
-     * chart/playlist, artist search). Null means the host has no network
+     * chart/playlist, artist catalog). Null means the host has no network
      * seam; an empty list is a real empty/failed result.
      */
     suspend fun loadCollectionTracks(collection: Collection): List<Track>? = null
@@ -59,11 +66,17 @@ interface PulseAppRepository {
     /** Persist resolved collection rows so reopening is instant (no-op by default). */
     fun cacheCollectionTracks(collection: Collection, tracks: List<Track>) {}
 
+    /** F20 per-collection artist albums resolved with the catalog. */
+    fun artistAlbumsFor(collection: Collection): List<Collection> = emptyList()
+
     /** Resolve liked tracks by the live favorite ids owned by the player. */
     fun favoriteTracks(favoriteIds: Set<String>): List<Track>
 
     /** Persist playlist mutations; return the created playlist or failure. */
     fun createPlaylist(name: String): Playlist?
+
+    /** Persist a playlist with its initial rows (Wire save, #100). */
+    fun createPlaylist(name: String, tracks: List<Track>): Playlist? = createPlaylist(name)
     fun renamePlaylist(playlistId: String, name: String): Boolean
     fun deletePlaylist(playlistId: String): Boolean
     fun removeTrackFromPlaylist(playlistId: String, trackId: String): Boolean
@@ -127,6 +140,11 @@ class DemoPulseAppRepository(
         base.copy(playlists = playlists, downloads = downloads)
     }
 
+    override suspend fun refreshCrates(): List<LibraryCrate>? = synchronized(lock) { base.crates }
+
+    override fun artistAlbumsFor(collection: Collection): List<Collection> =
+        if (collection.kind == CollectionKind.ARTIST) synchronized(lock) { base.artistAlbums } else emptyList()
+
     override fun tracksForCollection(collection: Collection): List<Track> {
         val tracks = base.catalogTracks
         return when {
@@ -171,6 +189,25 @@ class DemoPulseAppRepository(
                 name = clean,
                 createdAt = now(),
                 tracks = emptyList(),
+            )
+            nextPlaylistNumber += 1
+            playlists = playlists + created
+            created
+        }
+    }
+
+    override fun createPlaylist(name: String, tracks: List<Track>): Playlist? {
+        val clean = name.trim()
+        if (clean.isEmpty()) return null
+        return synchronized(lock) {
+            while (playlists.any { it.id == "user-$nextPlaylistNumber" }) {
+                nextPlaylistNumber += 1
+            }
+            val created = Playlist(
+                id = "user-$nextPlaylistNumber",
+                name = clean,
+                createdAt = now(),
+                tracks = tracks,
             )
             nextPlaylistNumber += 1
             playlists = playlists + created

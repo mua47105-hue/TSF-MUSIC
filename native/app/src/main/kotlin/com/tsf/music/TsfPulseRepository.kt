@@ -6,6 +6,7 @@ import com.tsf.music.core.database.DownloadManager
 import com.tsf.music.core.database.HomeFeed
 import com.tsf.music.core.database.TsfStore
 import com.tsf.music.core.database.WeeklyCrateCache
+import com.tsf.music.core.mindbeat.SmartFoldersResult
 import com.tsf.music.core.model.Collection
 import com.tsf.music.core.model.CollectionKind
 import com.tsf.music.core.model.DailyMix
@@ -17,10 +18,12 @@ import com.tsf.music.core.model.recordingKey
 import com.tsf.music.core.network.NetworkRuntime
 import com.tsf.music.core.network.collectionIsClean
 import com.tsf.music.core.network.getAlbumTracks
+import com.tsf.music.core.network.getArtistCatalog
 import com.tsf.music.core.network.getArtistTracks
 import com.tsf.music.core.network.getCharts
 import com.tsf.music.core.network.getCollectionTracks
 import com.tsf.music.core.network.getHomepageFeed
+import com.tsf.music.core.network.primaryArtistName
 import com.tsf.music.core.network.searchSaavn
 import com.tsf.music.feature.core.DynamicPalette
 import com.tsf.music.feature.core.HomeBecause
@@ -45,6 +48,8 @@ class MindbeatShelves(
     val dailyMixes: suspend () -> List<DailyMix> = { emptyList() },
     val weeklyCrate: suspend () -> WeeklyCrate? = { null },
     val onTheRise: suspend () -> List<Track> = { emptyList() },
+    /** F19 — live smart-folder query for Library crates (null = unavailable). */
+    val smartFolders: suspend () -> SmartFoldersResult? = { null },
 )
 
 /**
@@ -73,6 +78,8 @@ class TsfPulseRepository(
     private val knownTracks = LinkedHashMap<String, Track>()
     private val chartTracks = LinkedHashMap<String, List<Track>>()
     private val loadedCollections = LinkedHashMap<String, List<Track>>()
+    private val loadedArtistAlbums = LinkedHashMap<String, List<Collection>>()
+    private var cachedCrates: List<LibraryCrate>? = null
     private var hydratedRise: List<Track> = emptyList()
 
     init {
@@ -165,10 +172,38 @@ class TsfPulseRepository(
             favorites = favorites,
             recents = recents,
             downloads = downloaded,
-            crates = buildCrates(downloaded, realTracks),
+            crates = synchronized(lock) { cachedCrates },
             likedCollection = LIKED_COLLECTION,
-            artistAlbums = realArtistAlbums(realTracks),
+            // F20 — artist albums are resolved per artist catalog at load time,
+            // never synthesized from the global local catalog.
+            artistAlbums = emptyList(),
         )
+    }
+
+    /**
+     * F19 — live smart crates over the real MINDBEAT ledger. The four folders
+     * map to TS-identical keys/copy; a failed ledger read returns null so the
+     * shell shows the honest `crates-unavailable` row with retry.
+     */
+    override suspend fun refreshCrates(): List<LibraryCrate>? {
+        val result = try {
+            shelves.smartFolders()
+        } catch (c: CancellationException) {
+            throw c
+        } catch (t: Throwable) {
+            NetworkRuntime.bestEffortFailure("pulse.repository.crates", t)
+            null
+        }
+        if (result == null) {
+            synchronized(lock) { cachedCrates = null }
+            return null
+        }
+        return smartFoldersToCrates(result).also { crates ->
+            synchronized(lock) {
+                cachedCrates = crates
+                for (track in crates.flatMap { it.tracks }) knownTracks.putIfAbsent(track.id, track)
+            }
+        }
     }
 
     /**
@@ -346,34 +381,26 @@ class TsfPulseRepository(
             }
     }
 
-    private fun buildCrates(downloaded: List<Track>, realTracks: List<Track>): List<LibraryCrate> {
-        val crates = ArrayList<LibraryCrate>()
-        if (downloaded.isNotEmpty()) {
-            crates.add(LibraryCrate("downloads", "Downloads", downloaded))
-        }
-        if (realTracks.isNotEmpty()) {
-            crates.add(LibraryCrate("your-library", "Your Library", realTracks.take(20)))
-        }
-        return crates
-    }
+    private fun smartFoldersToCrates(result: SmartFoldersResult): List<LibraryCrate> = listOf(
+        LibraryCrate("heavy", "Heavy Rotation", result.heavyRotation),
+        LibraryCrate("forgotten", "Forgotten Gems", result.forgottenGems),
+        LibraryCrate("graveyard", "The Graveyard", result.graveyard),
+        LibraryCrate("rescued", "Recently Rescued", result.recentlyRescued),
+    )
 
-    /** Real album collections grouped from the persisted catalog index. */
-    private fun realArtistAlbums(realTracks: List<Track>): List<Collection> =
-        realTracks.asSequence()
-            .filter { !it.album.isNullOrBlank() }
-            .groupBy { it.artist to it.album }
-            .entries.sortedBy { (key, _) -> key.first.lowercase() }
-            .map { (key, tracks) ->
-                Collection(
-                    id = "album-${key.second!!.lowercase().replace(' ', '-')}",
-                    title = key.second!!,
-                    artwork = tracks.firstOrNull()?.artwork.orEmpty(),
-                    subtitle = "${tracks.size} song${if (tracks.size == 1) "" else "s"}",
-                    kind = CollectionKind.ALBUM,
-                )
-            }
-            .take(12)
-            .toList()
+    private fun artistCreditMatches(rowArtist: String, target: String): Boolean {
+        val a = rowArtist.lowercase().trim()
+        val t = target.lowercase().trim()
+        if (a.isEmpty() || t.isEmpty()) return false
+        if (a == t || a.contains(t)) return true
+        val primary = t.split(",").firstOrNull()
+            ?.split(" feat")?.firstOrNull()
+            ?.split(" ft.")?.firstOrNull()
+            ?.trim()
+            .orEmpty()
+        return primary.isNotEmpty() &&
+            (a.contains(primary) || primary.contains(a.split(" feat")[0].split(",")[0].trim()))
+    }
 
     private companion object {
         /** Real liked-songs pseudo-collection (UI metadata, no demo rows). */
@@ -401,7 +428,7 @@ class TsfPulseRepository(
         val catalog = catalogTracks()
         return when (collection.kind) {
             CollectionKind.ARTIST ->
-                catalog.filter { it.artist.equals(collection.title, ignoreCase = true) }
+                catalog.filter { artistCreditMatches(it.artist, collection.title) }
             CollectionKind.ALBUM ->
                 catalog.filter { it.album.equals(collection.title, ignoreCase = true) }
             else -> catalog
@@ -413,8 +440,7 @@ class TsfPulseRepository(
             when (collection.kind) {
                 CollectionKind.ALBUM -> getAlbumTracks(collection.id, collection.title)
                 CollectionKind.CHART -> getCollectionTracks(collection.id)
-                CollectionKind.ARTIST -> searchSaavn("${collection.title} songs", limit = 30)
-                    .filter { it.artist.equals(collection.title, ignoreCase = true) }
+                CollectionKind.ARTIST -> loadArtistCollection(collection)
                 else -> null
             }
         } catch (c: CancellationException) {
@@ -424,6 +450,63 @@ class TsfPulseRepository(
             null
         }
     }
+
+    /**
+     * F20 — real artist catalog first (`getArtistCatalog` credit-aware topSongs
+     * + provider topAlbums, then one-shot `expand()` deepening), falling back
+     * to the TS primary-name search ladder only when the catalog is empty.
+     */
+    private suspend fun loadArtistCollection(collection: Collection): List<Track> {
+        val name = collection.title.ifBlank { collection.query.orEmpty() }.trim()
+        val q = collection.query?.takeIf { it.isNotBlank() } ?: name
+        val catalog = try {
+            getArtistCatalog(name, 60)
+        } catch (c: CancellationException) {
+            throw c
+        } catch (t: Throwable) {
+            NetworkRuntime.bestEffortFailure("pulse.repository.artistCatalog", t)
+            null
+        }
+        if (catalog != null) {
+            synchronized(lock) {
+                loadedArtistAlbums[collection.id] = catalog.albums
+                for (track in catalog.tracks) knownTracks.putIfAbsent(track.id, track)
+            }
+        }
+        if (catalog != null && catalog.tracks.isNotEmpty()) {
+            val deep = try {
+                catalog.expand()
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                NetworkRuntime.bestEffortFailure("pulse.repository.artistExpand", t)
+                emptyList()
+            }
+            val finalTracks = if (deep.isNotEmpty()) deep else catalog.tracks
+            synchronized(lock) {
+                for (track in finalTracks) knownTracks.putIfAbsent(track.id, track)
+            }
+            return finalTracks
+        }
+        // TS fallback ladder: clean search over the raw query/name, then the
+        // primary-name retry when the provider returns fewer than 3 rows.
+        var list = SafetyFilter.filterClean(searchSaavn(q, limit = 40)).distinctBy { it.id }
+        if (list.size < 3) {
+            val primary = primaryArtistName(name.ifBlank { q })
+            if (primary.isNotEmpty() && !primary.equals(q, ignoreCase = true)) {
+                val alt = SafetyFilter.filterClean(searchSaavn(primary, limit = 40)).distinctBy { it.id }
+                if (alt.size > list.size) list = alt
+            }
+        }
+        return list
+    }
+
+    override fun artistAlbumsFor(collection: Collection): List<Collection> =
+        if (collection.kind == CollectionKind.ARTIST) {
+            synchronized(lock) { loadedArtistAlbums[collection.id] }.orEmpty()
+        } else {
+            emptyList()
+        }
 
     override fun cacheCollectionTracks(collection: Collection, tracks: List<Track>) {
         if (tracks.isEmpty()) return
@@ -452,6 +535,18 @@ class TsfPulseRepository(
         val clean = name.trim()
         if (clean.isEmpty()) return null
         val created = store.createPlaylist(clean)
+        refreshCatalogIndex()
+        return created
+    }
+
+    override fun createPlaylist(name: String, tracks: List<Track>): Playlist? {
+        val clean = name.trim()
+        if (clean.isEmpty()) return null
+        val created = store.createPlaylist(clean, tracks)
+        synchronized(lock) {
+            for (track in tracks) knownTracks.putIfAbsent(track.id, track)
+            loadedCollections[created.id] = created.tracks
+        }
         refreshCatalogIndex()
         return created
     }

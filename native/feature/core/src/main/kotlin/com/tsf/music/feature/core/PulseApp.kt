@@ -485,6 +485,7 @@ sealed interface PulseOverlay {
         val tracks: List<Track>,
         val loading: Boolean = false,
         val failed: Boolean = false,
+        val artistAlbums: List<Collection> = emptyList(),
     ) : PulseOverlay
     data class PlaylistRoute(val playlistId: String) : PulseOverlay
     data object Premium : PulseOverlay
@@ -555,6 +556,8 @@ fun PulseApp(
     onOpenStats: (() -> Unit)? = null,
     onOpenGenreMap: (() -> Unit)? = null,
     onOpenPremium: (() -> Unit)? = null,
+    /** #100 host mutation tick: a positive change re-hydrates snapshot playlists/downloads. */
+    refreshSignal: Int = 0,
 ) {
     val fallbackController = remember { InMemoryPlayerController() }
     val playerController = controller ?: fallbackController
@@ -566,6 +569,9 @@ fun PulseApp(
     var toast by remember { mutableStateOf<String?>(null) }
     var playlists by remember(appRepository) { mutableStateOf(shellSnapshot.playlists) }
     var downloads by remember(appRepository) { mutableStateOf(shellSnapshot.downloads) }
+    var crates by remember(appRepository) { mutableStateOf(shellSnapshot.crates) }
+    var cratesJob by remember(appRepository) { mutableStateOf<Job?>(null) }
+    val cratesScope = rememberCoroutineScope()
     var memoriesVersion by remember { mutableIntStateOf(0) }
     var bookmarksVersion by remember { mutableIntStateOf(0) }
     var searchQuery by remember { mutableStateOf("") }
@@ -662,6 +668,34 @@ fun PulseApp(
 
     fun close() {
         overlays = overlays.dropLast(1)
+    }
+
+    fun refreshCrates() {
+        cratesJob?.cancel()
+        cratesJob = cratesScope.launch {
+            val fresh = try {
+                appRepository.refreshCrates()
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                NetworkRuntime.bestEffortFailure("library.crates", t)
+                null
+            }
+            crates = fresh
+        }
+    }
+
+    LaunchedEffect(appRepository) {
+        refreshCrates()
+    }
+
+    LaunchedEffect(refreshSignal, appRepository) {
+        if (refreshSignal > 0) {
+            val refreshed = appRepository.snapshot()
+            shellSnapshot = refreshed
+            playlists = refreshed.playlists
+            downloads = refreshed.downloads
+        }
     }
 
     // React Navigation's default back contract: close the top overlay first,
@@ -985,8 +1019,13 @@ fun PulseApp(
                     updateCollectionRoute(collection.id) { it.copy(loading = false, failed = true) }
                 } else {
                     host.cacheCollectionTracks(collection, loaded)
+                    val albums = if (collection.kind == CollectionKind.ARTIST) {
+                        host.artistAlbumsFor(collection)
+                    } else {
+                        emptyList()
+                    }
                     updateCollectionRoute(collection.id) {
-                        it.copy(tracks = loaded, loading = false, failed = false)
+                        it.copy(tracks = loaded, loading = false, failed = false, artistAlbums = albums)
                     }
                 }
             } finally {
@@ -1005,8 +1044,14 @@ fun PulseApp(
         val lazyKind = collection.kind == CollectionKind.ALBUM ||
             collection.kind == CollectionKind.CHART ||
             collection.kind == CollectionKind.ARTIST
-        val needsLoad = tracks == null && resolved.isEmpty() && lazyKind && repository != null
-        open(PulseOverlay.CollectionRoute(collection, resolved, loading = needsLoad))
+        val needsLoad = tracks == null && lazyKind && repository != null &&
+            (resolved.isEmpty() || collection.kind == CollectionKind.ARTIST)
+        val albums = if (collection.kind == CollectionKind.ARTIST) {
+            appRepository.artistAlbumsFor(collection)
+        } else {
+            emptyList()
+        }
+        open(PulseOverlay.CollectionRoute(collection, resolved, loading = needsLoad, artistAlbums = albums))
         if (needsLoad) loadCollectionTracks(collection)
     }
 
@@ -1029,7 +1074,6 @@ fun PulseApp(
                 val host = onOpenStats
                 if (host != null) host() else open(PulseOverlay.Premium)
             }
-            item.kind == "crates-retry" -> open(PulseOverlay.Premium)
             item.kind == "liked" -> openCollection(shellSnapshot.likedCollection, likedTracks)
             item.playlistId != null -> open(PulseOverlay.PlaylistRoute(item.playlistId))
             item.kind == "crate" -> openCollection(
@@ -1059,7 +1103,7 @@ fun PulseApp(
         favorites = likedTracks,
         recents = shellSnapshot.recents,
         downloads = downloads,
-        crates = shellSnapshot.crates,
+        crates = crates,
     )
 
     fun saveTrackOffline(track: Track): Boolean {
@@ -1197,6 +1241,7 @@ fun PulseApp(
                                 }
                                 persisted
                             },
+                            onRefreshCrates = ::refreshCrates,
                             reduceMotion = reduceMotion,
                             dataSaver = dataSaver,
                         )
@@ -1366,7 +1411,7 @@ fun PulseApp(
                                 null
                             },
                             artistAlbums = if (top.collection.kind == CollectionKind.ARTIST) {
-                                shellSnapshot.artistAlbums
+                                top.artistAlbums
                             } else {
                                 emptyList()
                             },
@@ -1458,6 +1503,7 @@ fun PulseApp(
                     shellSnapshot = refreshed
                     playlists = refreshed.playlists
                     downloads = refreshed.downloads
+                    crates = refreshed.crates
                 },
             )
         }
