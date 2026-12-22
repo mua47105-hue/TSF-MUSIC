@@ -1,15 +1,29 @@
 package com.tsf.music
 
+import com.tsf.music.core.database.ChartShelf
 import com.tsf.music.core.database.ContentStore
 import com.tsf.music.core.database.DownloadManager
+import com.tsf.music.core.database.HomeFeed
 import com.tsf.music.core.database.TsfStore
+import com.tsf.music.core.database.WeeklyCrateCache
 import com.tsf.music.core.model.Collection
 import com.tsf.music.core.model.CollectionKind
+import com.tsf.music.core.model.DailyMix
 import com.tsf.music.core.model.Playlist
+import com.tsf.music.core.model.SafetyFilter
 import com.tsf.music.core.model.Track
+import com.tsf.music.core.model.WeeklyCrate
 import com.tsf.music.core.model.recordingKey
 import com.tsf.music.core.network.NetworkRuntime
+import com.tsf.music.core.network.collectionIsClean
+import com.tsf.music.core.network.getAlbumTracks
+import com.tsf.music.core.network.getArtistTracks
+import com.tsf.music.core.network.getCharts
+import com.tsf.music.core.network.getCollectionTracks
+import com.tsf.music.core.network.getHomepageFeed
+import com.tsf.music.core.network.searchSaavn
 import com.tsf.music.feature.core.DynamicPalette
+import com.tsf.music.feature.core.HomeBecause
 import com.tsf.music.feature.core.HomeData
 import com.tsf.music.feature.core.HttpArtworkPixelSource
 import com.tsf.music.feature.core.LibraryCrate
@@ -20,6 +34,18 @@ import com.tsf.music.feature.core.PulseShellSnapshot
 import com.tsf.music.feature.core.SongMemory
 import kotlinx.coroutines.CancellationException
 import kotlin.math.abs
+import kotlin.math.min
+
+/**
+ * #95 — MINDBEAT home shelf producers handed to the repository by the app
+ * container. Production wires the real `Mindbeat` facade; tests can inject
+ * deterministic shelves.
+ */
+class MindbeatShelves(
+    val dailyMixes: suspend () -> List<DailyMix> = { emptyList() },
+    val weeklyCrate: suspend () -> WeeklyCrate? = { null },
+    val onTheRise: suspend () -> List<Track> = { emptyList() },
+)
 
 /**
  * #34 — app-side [PulseAppRepository] over the real `:core:database`
@@ -40,11 +66,14 @@ class TsfPulseRepository(
     private val userName: () -> String? = { null },
     private val now: () -> Long = System::currentTimeMillis,
     private val paletteExtractor: PaletteExtractor = PaletteExtractor(HttpArtworkPixelSource()),
+    private val shelves: MindbeatShelves = MindbeatShelves(),
 ) : PulseAppRepository {
 
     private val lock = Any()
     private val knownTracks = LinkedHashMap<String, Track>()
     private val chartTracks = LinkedHashMap<String, List<Track>>()
+    private val loadedCollections = LinkedHashMap<String, List<Track>>()
+    private var hydratedRise: List<Track> = emptyList()
 
     init {
         refreshCatalogIndex()
@@ -111,8 +140,15 @@ class TsfPulseRepository(
         val realTracks = catalogTracks()
         // #34 — persisted rows only. Empty caches render honest empty rails;
         // popular artists hydrate from real play counts, never a demo list.
+        // #95 — daily mixes / weekly crate come from the persisted caches
+        // (written by hydrateHome), onTheRise from the hydrated MINDBEAT
+        // shelf, and because from the real recents/favorites/play-count mix.
         val home = HomeData(
             userName = userName()?.takeIf { it.isNotBlank() } ?: "Reader",
+            dailyMixes = store.getDailyMixCache().orEmpty(),
+            weeklyCrate = store.getWeeklyCrateCache()?.crate,
+            onTheRise = synchronized(lock) { hydratedRise },
+            because = becauseEntries(),
             trending = chartsCache?.shelves?.flatMap { it.tracks }
                 ?.distinctBy { it.id }
                 ?.takeIf { it.isNotEmpty() }
@@ -133,6 +169,181 @@ class TsfPulseRepository(
             likedCollection = LIKED_COLLECTION,
             artistAlbums = realArtistAlbums(realTracks),
         )
+    }
+
+    /**
+     * #95 — async Home hydration: fetch the live JioSaavn charts + homepage
+     * feed and persist them through [TsfStore.setChartsCache] /
+     * [TsfStore.setHomeFeedCache], then hydrate the MINDBEAT daily mixes,
+     * weekly crate, on-the-rise and "Because You Listened" rails.
+     */
+    override suspend fun hydrateHome(): HomeData? {
+        refreshHomeFeedCache()
+        refreshChartsCache()
+        val mixes = hydrateDailyMixes()
+        val crate = hydrateWeeklyCrate()
+        val rise = hydrateOnTheRise()
+        return snapshot().home.copy(
+            dailyMixes = mixes,
+            weeklyCrate = crate,
+            onTheRise = rise,
+            because = becauseEntries(),
+        )
+    }
+
+    private suspend fun refreshHomeFeedCache() {
+        val remote = try {
+            getHomepageFeed()
+        } catch (c: CancellationException) {
+            throw c
+        } catch (t: Throwable) {
+            NetworkRuntime.bestEffortFailure("pulse.repository.home.feed", t)
+            return
+        }
+        val newAlbums = remote.newAlbums.filter { collectionIsClean(it) }.take(12)
+        val featured = remote.featured.filter { collectionIsClean(it) }.take(12)
+        // TS parity: only replace the persisted feed when at least one rail
+        // came back non-empty; an offline/failed fetch keeps the old cache.
+        if (newAlbums.isNotEmpty() || featured.isNotEmpty()) {
+            store.setHomeFeedCache(HomeFeed(newAlbums = newAlbums, featured = featured))
+        }
+    }
+
+    private suspend fun refreshChartsCache() {
+        val charts = try {
+            getCharts().filter { collectionIsClean(it) }.take(6)
+        } catch (c: CancellationException) {
+            throw c
+        } catch (t: Throwable) {
+            NetworkRuntime.bestEffortFailure("pulse.repository.home.charts", t)
+            return
+        }
+        if (charts.isEmpty()) return
+        val shelves = charts.map { chart ->
+            val tracks = try {
+                SafetyFilter.filterClean(getCollectionTracks(chart.id)).distinctBy { it.id }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                NetworkRuntime.bestEffortFailure("pulse.repository.home.chartTracks", t)
+                emptyList()
+            }
+            ChartShelf(chart, tracks)
+        }
+        store.setChartsCache(shelves)
+    }
+
+    private suspend fun hydrateDailyMixes(): List<DailyMix> {
+        val fromMindbeat = try {
+            shelves.dailyMixes()
+        } catch (c: CancellationException) {
+            throw c
+        } catch (t: Throwable) {
+            NetworkRuntime.bestEffortFailure("pulse.repository.home.mixes", t)
+            emptyList()
+        }
+        if (fromMindbeat.isNotEmpty()) {
+            store.setDailyMixCache(fromMindbeat)
+            return fromMindbeat
+        }
+        store.getDailyMixCache()?.takeIf { it.isNotEmpty() }?.let { return it }
+        val artists = topArtistNames(3).filter { it.length > 1 }
+        if (artists.isEmpty()) return emptyList()
+        val pools = artists.map { artist ->
+            try {
+                getArtistTracks(artist, 12).distinctBy { it.id }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                NetworkRuntime.bestEffortFailure("pulse.repository.home.mixes.search", t)
+                emptyList()
+            }
+        }
+        val mixes = artists.mapIndexed { i, artist ->
+            val own = pools[i].take(7)
+            val others = pools
+                .filterIndexed { j, _ -> j != i }
+                .flatten()
+                .filter { it.artist != artist }
+                .distinctBy { it.id }
+                .take(3)
+            val tracks = (own + others).distinctBy { it.id }
+            DailyMix(
+                id = "mix-$i-${artist.lowercase().replace(Regex("\\s+"), "-")}",
+                title = "Daily Mix ${i + 1}",
+                subtitle = (listOf(artist) + tracks.drop(7).map { it.artist }.distinct())
+                    .take(2)
+                    .joinToString(", "),
+                artwork = tracks.firstOrNull()?.artwork.orEmpty(),
+                tracks = tracks,
+            )
+        }.filter { it.tracks.size >= 3 }
+        if (mixes.isNotEmpty()) store.setDailyMixCache(mixes)
+        return mixes
+    }
+
+    private suspend fun hydrateWeeklyCrate(): WeeklyCrate? {
+        val crate = try {
+            shelves.weeklyCrate()
+        } catch (c: CancellationException) {
+            throw c
+        } catch (t: Throwable) {
+            NetworkRuntime.bestEffortFailure("pulse.repository.home.crate", t)
+            null
+        }
+        if (crate != null) {
+            store.setWeeklyCrateCache(
+                WeeklyCrateCache(
+                    weekKey = crate.weekKey,
+                    crate = crate,
+                    prevIds = crate.tracks.map { it.id },
+                ),
+            )
+            return crate
+        }
+        return store.getWeeklyCrateCache()?.crate
+    }
+
+    private suspend fun hydrateOnTheRise(): List<Track> {
+        val rise = try {
+            shelves.onTheRise()
+        } catch (c: CancellationException) {
+            throw c
+        } catch (t: Throwable) {
+            NetworkRuntime.bestEffortFailure("pulse.repository.home.rise", t)
+            emptyList()
+        }
+        synchronized(lock) { hydratedRise = rise }
+        return rise
+    }
+
+    /** TS `getTopArtists`: recents + favorites + play counts weighted. */
+    private fun topArtistNames(limit: Int): List<String> {
+        val weight = LinkedHashMap<String, Int>()
+        fun bump(artist: String?, by: Int) {
+            val clean = artist?.trim().orEmpty()
+            if (clean.isEmpty() || clean == "Unknown artist") return
+            weight[clean] = (weight[clean] ?: 0) + by
+        }
+        store.getRecents().forEachIndexed { i, track -> bump(track.artist, 8 - min(i, 6)) }
+        store.getFavorites().forEach { bump(it.artist, 5) }
+        store.getPlayCounts().values.forEach { bump(it.track.artist, it.count * 2) }
+        return weight.entries
+            .sortedByDescending { it.value }
+            .take(limit)
+            .map { it.key }
+    }
+
+    private fun becauseEntries(): List<HomeBecause> {
+        val recents = store.getRecents()
+        return topArtistNames(2)
+            .filter { it.isNotEmpty() }
+            .map { artist ->
+                HomeBecause(
+                    artist = artist,
+                    seedTrack = recents.firstOrNull { it.artist == artist },
+                )
+            }
     }
 
     private fun buildCrates(downloaded: List<Track>, realTracks: List<Track>): List<LibraryCrate> {
@@ -176,6 +387,7 @@ class TsfPulseRepository(
     }
 
     override fun tracksForCollection(collection: Collection): List<Track> {
+        synchronized(lock) { loadedCollections[collection.id] }?.let { return it }
         store.getPlaylists().firstOrNull { it.id == collection.id }?.let { return it.tracks }
         val charts = store.getChartsCache(allowStale = true)?.shelves.orEmpty()
         charts.firstOrNull { it.collection.id == collection.id }?.let { return it.tracks }
@@ -193,6 +405,31 @@ class TsfPulseRepository(
             CollectionKind.ALBUM ->
                 catalog.filter { it.album.equals(collection.title, ignoreCase = true) }
             else -> catalog
+        }
+    }
+
+    override suspend fun loadCollectionTracks(collection: Collection): List<Track>? {
+        return try {
+            when (collection.kind) {
+                CollectionKind.ALBUM -> getAlbumTracks(collection.id, collection.title)
+                CollectionKind.CHART -> getCollectionTracks(collection.id)
+                CollectionKind.ARTIST -> searchSaavn("${collection.title} songs", limit = 30)
+                    .filter { it.artist.equals(collection.title, ignoreCase = true) }
+                else -> null
+            }
+        } catch (c: CancellationException) {
+            throw c
+        } catch (t: Throwable) {
+            NetworkRuntime.bestEffortFailure("pulse.repository.collection", t)
+            null
+        }
+    }
+
+    override fun cacheCollectionTracks(collection: Collection, tracks: List<Track>) {
+        if (tracks.isEmpty()) return
+        synchronized(lock) {
+            loadedCollections[collection.id] = tracks
+            for (track in tracks) knownTracks.putIfAbsent(track.id, track)
         }
     }
 

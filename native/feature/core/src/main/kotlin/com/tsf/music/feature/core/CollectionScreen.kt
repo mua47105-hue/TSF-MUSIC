@@ -61,6 +61,7 @@ fun CollectionScreen(
     favorites: Set<String> = emptySet(),
     loading: Boolean = false,
     failed: Boolean = false,
+    onRetry: (() -> Unit)? = null,
     artistAlbums: List<Collection> = emptyList(),
     palette: DynamicPalette = PaletteEngine.fallbackPalette(collection.id),
     onBack: () -> Unit = {},
@@ -251,6 +252,25 @@ fun CollectionScreen(
                                     color = PulseColors.ink60,
                                     letterSpacing = 1.sp,
                                 )
+                                if (onRetry != null) {
+                                    Brutal(
+                                        onClick = onRetry,
+                                        shadow = 2.dp,
+                                        modifier = Modifier
+                                            .testTag("collection-retry")
+                                            .border(1.5.dp, PulseColors.ink)
+                                            .background(PulseColors.paper),
+                                    ) {
+                                        MonoText(
+                                            text = "TRY AGAIN ▸",
+                                            size = 10.sp,
+                                            bold = true,
+                                            color = PulseColors.ink,
+                                            letterSpacing = 1.sp,
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                        )
+                                    }
+                                }
                             }
                         }
                         if (artistAlbums.isNotEmpty() && !loading) {

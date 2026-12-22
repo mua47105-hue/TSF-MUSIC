@@ -5,7 +5,12 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import com.tsf.music.core.network.FetchFn
+import com.tsf.music.core.network.FetchResponse
+import com.tsf.music.core.network.NetworkRuntime
+import org.junit.After
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -24,6 +29,17 @@ class TsfAppIntegrationTest {
 
     @get:Rule
     val compose = createComposeRule()
+
+    @Before
+    fun setUp() {
+        NetworkRuntime.resetForTests()
+        NetworkRuntime.fetchImpl = FetchFn { _, _, _ -> FetchResponse(200, "{}") }
+    }
+
+    @After
+    fun tearDown() {
+        NetworkRuntime.resetForTests()
+    }
 
     @Test
     fun wiredShellMountsRealPulseAppAudioControllerAndAiScreens() {

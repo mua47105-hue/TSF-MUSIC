@@ -53,6 +53,7 @@ class TsfTasteIntegrationTest {
     @Before
     fun setUp() {
         NetworkRuntime.resetForTests()
+        NetworkRuntime.fetchImpl = FetchFn { _, _, _ -> FetchResponse(200, "{}") }
         TsfContainer.resetForTests()
         clearAppState()
     }

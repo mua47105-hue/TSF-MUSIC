@@ -40,8 +40,24 @@ interface PulseAppRepository {
     /** Initial synchronous hydration for the shell's first frame. */
     fun snapshot(): PulseShellSnapshot
 
+    /**
+     * F17/F23 async home hydration: persist/load feed + charts caches and
+     * hydrate MINDBEAT shelves. Null means the host has no async hydrator.
+     */
+    suspend fun hydrateHome(): HomeData? = null
+
     /** Resolve a collection/album/artist route over the host catalog. */
     fun tracksForCollection(collection: Collection): List<Track>
+
+    /**
+     * F20 lazy collection loading: host-side fetch by kind (album ladder,
+     * chart/playlist, artist search). Null means the host has no network
+     * seam; an empty list is a real empty/failed result.
+     */
+    suspend fun loadCollectionTracks(collection: Collection): List<Track>? = null
+
+    /** Persist resolved collection rows so reopening is instant (no-op by default). */
+    fun cacheCollectionTracks(collection: Collection, tracks: List<Track>) {}
 
     /** Resolve liked tracks by the live favorite ids owned by the player. */
     fun favoriteTracks(favoriteIds: Set<String>): List<Track>

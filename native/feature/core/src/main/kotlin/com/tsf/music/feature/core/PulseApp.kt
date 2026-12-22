@@ -480,7 +480,12 @@ object PulseTabBarSpec {
 
 sealed interface PulseOverlay {
     data object Player : PulseOverlay
-    data class CollectionRoute(val collection: Collection, val tracks: List<Track>) : PulseOverlay
+    data class CollectionRoute(
+        val collection: Collection,
+        val tracks: List<Track>,
+        val loading: Boolean = false,
+        val failed: Boolean = false,
+    ) : PulseOverlay
     data class PlaylistRoute(val playlistId: String) : PulseOverlay
     data object Premium : PulseOverlay
 }
@@ -546,12 +551,16 @@ fun PulseApp(
      * previews keeps the demo honest instead of fabricating success.
      */
     concertShareHost: ConcertShareHost? = null,
+    /** #96 host routes; null keeps standalone preview defaults inside PulseApp. */
+    onOpenStats: (() -> Unit)? = null,
+    onOpenGenreMap: (() -> Unit)? = null,
+    onOpenPremium: (() -> Unit)? = null,
 ) {
     val fallbackController = remember { InMemoryPlayerController() }
     val playerController = controller ?: fallbackController
     val uiState by playerController.state.collectAsState()
     val appRepository = remember(repository) { repository ?: DemoPulseAppRepository() }
-    val shellSnapshot = remember(appRepository) { appRepository.snapshot() }
+    var shellSnapshot by remember(appRepository) { mutableStateOf(appRepository.snapshot()) }
     var tab by remember { mutableStateOf(PulseTab.HOME) }
     var overlays by remember { mutableStateOf<List<PulseOverlay>>(emptyList()) }
     var toast by remember { mutableStateOf<String?>(null) }
@@ -592,6 +601,21 @@ fun PulseApp(
         onDispose {
             homeFeedJob?.cancel()
             homeFeedJob = null
+        }
+    }
+
+    LaunchedEffect(appRepository, repository) {
+        val host = repository ?: return@LaunchedEffect
+        val hydrated = try {
+            host.hydrateHome()
+        } catch (c: CancellationException) {
+            throw c
+        } catch (t: Throwable) {
+            NetworkRuntime.bestEffortFailure("home.ui.hydrate", t)
+            null
+        }
+        if (hydrated != null) {
+            shellSnapshot = shellSnapshot.copy(home = hydrated)
         }
     }
 
@@ -930,6 +954,46 @@ fun PulseApp(
     val likedTracks = remember(appRepository, uiState.favorites) {
         appRepository.favoriteTracks(uiState.favorites)
     }
+    val collectionScope = rememberCoroutineScope()
+    val collectionLoads = remember { mutableSetOf<String>() }
+
+    fun updateCollectionRoute(collectionId: String, transform: (PulseOverlay.CollectionRoute) -> PulseOverlay.CollectionRoute) {
+        overlays = overlays.map { overlay ->
+            if (overlay is PulseOverlay.CollectionRoute && overlay.collection.id == collectionId) {
+                transform(overlay)
+            } else {
+                overlay
+            }
+        }
+    }
+
+    fun loadCollectionTracks(collection: Collection) {
+        val host = repository ?: return
+        if (!collectionLoads.add(collection.id)) return
+        updateCollectionRoute(collection.id) { it.copy(loading = true, failed = false) }
+        collectionScope.launch {
+            try {
+                val loaded = try {
+                    host.loadCollectionTracks(collection)
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (t: Throwable) {
+                    NetworkRuntime.bestEffortFailure("collection.load.${collection.kind?.wire ?: "unknown"}", t)
+                    null
+                }
+                if (loaded.isNullOrEmpty()) {
+                    updateCollectionRoute(collection.id) { it.copy(loading = false, failed = true) }
+                } else {
+                    host.cacheCollectionTracks(collection, loaded)
+                    updateCollectionRoute(collection.id) {
+                        it.copy(tracks = loaded, loading = false, failed = false)
+                    }
+                }
+            } finally {
+                collectionLoads.remove(collection.id)
+            }
+        }
+    }
 
     fun openCollection(collection: Collection, tracks: List<Track>? = null) {
         val resolved = tracks ?: when {
@@ -938,7 +1002,12 @@ fun PulseApp(
                 collection.title == "Liked Songs" -> likedTracks
             else -> appRepository.tracksForCollection(collection)
         }
-        open(PulseOverlay.CollectionRoute(collection, resolved))
+        val lazyKind = collection.kind == CollectionKind.ALBUM ||
+            collection.kind == CollectionKind.CHART ||
+            collection.kind == CollectionKind.ARTIST
+        val needsLoad = tracks == null && resolved.isEmpty() && lazyKind && repository != null
+        open(PulseOverlay.CollectionRoute(collection, resolved, loading = needsLoad))
+        if (needsLoad) loadCollectionTracks(collection)
     }
 
     fun artistCollection(artist: String, artwork: String = ""): Collection = Collection(
@@ -951,12 +1020,16 @@ fun PulseApp(
 
     fun openArtist(artist: String, artwork: String = "") {
         val collection = artistCollection(artist, artwork)
-        openCollection(collection, appRepository.tracksForCollection(collection))
+        openCollection(collection)
     }
 
     fun handleLibraryItem(item: LibraryItem) {
         when {
-            item.kind == "stats" || item.kind == "crates-retry" -> open(PulseOverlay.Premium)
+            item.kind == "stats" -> {
+                val host = onOpenStats
+                if (host != null) host() else open(PulseOverlay.Premium)
+            }
+            item.kind == "crates-retry" -> open(PulseOverlay.Premium)
             item.kind == "liked" -> openCollection(shellSnapshot.likedCollection, likedTracks)
             item.playlistId != null -> open(PulseOverlay.PlaylistRoute(item.playlistId))
             item.kind == "crate" -> openCollection(
@@ -1033,7 +1106,7 @@ fun PulseApp(
                                 val ai = playlists.firstOrNull { it.aiGenerated }
                                 if (ai != null) open(PulseOverlay.PlaylistRoute(ai.id)) else tab = PulseTab.LIBRARY
                             },
-                            onOpenStats = { open(PulseOverlay.Premium) },
+                            onOpenStats = { onOpenStats?.invoke() ?: open(PulseOverlay.Premium) },
                             onOpenSearch = { tab = PulseTab.SEARCH },
                             reduceMotion = reduceMotion,
                             dataSaver = dataSaver,
@@ -1090,9 +1163,9 @@ fun PulseApp(
                             onOpenPlaylist = { p -> open(PulseOverlay.PlaylistRoute(p.id)) },
                             onOpenItem = ::handleLibraryItem,
                             onOpenLiked = { tracks -> openCollection(shellSnapshot.likedCollection, tracks) },
-                            onOpenPremium = { open(PulseOverlay.Premium) },
-                            onOpenGenreMap = { tab = PulseTab.SEARCH },
-                            onOpenStats = { open(PulseOverlay.Premium) },
+                            onOpenPremium = { onOpenPremium?.invoke() ?: open(PulseOverlay.Premium) },
+                            onOpenGenreMap = { onOpenGenreMap?.invoke() ?: run { tab = PulseTab.SEARCH } },
+                            onOpenStats = { onOpenStats?.invoke() ?: open(PulseOverlay.Premium) },
                             onCreatePlaylist = { rawName ->
                                 val name = rawName.trim()
                                 if (name.isEmpty()) {
@@ -1282,6 +1355,16 @@ fun PulseApp(
                             collection = top.collection,
                             tracks = top.tracks,
                             favorites = uiState.favorites,
+                            loading = top.loading,
+                            failed = top.failed,
+                            onRetry = if (top.collection.kind == CollectionKind.ALBUM ||
+                                top.collection.kind == CollectionKind.CHART ||
+                                top.collection.kind == CollectionKind.ARTIST
+                            ) {
+                                { loadCollectionTracks(top.collection) }
+                            } else {
+                                null
+                            },
                             artistAlbums = if (top.collection.kind == CollectionKind.ARTIST) {
                                 shellSnapshot.artistAlbums
                             } else {
@@ -1344,7 +1427,8 @@ fun PulseApp(
                         onBack = ::close,
                         onAudit = {
                             close()
-                            open(PulseOverlay.Player)
+                            val host = onOpenStats
+                            if (host != null) host() else open(PulseOverlay.Player)
                         },
                     )
                 }
@@ -1365,7 +1449,16 @@ fun PulseApp(
                 ready = mindbeatReady,
                 catalog = overlayArtists,
                 modifier = Modifier.fillMaxSize(),
-                onOnboardingDone = onOnboardingDone,
+                onOnboardingDone = { result ->
+                    onOnboardingDone(result)
+                    // #93 — the name / onboarding writes landed synchronously
+                    // before this callback; refresh the shell so the Home
+                    // masthead shows the entered name immediately.
+                    val refreshed = appRepository.snapshot()
+                    shellSnapshot = refreshed
+                    playlists = refreshed.playlists
+                    downloads = refreshed.downloads
+                },
             )
         }
     }

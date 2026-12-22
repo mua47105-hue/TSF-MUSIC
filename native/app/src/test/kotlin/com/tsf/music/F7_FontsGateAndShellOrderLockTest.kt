@@ -6,6 +6,9 @@ import com.tsf.music.core.designsystem.PulseFonts
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import com.tsf.music.core.network.FetchFn
+import com.tsf.music.core.network.FetchResponse
+import com.tsf.music.core.network.NetworkRuntime
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -33,6 +36,8 @@ class F7_FontsGateAndShellOrderLockTest {
 
     @Before
     fun setUp() {
+        NetworkRuntime.resetForTests()
+        NetworkRuntime.fetchImpl = FetchFn { _, _, _ -> FetchResponse(200, "{}") }
         TsfContainer.resetForTests()
         TsfContainer.init(app)
     }

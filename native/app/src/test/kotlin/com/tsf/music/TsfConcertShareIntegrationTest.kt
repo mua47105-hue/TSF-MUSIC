@@ -9,6 +9,8 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import com.tsf.music.core.model.Track
 import com.tsf.music.core.model.TrackSource
+import com.tsf.music.core.network.FetchFn
+import com.tsf.music.core.network.FetchResponse
 import com.tsf.music.core.network.NetworkRuntime
 import com.tsf.music.feature.ai.ConcertSpec
 import com.tsf.music.feature.ai.decodeConcert
@@ -56,6 +58,7 @@ class TsfConcertShareIntegrationTest {
     @Before
     fun setUp() {
         NetworkRuntime.resetForTests()
+        NetworkRuntime.fetchImpl = FetchFn { _, _, _ -> FetchResponse(200, "{}") }
         TsfContainer.resetForTests()
         val app = RuntimeEnvironment.getApplication()
         app.getSharedPreferences("tsf.store.v1", Context.MODE_PRIVATE).edit().clear().commit()

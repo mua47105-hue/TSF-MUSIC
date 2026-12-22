@@ -12,6 +12,9 @@ import com.tsf.music.core.database.DownloadHttp
 import com.tsf.music.core.database.DownloadManager
 import com.tsf.music.core.model.Track
 import com.tsf.music.core.model.TrackSource
+import com.tsf.music.core.network.FetchFn
+import com.tsf.music.core.network.FetchResponse
+import com.tsf.music.core.network.NetworkRuntime
 import com.tsf.music.core.model.TopArtist as DemoCatalogArtist
 import com.tsf.music.feature.core.ArtworkPixelSource
 import com.tsf.music.feature.core.DemoCatalog
@@ -50,12 +53,15 @@ class TsfPulseRepositoryTest {
 
     @Before
     fun setUp() {
+        NetworkRuntime.resetForTests()
+        NetworkRuntime.fetchImpl = FetchFn { _, _, _ -> FetchResponse(200, "{}") }
         TsfContainer.resetForTests()
         TsfContainer.init(app)
     }
 
     @After
     fun tearDown() {
+        NetworkRuntime.resetForTests()
         TsfContainer.resetForTests()
     }
 

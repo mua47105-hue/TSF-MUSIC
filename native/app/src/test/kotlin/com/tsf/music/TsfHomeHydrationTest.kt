@@ -1,0 +1,306 @@
+package com.tsf.music
+
+import android.content.Context
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import com.tsf.music.core.database.KeyValueStore
+import com.tsf.music.core.database.TsfStore
+import com.tsf.music.core.model.Collection
+import com.tsf.music.core.model.CollectionKind
+import com.tsf.music.core.model.DailyMix
+import com.tsf.music.core.model.Track
+import com.tsf.music.core.model.TrackSource
+import com.tsf.music.core.model.WeeklyCrate
+import com.tsf.music.core.network.FeedBatch
+import com.tsf.music.core.network.FetchFn
+import com.tsf.music.core.network.FetchResponse
+import com.tsf.music.core.network.NetworkRuntime
+import com.tsf.music.core.network.resetSaavnMemosForTests
+import com.tsf.music.feature.core.OnboardingSpec
+import com.tsf.music.feature.core.PulseHomeFeed
+import com.tsf.music.feature.core.WhatsNewSpec
+import java.io.File
+import java.net.URLDecoder
+import java.util.Collections
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+/**
+ * #95 — Home caches (charts/homepage feed) and MINDBEAT AI shelves are
+ * hydrated through production callers and persisted in [TsfStore].
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33], qualifiers = "w400dp-h2400dp-mdpi")
+class TsfHomeHydrationTest {
+
+    @get:Rule
+    val compose = createComposeRule()
+
+    private val app get() = RuntimeEnvironment.getApplication()
+    private val calls = Collections.synchronizedList(ArrayList<String>())
+
+    @Before
+    fun setUp() {
+        NetworkRuntime.resetForTests()
+        resetSaavnMemosForTests()
+        TsfContainer.resetForTests()
+        calls.clear()
+        clearAppState()
+    }
+
+    @After
+    fun tearDown() {
+        NetworkRuntime.resetForTests()
+        resetSaavnMemosForTests()
+        TsfContainer.resetForTests()
+        clearAppState()
+    }
+
+    private fun clearAppState() {
+        app.getSharedPreferences("tsf.store.v1", Context.MODE_PRIVATE).edit().clear().commit()
+        File(app.filesDir, "mindbeat.db").delete()
+        File(app.filesDir, "mindbeat.db-wal").delete()
+        File(app.filesDir, "mindbeat.db-shm").delete()
+    }
+
+    private fun track(
+        id: String,
+        title: String = "Song $id",
+        artist: String = "Noor Ali",
+        album: String? = "Monsoon Tapes",
+    ) = Track(
+        id = id,
+        title = title,
+        artist = artist,
+        artwork = "https://cdn.test/$id-500x500.jpg",
+        duration = 210.0,
+        source = TrackSource.SAAVN,
+        album = album,
+        genre = "Bollywood",
+    )
+
+    private fun saavnRow(id: String, title: String, artist: String): String =
+        """
+        {"id":"$id","title":"$title","image":"https://cdn.test/150x150.jpg",
+         "duration":"210","play_count":900000,"explicit_content":"0",
+         "more_info":{"encrypted_media_url":"enc-$id",
+         "artistMap":{"primary_artists":[{"name":"$artist"}]},
+         "album":"Chart Album","year":"2025","320kbps":"true"}}
+        """.trimIndent()
+
+    private fun installHomeStub() {
+        NetworkRuntime.fetchImpl = FetchFn { url, _, _ ->
+            calls += url
+            when {
+                url.contains("content.getCharts") -> FetchResponse(
+                    200,
+                    """
+                    [{"id":"chart-1","title":"Top Hits","image":"https://cdn.test/chart.jpg",
+                      "count":"2","more_info":{"firstname":"JioSaavn"}}]
+                    """.trimIndent(),
+                )
+                url.contains("playlist.getDetails") && url.contains("listid=chart-1") -> FetchResponse(
+                    200,
+                    """{"list":[${saavnRow("chart-track-1", "Chart Track One", "Chart Artist")},
+                        ${saavnRow("chart-track-2", "Chart Track Two", "Chart Artist")}]}""",
+                )
+                url.contains("content.getHomepageData") -> FetchResponse(
+                    200,
+                    """
+                    {"new_albums":[{"id":"alb-1","title":"Fresh Album",
+                       "image":"https://cdn.test/alb.jpg",
+                       "more_info":{"music":"Album","song_count":"8"}}],
+                     "featured_playlists":[{"listid":"feat-1","title":"Featured Crate",
+                       "image":"https://cdn.test/feat.jpg","subtitle":"Playlist","count":"12"}]}
+                    """.trimIndent(),
+                )
+                url.contains("search.getResults") -> {
+                    val q = URLDecoder.decode(url, "UTF-8").substringAfter("q=").substringBefore("&")
+                    val artist = q.removeSuffix(" songs").ifBlank { "Noor Ali" }
+                    FetchResponse(
+                        200,
+                        """{"results":[
+                            ${saavnRow("search-1", "Search Cut One", artist)},
+                            ${saavnRow("search-2", "Search Cut Two", artist)},
+                            ${saavnRow("search-3", "Search Cut Three", artist)}
+                        ]}""",
+                    )
+                }
+                else -> FetchResponse(200, "{}")
+            }
+        }
+    }
+
+    private fun awaitCondition(timeoutMs: Long = 10_000, condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (!condition() && System.currentTimeMillis() < deadline) {
+            compose.mainClock.advanceTimeBy(100L)
+            compose.waitForIdle()
+            Thread.sleep(10L)
+        }
+        assertTrue("condition not met within ${timeoutMs}ms", condition())
+    }
+
+    @Test
+    fun hydrateHomeFetchesPersistsCachesAndHydratesAllShelves() {
+        val runtime = TsfContainer.init(app)
+        installHomeStub()
+        val recent = track("recent-1", "Recent Song", "Noor Ali")
+        runtime.store.toggleFavorite(recent)
+        runtime.store.pushRecent(recent)
+        runtime.store.incrementPlayCount(recent)
+
+        val mixTrack = track("mix-track-1", "Mix Cut", "Noor Ali")
+        val crateTrack = track("crate-track-1", "Crate Cut", "Noor Ali")
+        val riseTracks = (1..3).map { track("rise-$it", "Rise $it", "Pritam") }
+        val mix = DailyMix("mix-0-noor-ali", "Daily Mix 1", "Noor Ali", "", listOf(mixTrack))
+        val crate = WeeklyCrate(
+            id = "weekly-2026-w52",
+            title = "The Weekly Crate",
+            subtitle = "3 songs picked for your week",
+            artwork = "",
+            tracks = listOf(crateTrack),
+            weekKey = "2026-W52",
+        )
+        val shelves = MindbeatShelves(
+            dailyMixes = { listOf(mix) },
+            weeklyCrate = { crate },
+            onTheRise = { riseTracks },
+        )
+        val repository = TsfPulseRepository(
+            store = runtime.store,
+            content = runtime.content,
+            downloads = runtime.downloads,
+            shelves = shelves,
+        )
+
+        val home = runBlocking { repository.hydrateHome() }!!
+        assertEquals(listOf(mix), home.dailyMixes)
+        assertEquals(crate, home.weeklyCrate)
+        assertEquals(riseTracks.map { it.id }, home.onTheRise.map { it.id })
+        assertEquals("Noor Ali", home.because.first().artist)
+        assertEquals(recent.id, home.because.first().seedTrack?.id)
+        assertEquals(listOf("Top Hits", "Fresh Album", "Featured Crate"), home.charts.map { it.title })
+        assertEquals(
+            listOf("saavn-chart-track-1", "saavn-chart-track-2"),
+            home.trending.map { it.id },
+        )
+
+        // Production cache setters were called and survive fresh repository hydration.
+        val chartsCache = runtime.store.getChartsCache(allowStale = true)
+        assertNotNull(chartsCache)
+        assertEquals("chart-1", chartsCache!!.shelves.single().collection.id)
+        assertEquals(2, chartsCache.shelves.single().tracks.size)
+        val feedCache = runtime.store.getHomeFeedCache(allowStale = true)
+        assertNotNull(feedCache)
+        assertEquals("alb-1", feedCache!!.newAlbums.single().id)
+        assertEquals("feat-1", feedCache.featured.single().id)
+        assertEquals(listOf(mix), runtime.store.getDailyMixCache())
+        assertEquals(crate, runtime.store.getWeeklyCrateCache()?.crate)
+
+        val reopened = TsfPulseRepository(
+            store = runtime.store,
+            content = runtime.content,
+            downloads = runtime.downloads,
+        ).snapshot().home
+        assertEquals(listOf(mix), reopened.dailyMixes)
+        assertEquals(crate, reopened.weeklyCrate)
+        assertEquals(listOf("Top Hits", "Fresh Album", "Featured Crate"), reopened.charts.map { it.title })
+        assertEquals("Noor Ali", reopened.because.first().artist)
+    }
+
+    @Test
+    fun dailyMixFallbackUsesTopArtistsWhenMindbeatReturnsEmpty() {
+        val runtime = TsfContainer.init(app)
+        installHomeStub()
+        val favorite = track("fav-1", "Favorite Song", "Noor Ali")
+        runtime.store.toggleFavorite(favorite)
+        runtime.store.pushRecent(favorite)
+        val repository = TsfPulseRepository(
+            store = runtime.store,
+            content = runtime.content,
+            downloads = runtime.downloads,
+        )
+
+        val home = runBlocking { repository.hydrateHome() }!!
+        assertEquals(1, home.dailyMixes.size)
+        assertEquals("Daily Mix 1", home.dailyMixes.single().title)
+        assertEquals(3, home.dailyMixes.single().tracks.size)
+        assertTrue(
+            calls.any {
+                it.contains("search.getResults") &&
+                    URLDecoder.decode(it, "UTF-8").contains("q=Noor Ali&")
+            },
+        )
+        assertEquals(home.dailyMixes, runtime.store.getDailyMixCache())
+    }
+
+    @Test
+    fun cachingHomeFeedPersistsLiveAlbumBatchesAndMergesOnNextBatch() {
+        val store = TsfStore(
+            object : KeyValueStore {
+                private val map = HashMap<String, String>()
+                override fun get(key: String): String? = map[key]
+                override fun set(key: String, value: String) { map[key] = value }
+                override fun remove(key: String) { map.remove(key) }
+            },
+        )
+        val first = Collection("alb-a", "Album A", "", "Album", kind = CollectionKind.ALBUM)
+        val second = Collection("alb-b", "Album B", "", "Album", kind = CollectionKind.ALBUM)
+        val batches = ArrayDeque<FeedBatch?>(
+            listOf(
+                FeedBatch.Albums("Fresh", listOf(first)),
+                FeedBatch.Albums("More", listOf(first, second)),
+            ),
+        )
+        val delegate = object : PulseHomeFeed {
+            override suspend fun next(): FeedBatch? = batches.removeFirstOrNull()
+        }
+        val feed = CachingHomeFeed(delegate, store)
+        runBlocking {
+            assertEquals(FeedBatch.Albums("Fresh", listOf(first)), feed.next())
+            assertEquals(listOf("alb-a"), store.getHomeFeedCache(allowStale = true)?.newAlbums?.map { it.id })
+            assertEquals(FeedBatch.Albums("More", listOf(first, second)), feed.next())
+        }
+        assertEquals(
+            listOf("alb-a", "alb-b"),
+            store.getHomeFeedCache(allowStale = true)?.newAlbums?.map { it.id },
+        )
+    }
+
+    @Test
+    fun shippedTsfAppHydratesHomeFromNetworkAndRendersRealRails() {
+        val runtime = TsfContainer.init(app)
+        runtime.store.putRaw(OnboardingSpec.DONE_KEY, "1")
+        runtime.store.putRaw(WhatsNewSpec.SEEN_KEY, "1")
+        runtime.store.putRaw(WhatsNewSpec.DISMISSED_KEY, "1")
+        runtime.store.putRaw("${StoreTrustKV.PREFIX}onboardingDone", "true")
+        val recent = track("recent-1", "Recent Song", "Noor Ali")
+        runtime.store.toggleFavorite(recent)
+        runtime.store.pushRecent(recent)
+        runtime.store.incrementPlayCount(recent)
+        installHomeStub()
+
+        compose.setContent { TsfApp(controllerOverride = TsfContainer.playerController()) }
+        awaitCondition {
+            calls.any { it.contains("content.getCharts") } &&
+                runCatching { compose.onNodeWithText("Trending Now").assertExists() }.isSuccess
+        }
+        assertTrue(calls.any { it.contains("content.getHomepageData") })
+        compose.onNodeWithText("Trending Now").assertIsDisplayed()
+        compose.onNodeWithText("CHART TRACK ONE").assertExists()
+        assertNotNull(runtime.store.getChartsCache(allowStale = true))
+        assertNotNull(runtime.store.getHomeFeedCache(allowStale = true))
+    }
+}

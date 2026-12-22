@@ -33,6 +33,7 @@ import com.tsf.music.core.mindbeat.CatalogApi
 import com.tsf.music.core.mindbeat.GenerateOptions
 import com.tsf.music.core.mindbeat.MoodPoint
 import com.tsf.music.core.mindbeat.generatePlaylistV2
+import com.tsf.music.core.model.DailyMix
 import com.tsf.music.core.model.Track
 import com.tsf.music.core.network.FeedFetchers
 import com.tsf.music.core.network.FeedOptions
@@ -136,6 +137,24 @@ fun TsfApp(
             store = runtime.store,
             content = runtime.content,
             downloads = runtime.downloads,
+            userName = { runtime.store.getRaw(OnboardingSpec.USER_NAME_KEY) },
+            shelves = MindbeatShelves(
+                dailyMixes = {
+                    runtime.mindbeat.mindbeat.dailyMixes().map { mix ->
+                        DailyMix(
+                            id = mix.id,
+                            title = mix.title,
+                            subtitle = mix.subtitle,
+                            artwork = mix.artwork,
+                            tracks = mix.tracks,
+                        )
+                    }
+                },
+                weeklyCrate = { runtime.mindbeat.mindbeat.weeklyCrate() },
+                onTheRise = {
+                    runtime.mindbeat.mindbeat.onTheRise()?.tracks?.map { pick -> pick.track }.orEmpty()
+                },
+            ),
         )
     }
     val initialDataSaver = remember { store.getDataSaver() }
@@ -157,14 +176,17 @@ fun TsfApp(
     // bandit order and its engagement reward all route through the real
     // MINDBEAT facade (kill-switch gated inside it).
     val homeFeed = remember(runtime) {
-        PagerHomeFeed(
-            FeedFetchers(
-                searchSongs = { q, page, signal -> searchSaavn(q, 30, signal, page) },
-                searchAlbums = { q, page, signal -> searchAlbumCollections(q, page, 20, signal) },
+        CachingHomeFeed(
+            delegate = PagerHomeFeed(
+                FeedFetchers(
+                    searchSongs = { q, page, signal -> searchSaavn(q, 30, signal, page) },
+                    searchAlbums = { q, page, signal -> searchAlbumCollections(q, page, 20, signal) },
+                ),
+                options = FeedOptions(
+                    songQueryGenerator = { runtime.mindbeat.mindbeat.feedSongQueries() },
+                ),
             ),
-            options = FeedOptions(
-                songQueryGenerator = { runtime.mindbeat.mindbeat.feedSongQueries() },
-            ),
+            store = store,
         )
     }
     var homeShelfOrder by remember { mutableStateOf<List<String>?>(null) }
@@ -192,6 +214,8 @@ fun TsfApp(
     }
 
     var screen by remember { mutableStateOf(initialScreen) }
+    var returnScreen by remember { mutableStateOf(TsfScreen.WIRE) }
+    var tasteReturnScreen by remember { mutableStateOf(TsfScreen.WIRE) }
     var wireState by remember { mutableStateOf(WireUiState()) }
     var dataSaver by remember { mutableStateOf(initialDataSaver) }
     var tasteState by remember { mutableStateOf(TasteUiState(profile = null, dataSaver = initialDataSaver)) }
@@ -331,7 +355,8 @@ fun TsfApp(
         }
     }
 
-    fun openStats() {
+    fun openStats(returnTo: TsfScreen = screen) {
+        returnScreen = returnTo
         screen = TsfScreen.STATS
         scope.launch {
             try {
@@ -520,14 +545,22 @@ fun TsfApp(
                 syncedLyricsByTrack = syncedLyricsByTrack,
                 repository = pulseRepository,
                 concertShareHost = concertShareHost,
+                onOpenStats = { openStats(returnTo = TsfScreen.CORE) },
+                onOpenGenreMap = {
+                    returnScreen = TsfScreen.CORE
+                    screen = TsfScreen.GENRE
+                },
             )
 
             TsfScreen.WIRE -> wireScreen()
 
             TsfScreen.STATS -> StatsScreen(
                 state = statsState,
-                onBack = { screen = TsfScreen.WIRE },
-                onOpenTaste = { screen = TsfScreen.TASTE },
+                onBack = { screen = returnScreen },
+                onOpenTaste = {
+                    tasteReturnScreen = TsfScreen.STATS
+                    screen = TsfScreen.TASTE
+                },
                 onShareRewind = { text -> shareText(context, text) },
                 onShareRadar = { text -> shareText(context, text) },
                 playbackHost = statsPlaybackHost,
@@ -546,7 +579,7 @@ fun TsfApp(
 
             TsfScreen.TASTE -> TasteScreen(
                 state = tasteState,
-                onBack = { screen = TsfScreen.WIRE },
+                onBack = { screen = tasteReturnScreen },
                 onShareCode = { code -> shareText(context, code) },
                 onBlendCreated = { blend ->
                     tasteState = tasteState.copy(blending = true)
@@ -655,7 +688,7 @@ fun TsfApp(
             )
 
             TsfScreen.GENRE -> GenreExplorerScreen(
-                onBack = { screen = TsfScreen.WIRE },
+                onBack = { screen = returnScreen },
                 playbackHost = genrePlaybackHost,
                 onToast = { toast = it },
             )
@@ -678,10 +711,14 @@ fun TsfApp(
                     when (target) {
                         TsfScreen.STATS -> openStats()
                         TsfScreen.TASTE -> {
+                            tasteReturnScreen = screen
                             screen = target
                             refreshTaste()
                         }
-                        else -> screen = target
+                        else -> {
+                            returnScreen = screen
+                            screen = target
+                        }
                     }
                 },
                 modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 4.dp),

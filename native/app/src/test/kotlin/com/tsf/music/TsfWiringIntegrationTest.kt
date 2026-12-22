@@ -80,6 +80,7 @@ class TsfWiringIntegrationTest {
     @Before
     fun setUp() {
         NetworkRuntime.resetForTests()
+        NetworkRuntime.fetchImpl = FetchFn { _, _, _ -> FetchResponse(200, "{}") }
         TsfContainer.resetForTests()
         providerRows.clear()
         fetchedLyrics.set(0)
@@ -385,6 +386,8 @@ class TsfWiringIntegrationTest {
         assertTrue((runBlocking { runtime.mindbeat.trustKV.get("onboardingSeeds") } as? List<*>)?.isEmpty() == true)
         assertTrue(mindbeat.banditSnapshot().isEmpty())
         compose.onNodeWithTag("home-feed").assertIsDisplayed()
+        // #93 — the entered onboarding name reaches the Home masthead.
+        compose.onNodeWithText("MEERA").assertIsDisplayed()
     }
 
     @Test

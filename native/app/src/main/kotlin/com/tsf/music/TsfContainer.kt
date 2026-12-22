@@ -8,6 +8,7 @@ import com.tsf.music.core.database.AndroidSqliteDriver
 import com.tsf.music.core.database.AppContentDb
 import com.tsf.music.core.database.ContentStore
 import com.tsf.music.core.database.ContentStoreImpl
+import com.tsf.music.core.database.DownloadHttp
 import com.tsf.music.core.database.DownloadManager
 import com.tsf.music.core.database.KeyValueStore
 import com.tsf.music.core.database.OkHttpDownloadHttp
@@ -16,6 +17,7 @@ import com.tsf.music.core.network.NetworkRuntime
 import com.tsf.music.core.network.NetworkState
 import com.tsf.music.core.network.networkStateProvider
 import com.tsf.music.core.network.refreshNetworkKind
+import com.tsf.music.core.network.resolveStreamUrl
 import com.tsf.music.feature.core.PlayerController
 import java.io.File
 import kotlinx.coroutines.cancel
@@ -27,6 +29,24 @@ class AndroidKeyValueStore(context: Context) : KeyValueStore {
     @Synchronized override fun set(key: String, value: String) { prefs.edit().putString(key, value).apply() }
     @Synchronized override fun remove(key: String) { prefs.edit().remove(key).apply() }
 }
+
+/**
+ * #92 — one shipped download graph. The resolver is the real SAAVN ladder
+ * (`resolveStreamUrl`: decrypt `encryptedUrl`, data-saver/`has320` gates), so
+ * catalog rows without a pre-resolved `streamUrl`/`previewUrl` can download.
+ * Kept top-level/internal so the app integration lock can exercise the exact
+ * production wiring with a fake HTTP transport.
+ */
+internal fun createShippedDownloadManager(
+    appPrivateDir: String,
+    store: TsfStore,
+    http: DownloadHttp = OkHttpDownloadHttp(),
+): DownloadManager = DownloadManager(
+    appPrivateDir = appPrivateDir,
+    store = store,
+    http = http,
+    resolveStreamUrl = ::resolveStreamUrl,
+)
 
 /**
  * P0 #3 — the single app-owned graph. It installs the real Android SQLite
@@ -65,7 +85,7 @@ object TsfContainer {
         val content = ContentStoreImpl(
             AppContentDb(File(app.filesDir, "appcontent.db").absolutePath),
         )
-        val downloads = DownloadManager(app.filesDir.absolutePath, store, OkHttpDownloadHttp())
+        val downloads = createShippedDownloadManager(app.filesDir.absolutePath, store)
 
         val manager = app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         networkStateProvider = {

@@ -1,10 +1,10 @@
 # What's Not Built — TSF Music Native Android Port (`v6.0.0`)
 
 <!-- TELEMETRY:START -->
-### Live CI Telemetry (`2026-12-21 19:57 UTC`)
+### Live CI Telemetry (`2026-12-22 02:26 UTC`)
 - **Verified Invariants (from real JUnit XML):** `220 / 220` [████████████] 100%
 - **Slice Coverage:** `A:47/47` · `B:27/27` · `C:50/50` · `D:44/44` · `E:12/12` · `F:32/32` · `G:8/8`
-- **JUnit Suite:** `825 passed` / `825 total` (`0 failed`, `0 skipped` across 154 XML reports)
+- **JUnit Suite:** `839 passed` / `839 total` (`0 failed`, `0 skipped` across 159 XML reports)
 - **Anti-Cheat Gate:** `PASS (0 stubs, 0 forbidden RNG)`
 - **Latest Debug APK:** [nightly-kotlin-debug Release](https://github.com/mua47105-hue/TSF-MUSIC/releases/tag/nightly-kotlin-debug)
 <!-- TELEMETRY:END -->
@@ -31,6 +31,17 @@ Canonical docs: `docs/native-port/WAVE0-REPORT.md` · `docs/native-port/PORT_PLA
 - [x] **Wave 7 — Adversarial Red-Team Audit & Signed `v6.0.0` Release** (All 10 red-team failure classes + **8 cross-cutting laws: G1–G8**, signed release APK verified with `apksigner`; Wave 7 `:app` wiring #17 shipped in `TsfApp`/`TsfAudioGraph`/`TsfPlayerController`; #22 cancellation propagation fixed with 13 regression tests (615-test gate), **#24 F8 tab bar closed (619-test gate)**; D43 audio rescue wiring integrated (`04438bd`); #26 parallel search probes, #27 cold-init defaults + shared concurrent init, #29 A33 dead-page cache guard, #25 verifier A33 restoration, **#28 F18 shipped-index search wiring + #35 prewarm rescue routing closed (692-test gate, 209/220, `F:27/32`, `REVERTED_IDS=set()`)**; **#41 Focus Mode production wiring closed (`0c5d1a9`, 694-test gate)**; **#32 production MINDBEAT graph wiring closed (`2a7f6b3`, 695-test gate)**; **Wave 7 integration audit fixes #52/#53 (`9474054`), #55/#58/#59 (`cc031c9`), #63/#64 (`ae56772`), #65/#66 (`39c7957`) verified at 750/750 tests (209/220, 138 XML reports)**; **final audit fixes:** G1–G6 locked at `0aa0f47`; #34/#37/#76 closed (`99c8741`, `e88ec82`); signed release path verified in CI (`0118542`: assembleRelease + apksigner verify with ANDROID_KEYSTORE_* secrets); #80 lane hygiene + worker rebase guard (`e381d90`), #81 FGS-timeout regression + #82 G5 single-owner wiring (`af976e7`), #84 native Maestro E2E lab + [TSF-PERF] marks (`c3cad90`), #83 release-build F30 gate + #85 strict verifier exit codes (`ede729c`), #86 shelf-card testID applied to rendered cards (`9a44550`); real API-36 emulator androidTest suite (`b5005b8`) and native Compose E2E lab (android-kotlin-e2e.yml) wired**)
 
 ---
+
+### Wave 7 PULSE integration fixes #92/#93/#94/#95/#96 milestone (`2026-12-22 02:24 UTC`, 839 green tests)
+
+Verified with `cd native && ./gradlew testDebugUnitTest assembleDebug --no-daemon` → BUILD SUCCESSFUL (2m 43s, 343 actionable tasks), **839 passed / 839 total** (0 failed, 0 skipped across 159 XML reports), and `python3 .github/scripts/verify_invariants.py` → exit 0 / PASS (0 stubs, 0 forbidden RNG). Telemetry is **220 / 220** (`A:47/47` · `B:27/27` · `C:50/50` · `D:44/44` · `E:12/12` · `F:32/32` · `G:8/8`); debug APK `native/app/build/outputs/apk/debug/app-debug.apk` 24,835,396 bytes (02:24Z). No `.github/workflows/*`, `main/`, or RN edits.
+
+- **#92 shipped download resolver:** `TsfContainer` now exposes `createShippedDownloadManager(...)`, wiring `resolveStreamUrl = ::resolveStreamUrl` (DES decrypt + 320 upgrade), and initializes the shipped download graph through it. `DownloadResolverWiringTest` locks DES-encrypted 96→320 upgrade, explicit `has320=false` keeping 96, and data-saver keeping 96.
+- **#93 onboarding name in Home:** `TsfApp` passes `userName = { runtime.store.getRaw(OnboardingSpec.USER_NAME_KEY) }`; `PulseApp` refreshes `shellSnapshot`, playlists, and downloads after onboarding. `TsfWiringIntegrationTest` asserts the shipped Home masthead shows `MEERA`.
+- **#94 lazy collection loading:** `PulseRepository` adds `loadCollectionTracks`/`cacheCollectionTracks`; `PulseApp` lazily loads album/chart/artist collections with loading/failure states and an in-flight guard; `CollectionScreen` adds `collection-retry`; `TsfPulseRepository` loads by kind (`getAlbumTracks`, `getCollectionTracks`, artist search) and caches rows. `TsfCollectionLazyLoadTest` + `CollectionLazyLoadComposeTest` pass.
+- **#95 Home hydration:** `TsfPulseRepository.hydrateHome()` fetches and persists homepage feed/charts caches, hydrates MINDBEAT daily mixes/weekly crate/onTheRise and “Because You Listened” rails, uses `getArtistTracks` top-3 fallback and TS-identical mix ids/subtitles, and persists mixes/crate; `PulseApp` launches hydration and updates Home state; `TsfApp` wires real MINDBEAT shelf providers and wraps the live feed in `CachingHomeFeed`. `TsfHomeHydrationTest` locks repository hydration, cache persistence/reopen, daily-mix fallback, feed caching, and shipped Home rails.
+- **#96 entry-point routing:** `PulseApp` accepts `onOpenStats`/`onOpenGenreMap`/`onOpenPremium` host routes; Home avatar, Library stats, genre map, premium banner, and Premium audit CTA route to real host screens; `TsfApp` tracks `returnScreen`/`tasteReturnScreen` so back navigation returns to the PULSE shell. `PulseNavigationIntegrationTest` covers all routes.
+- **Honest gaps:** #89 (`lane:ui-core`, onboarding IME insets) remains open and `OnboardingScreen.kt` was not edited; #91/#84 still await a real API-36 emulator lab run; signed v6.0.0 release remains blocked locally without release keystore/`ANDROID_KEYSTORE_*` secrets (debug APK only).
 
 ### Adversarial Audit Reversions (`2026-12-19` @ `2f31996`)
 
