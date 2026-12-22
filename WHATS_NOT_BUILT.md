@@ -1,10 +1,10 @@
 # What's Not Built — TSF Music Native Android Port (`v6.0.0`)
 
 <!-- TELEMETRY:START -->
-### Live CI Telemetry (`2026-12-22 04:41 UTC`)
+### Live CI Telemetry (`2026-12-22 08:53 UTC`)
 - **Verified Invariants (from real JUnit XML):** `220 / 220` [████████████] 100%
 - **Slice Coverage:** `A:47/47` · `B:27/27` · `C:50/50` · `D:44/44` · `E:12/12` · `F:32/32` · `G:8/8`
-- **JUnit Suite:** `843 passed` / `843 total` (`0 failed`, `0 skipped` across 161 XML reports)
+- **JUnit Suite:** `843 passed` / `843 total` (`0 failed`, `0 skipped` across 160 XML reports)
 - **Anti-Cheat Gate:** `PASS (0 stubs, 0 forbidden RNG)`
 - **Latest Debug APK:** [nightly-kotlin-debug Release](https://github.com/mua47105-hue/TSF-MUSIC/releases/tag/nightly-kotlin-debug)
 <!-- TELEMETRY:END -->
@@ -31,6 +31,17 @@ Canonical docs: `docs/native-port/WAVE0-REPORT.md` · `docs/native-port/PORT_PLA
 - [x] **Wave 7 — Adversarial Red-Team Audit & Signed `v6.0.0` Release** (All 10 red-team failure classes + **8 cross-cutting laws: G1–G8**, signed release APK verified with `apksigner`; Wave 7 `:app` wiring #17 shipped in `TsfApp`/`TsfAudioGraph`/`TsfPlayerController`; #22 cancellation propagation fixed with 13 regression tests (615-test gate), **#24 F8 tab bar closed (619-test gate)**; D43 audio rescue wiring integrated (`04438bd`); #26 parallel search probes, #27 cold-init defaults + shared concurrent init, #29 A33 dead-page cache guard, #25 verifier A33 restoration, **#28 F18 shipped-index search wiring + #35 prewarm rescue routing closed (692-test gate, 209/220, `F:27/32`, `REVERTED_IDS=set()`)**; **#41 Focus Mode production wiring closed (`0c5d1a9`, 694-test gate)**; **#32 production MINDBEAT graph wiring closed (`2a7f6b3`, 695-test gate)**; **Wave 7 integration audit fixes #52/#53 (`9474054`), #55/#58/#59 (`cc031c9`), #63/#64 (`ae56772`), #65/#66 (`39c7957`) verified at 750/750 tests (209/220, 138 XML reports)**; **final audit fixes:** G1–G6 locked at `0aa0f47`; #34/#37/#76 closed (`99c8741`, `e88ec82`); signed release path verified in CI (`0118542`: assembleRelease + apksigner verify with ANDROID_KEYSTORE_* secrets); #80 lane hygiene + worker rebase guard (`e381d90`), #81 FGS-timeout regression + #82 G5 single-owner wiring (`af976e7`), #84 native Maestro E2E lab + [TSF-PERF] marks (`c3cad90`), #83 release-build F30 gate + #85 strict verifier exit codes (`ede729c`), #86 shelf-card testID applied to rendered cards (`9a44550`); real API-36 emulator androidTest suite (`b5005b8`) and native Compose E2E lab (android-kotlin-e2e.yml) wired**)
 
 ---
+
+### Wave 7 native lab + release-readiness verification milestone (`2026-12-22 08:52 UTC`, 843 green tests)
+
+Verified locally on HEAD `5c0b1b9`: `cd native && ./gradlew testDebugUnitTest assembleDebug --no-daemon` → BUILD SUCCESSFUL (2m 52s, 343 actionable tasks), **843 passed / 843 total** (0 failed, 0 skipped across 160 XML reports), and `python3 .github/scripts/verify_invariants.py` → exit 0 / PASS (0 stubs, 0 forbidden RNG). Telemetry **220 / 220** (`A:47/47` · `B:27/27` · `C:50/50` · `D:44/44` · `E:12/12` · `F:32/32` · `G:8/8`); debug APK `native/app/build/outputs/apk/debug/app-debug.apk` 24,835,396 bytes (08:50Z). CI on code head `9a5f181`: `Android Kotlin (Native)` run `50970184936` SUCCESS — build-and-test 843/843 + `:app:testReleaseUnitTest` F30, connected-androidtest 5/5 (0 failures/errors/skipped) on API-36 emulator, signed-release-verify SUCCESS (`BUILD SUCCESSFUL in 2m 19s`, `Signed release APK verified: app/build/outputs/apk/release/app-release.apk`, signer DN `CN=TSF Music, OU=Mobile, O=TSF, L=Kolkata, ST=WB, C=IN`, SHA-256 `de335b01b7473b622a7cc86343f749aef799eabfe8302a3d8385db25b2726971`); `Android Kotlin E2E Lab (Native)` run `50970188151` SUCCESS — required flows 01–06 PASS, `PERF_PARSE_EXIT=0 FAIL=0`, perf marks PASS (`cold_start p50=4.18s`, `time_to_audio p50=0.91s`, `skip_latency p50=0.58s`, `search_latency p50=0.07s`); stretch flows 08/09 recorded selector failures (`SAVE`/`SHARE` text not found) and are explicitly non-gating. No `.github/workflows/*`, `main/`, or RN edits.
+
+- **#89 fixed (`57e4788`):** `OnboardingScreen` root chains `statusBarsPadding() → imePadding() → testTag("onboarding-screen")` so the pinned CONTINUE CTA stays above the soft keyboard; `OnboardingChromeLockTest.onboardingAvoidsTheSoftKeyboardLikeShippedKeyboardAvoidingView` locks the chain and flow 01/ensure-home tap `onb-continue` with the keyboard open.
+- **PlaybackService task-removal (`742012f`):** `onTaskRemoved` keeps the Media3 session/engine alive through task swipe; `TsfPlaybackServiceIntegrationTest.taskRemovalKeepsTheServiceSessionAndEngineAlive` locks it and instrumentation drives the real first-run funnel with main-thread MediaController access.
+- **System BACK (`6a4f8c9`):** `TsfApp` routes the system BACK key from Stats/Taste/Genre/Premium/legacy Wire back to the PULSE shell instead of finishing `MainActivity`; `TsfSystemBackRoutingTest` locks the real `OnBackPressedDispatcher` path.
+- **Taste async reset (`9a5f181`):** test gates on completed ledger reset (`getListens(180).isEmpty()`, `sessionCount == 0`) before assertions.
+- **Issues / lanes:** #89/#91/#84 closed with SHA + run evidence; zero open issues and no open `lane:contract-request`; all three lane branches are merged ancestors of HEAD (`lane/audio` `0118542`, `lane/ui-core` `0118542`, `lane/ui-ai` `c717110`) with no pending delta.
+- **Honest release status:** `v6.0.0` tag/Release is NOT published (only `v5.3.0` stable and `nightly-kotlin-debug` pre-release exist). The signed-release CI path is verified end-to-end with `ANDROID_KEYSTORE_*` secrets, but this runner has no keystore env, so no local signed release APK/`apksigner` verification is claimed; local artifact is the debug APK above.
 
 ### Wave 7 PULSE integration fixes #92/#93/#94/#95/#96 milestone (`2026-12-22 02:24 UTC`, 839 green tests)
 
