@@ -238,11 +238,18 @@ class TsfTasteIntegrationTest {
         // Reset wipes profile/ledger and clears onboarding completion flags.
         compose.onNodeWithTag("taste-reset").performScrollTo().performClick()
         compose.onNodeWithTag("reset-confirm").performScrollTo().performClick()
+        // resetProfile() flips `profile` to empty BEFORE the async ledger
+        // deletes land (deleteListensBefore/sessions run after the profile
+        // write) — gate on the FULL async reset completing, not just the
+        // profile+UI flip, so the ledger assertions below never race the
+        // still-in-flight reset coroutine.
         awaitCondition {
             mindbeat.profile.artists.isEmpty() &&
                 runCatching {
                     compose.onNodeWithText(TasteSpec.ARTISTS_EMPTY, ignoreCase = true).assertExists()
-                }.isSuccess
+                }.isSuccess &&
+                kotlinx.coroutines.runBlocking { mindbeat.ledger!!.getListens(180).isEmpty() } &&
+                mindbeat.profile.sessionCount == 0
         }
         assertTrue(kotlinx.coroutines.runBlocking { mindbeat.ledger!!.getListens(180).isEmpty() })
         assertEquals(0, mindbeat.profile.sessionCount)
