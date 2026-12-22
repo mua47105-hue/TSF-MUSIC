@@ -382,6 +382,26 @@ class PlaybackService : MediaSessionService() {
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession = session
 
+    /**
+     * #37 — music-player task-removed policy. Media3's DEFAULT
+     * `onTaskRemoved` calls `pauseAllPlayersAndStopSelf()`, which kills the
+     * session mid-song the moment the user swipes the task away — and it
+     * leaves a released-session zombie that a quick relaunch can bind to
+     * (API-36 emulator evidence: `MSessionService: Failed to add a session —
+     * session is already released` after re-launch, and the plain
+     * `startService` re-start raced with the pending destroy).
+     *
+     * The shipped app keeps the service alive: playback, the media
+     * notification and lock-screen transport continue when the task is
+     * swiped (standard music-app UX; the foreground promotion/demotion is
+     * owned by playback state, never by task presence). Shutdown stays
+     * owned by the system (process death) and explicit service control.
+     */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Deliberately NOT calling pauseAllPlayersAndStopSelf() here — see
+        // the KDoc above. No playback pause, no stopSelf, no session change.
+    }
+
     override fun onDestroy() {
         if (::scope.isInitialized) scope.cancel()
         if (PlaybackEngineGraph.service === this) PlaybackEngineGraph.service = null

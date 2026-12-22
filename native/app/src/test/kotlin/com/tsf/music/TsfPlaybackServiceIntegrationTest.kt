@@ -1,6 +1,7 @@
 package com.tsf.music
 
 import android.content.ComponentName
+import android.content.Intent
 import com.tsf.music.core.audio.PlaybackEngineGraph
 import com.tsf.music.core.audio.PlaybackService
 import com.tsf.music.core.model.Track
@@ -9,6 +10,7 @@ import java.io.File
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
@@ -159,6 +161,52 @@ class TsfPlaybackServiceIntegrationTest {
             "the service start must be a plain app.startService (#81)",
             sources.contains("app.startService(intent)"),
         )
+    }
+
+    /**
+     * #37 — music-player task-removed policy: the service must NOT die when
+     * the app task is removed. Media3's default `onTaskRemoved` calls
+     * `pauseAllPlayersAndStopSelf()` (stops the session mid-song, releases
+     * the session, and leaves the released-session zombie a quick relaunch
+     * binds to — the exact API-36 emulator failure). After `onTaskRemoved`
+     * the service stays registered, its session stays live, and the shared
+     * engine keeps serving the app graph.
+     */
+    @Test
+    fun taskRemovalKeepsTheServiceSessionAndEngineAlive() {
+        val graph = TsfContainer.audioGraph()
+        val engine = graph.engine
+        val service = Robolectric.buildService(PlaybackService::class.java).create().get()
+        try {
+            assertSame(service, PlaybackEngineGraph.service)
+
+            // The user swipes the task away (any intent payload).
+            service.onTaskRemoved(Intent("com.tsf.music.task_removed"))
+
+            // No stopSelf, no pause: the service instance stays the live
+            // engine-graph service, and the session is not released.
+            val shadow = Shadows.shadowOf(service)
+            assertFalse(
+                "onTaskRemoved must not stop the service (music keeps playing)",
+                shadow.isStoppedBySelf,
+            )
+            assertSame(
+                "the service stays registered in the engine graph after task removal",
+                service,
+                PlaybackEngineGraph.service,
+            )
+            assertSame(
+                "the shared engine stays owned by the service/app graph",
+                engine,
+                PlaybackEngineGraph.engine,
+            )
+            assertTrue(
+                "the service's event-hub handlers stay installed",
+                (PlaybackEngineGraph.hub?.size() ?: 0) >= 2,
+            )
+        } finally {
+            service.onDestroy()
+        }
     }
 
     @Test
