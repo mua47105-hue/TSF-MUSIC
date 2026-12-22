@@ -3,6 +3,7 @@ package com.tsf.music
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -512,6 +513,20 @@ fun TsfApp(
             .semantics { testTagsAsResourceId = true },
     ) {
         YtPoTokenHost(modifier = Modifier.align(Alignment.TopStart))
+        // System-back routing parity: the system/gesture BACK key on a
+        // routed screen (Stats / Taste / Genre / Premium / legacy Wire)
+        // returns exactly like that screen's on-screen back control — the
+        // default (no handler) finished the activity and EXITED the app
+        // from a secondary screen (E2E 06-tour pressKey: Back failure).
+        // On CORE the shell's own handlers (onboarding swallow, player
+        // sheets, tab history) stay authoritative — this handler is off.
+        BackHandler(enabled = screen != TsfScreen.CORE) {
+            screen = when (screen) {
+                TsfScreen.TASTE -> tasteReturnScreen
+                TsfScreen.PREMIUM -> TsfScreen.CORE
+                else -> returnScreen
+            }
+        }
         when (screen) {
             TsfScreen.CORE -> PulseApp(
                 controller = controller,
