@@ -19,9 +19,11 @@ name: "ensure PULSE home with onboarding completed"
       - tapOn:
           id: "onb-name-input"
       - inputText: "Zed"
-      - hideKeyboard
+      # #89 — IME insets keep CONTINUE tappable with the keyboard open.
       - tapOn:
           id: "onb-continue"
+      # Collapse the IME for the artist grid step (full height, not a fix).
+      - hideKeyboard
       - extendedWaitUntil:
           visible:
             id: "onb-artist"

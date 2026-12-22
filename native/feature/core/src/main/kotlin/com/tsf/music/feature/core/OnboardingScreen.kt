@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -94,6 +95,12 @@ fun OnboardingScreen(
             .fillMaxSize()
             .background(PulseColors.paper)
             .statusBarsPadding()
+            // #89 — IME insets: the whole onboarding modal rises above the
+            // soft keyboard (Compose parity with the shipped RN modal's
+            // `KeyboardAvoidingView`), so the pinned CONTINUE footer stays
+            // visible and tappable while the name/search field is focused
+            // (edge-to-edge activity, API 30-36 animated IME insets).
+            .imePadding()
             .testTag("onboarding-screen"),
     ) {
         when (state.step) {

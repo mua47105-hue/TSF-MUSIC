@@ -21,12 +21,13 @@ name: "01 - fresh boot whatsnew onboarding front page"
 - tapOn:
     id: "onb-name-input"
 - inputText: "Zed"
-# The Compose onboarding pins CONTINUE to the bottom of the screen, so the
-# open IME covers it (uiautomator surfaces only the keyboard window); close
-# the keyboard before tapping through. Harmless for the RN lab.
-- hideKeyboard
+# #89 — the onboarding root now applies IME insets (Compose parity with the
+# RN modal's KeyboardAvoidingView), so CONTINUE stays visible and tappable
+# WHILE the keyboard is open: tap it directly, no hideKeyboard.
 - tapOn:
     id: "onb-continue"
+# Collapse the IME for the artist grid step (full-height grid, not a fix).
+- hideKeyboard
 - extendedWaitUntil:
     visible:
       id: "onb-artist"
