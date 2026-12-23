@@ -159,6 +159,7 @@ fun TsfApp(
     val context = LocalContext.current
     val runtime = TsfContainer.get()
     val store = runtime.store
+    val reduceMotion = rememberSystemReduceMotion()
     val searchBackend = remember(runtime) { TsfSearchBackend(runtime) }
     val pulseRepository = remember(runtime) {
         TsfPulseRepository(
@@ -574,6 +575,7 @@ fun TsfApp(
         when (screen) {
             TsfScreen.CORE -> PulseApp(
                 controller = controller,
+                reduceMotion = reduceMotion,
                 dataSaver = dataSaver,
                 wireContent = wireScreen,
                 searchBackend = searchBackend,
