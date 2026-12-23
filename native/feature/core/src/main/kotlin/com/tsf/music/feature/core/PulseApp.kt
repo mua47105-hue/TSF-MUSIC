@@ -652,6 +652,9 @@ fun PulseApp(
     LaunchedEffect(tab) {
         if (tab != PulseTab.SEARCH) {
             searchBackend?.cancelPrefetch()
+            // B23/#110: leaving the Index drops the click correlation so a
+            // later search tap can never join against a stale query.
+            searchBackend?.clearClickContext()
         }
     }
 
@@ -710,13 +713,20 @@ fun PulseApp(
 
     fun play(tracks: List<Track>, index: Int) {
         if (tracks.isEmpty()) return
-        // B23/C35: report the SEARCH_CLICK learning event (fire-and-forget,
-        // kill-switch gated inside the facade) before playback takes over.
-        tracks.getOrNull(index)?.let { clicked ->
-            searchBackend?.noteResultClick(clicked, index + 1)
-        }
         playerController.playQueue(tracks, index)
         open(PulseOverlay.Player)
+    }
+
+    // B23/#110: SEARCH_CLICK belongs ONLY to real Search result taps, with
+    // the 0-based queue index (TS `rankInResults: index`). Home/Collection/
+    // Playlist/later-queue plays never call this path.
+    fun playSearchResult(tracks: List<Track>, index: Int) {
+        if (tracks.isEmpty()) return
+        val clicked = tracks.getOrNull(index)
+        if (clicked != null) {
+            searchBackend?.noteResultClick(clicked, index)
+        }
+        play(tracks, index)
     }
 
     fun loadHomeFeedMore(retry: Boolean = false) {
@@ -1175,7 +1185,7 @@ fun PulseApp(
                             onQuerySubmit = ::submitSearch,
                             onQueryChange = ::handleQueryChange,
                             onLoadMore = ::loadMoreSearch,
-                            onPlay = ::play,
+                            onPlay = ::playSearchResult,
                             onOpenCollection = { col -> openCollection(col) },
                             onClearRecents = {
                                 searchRecents = emptyList()

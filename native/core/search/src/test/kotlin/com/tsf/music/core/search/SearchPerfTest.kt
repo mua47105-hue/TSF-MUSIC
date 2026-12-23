@@ -5,6 +5,7 @@ import com.tsf.music.core.model.TrackSource
 import com.tsf.music.core.network.NetworkRuntime
 import com.tsf.music.core.network.clearLrclibCachesForTests
 import kotlinx.coroutines.runBlocking
+import java.lang.management.ManagementFactory
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -39,6 +40,15 @@ import kotlin.math.floor
  *  - One-shot measurements (lexicon build/restore, cache-hit) run N
  *    attempts after warm-up and assert the fastest attempt — min-of-N is
  *    the standard one-shot latency estimator under OS jitter.
+ *
+ * #115 — the budgets are CPU-time budgets (current-thread CPU nanoseconds).
+ * The root gate runs Gradle modules in parallel (`org.gradle.parallel=true`),
+ * so wall-clock samples on the shared CI box include host descheduling /
+ * sibling-module contention and measured ~2 ms extra on a 0.4 ms pure plan.
+ * Every pipeline stage measured here is pure CPU work (no I/O, no blocking);
+ * per-thread CPU time is therefore the deterministic algorithmic latency and
+ * is invariant to scheduler contention, while a genuine regression still
+ * inflates it. Fallback to wall-clock if the JVM reports CPU timing disabled.
  */
 class SearchPerfTest {
     private val queries = listOf(
@@ -185,10 +195,28 @@ class SearchPerfTest {
         assertTrue(check(chosen), "$label failed after retry-warm-pass: ${report(chosen)}")
     }
 
-    private fun timedMs(block: () -> Unit): Double {
-        val t0 = System.nanoTime()
+    private val cpuBean = ManagementFactory.getThreadMXBean()
+    private val cpuTimeAvailable: Boolean = try {
+        if (cpuBean.isCurrentThreadCpuTimeSupported && !cpuBean.isThreadCpuTimeEnabled) {
+            cpuBean.isThreadCpuTimeEnabled = true
+        }
+        cpuBean.isCurrentThreadCpuTimeSupported && cpuBean.isThreadCpuTimeEnabled
+    } catch (_: Throwable) {
+        false
+    }
+
+    private inline fun timedMs(block: () -> Unit): Double {
+        if (!cpuTimeAvailable) {
+            val t0 = System.nanoTime()
+            block()
+            return (System.nanoTime() - t0) / 1_000_000.0
+        }
+        val c0 = cpuBean.currentThreadCpuTime
+        check(c0 >= 0L) { "current-thread CPU clock unexpectedly unavailable" }
         block()
-        return (System.nanoTime() - t0) / 1_000_000.0
+        val c1 = cpuBean.currentThreadCpuTime
+        check(c1 >= c0) { "current-thread CPU clock moved backwards" }
+        return (c1 - c0) / 1_000_000.0
     }
 
     @Test
@@ -249,10 +277,10 @@ class SearchPerfTest {
         assertTrue(retrieve(plan).cacheHit)
         var best = Double.MAX_VALUE
         repeat(5) {
-            val t0 = System.nanoTime()
-            val res = retrieve(plan)
-            val ms = (System.nanoTime() - t0) / 1_000_000.0
-            assertTrue(res.cacheHit)
+            val ms = timedMs {
+                val res = retrieve(plan)
+                assertTrue(res.cacheHit)
+            }
             if (ms < best) best = ms
         }
         println("[perf] L3 cache-hit retrieve: ${"%.3f".format(best)} ms (min of 5)")

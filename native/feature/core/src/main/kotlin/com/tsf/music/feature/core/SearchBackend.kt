@@ -71,7 +71,14 @@ interface PulseSearchBackend {
     /**
      * S5 learning (B23/C35): a result-row click reports the SEARCH_CLICK
      * event through the real MINDBEAT ledger (kill-switch gated inside
-     * the facade). Fire-and-forget; never blocks playback.
+     * the facade). Fire-and-forget; never blocks playback. Hosts call this
+     * ONLY from real Search result taps, with the 0-based result rank.
      */
     fun noteResultClick(track: Track, rankInResults: Int) {}
+
+    /**
+     * B23/#110: clear the current click correlation when navigating away
+     * from the Index so a later playback can never join a stale query.
+     */
+    fun clearClickContext() {}
 }

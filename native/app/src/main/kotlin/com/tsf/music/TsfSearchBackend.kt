@@ -28,7 +28,9 @@ import com.tsf.music.core.search.YtAppendPage
 import com.tsf.music.core.search.YtAppendPorts
 import com.tsf.music.core.search.YtAppendState
 import com.tsf.music.core.search.cancelPrefetch as cancelSearchPrefetch
+import com.tsf.music.core.search.normalizeQuery
 import com.tsf.music.core.search.prefetchSearch
+import com.tsf.music.core.search.rememberResolve
 import com.tsf.music.core.search.searchMusicV2
 import com.tsf.music.core.search.shouldPrefetch
 import com.tsf.music.core.search.verifyLyrics
@@ -235,6 +237,9 @@ class TsfSearchBackend(
         activeCatalogRows = emptyList()
         activeQuery = null
         activeSource = null
+        // B23/#110: replaced/cancelled/YouTube searches never inherit a
+        // stale catalog click correlation.
+        activeCorrelation = null
     }
 
     override suspend fun search(
@@ -306,8 +311,12 @@ class TsfSearchBackend(
                 activeCatalogRows = result.tracks
                 activeCorrelation = CorrelationContext(
                     query = query,
-                    normalized = query.trim().lowercase(Locale.ROOT),
+                    // B23/#111: join key is the engine's own plan.normalized
+                    // (NFC/lower/diacritic strip/punctuation fold), never an
+                    // independent trim+lowercase approximation.
+                    normalized = result.plan?.normalized ?: normalizeQuery(query),
                     correlationId = result.correlationId,
+                    isLyric = result.plan?.kind == "lyric_fragment",
                 )
             }
         }
@@ -491,6 +500,12 @@ class TsfSearchBackend(
         }
     }
 
+    override fun clearClickContext() {
+        synchronized(lock) {
+            activeCorrelation = null
+        }
+    }
+
     /** Last correlated query context (v2 join key for clicks). */
     @Volatile
     private var activeCorrelation: CorrelationContext? = null
@@ -499,6 +514,7 @@ class TsfSearchBackend(
         val query: String,
         val normalized: String,
         val correlationId: String,
+        val isLyric: Boolean,
     )
 
     override fun noteResultClick(track: Track, rankInResults: Int) {
@@ -515,6 +531,12 @@ class TsfSearchBackend(
                         correlationId = ctx.correlationId,
                         lyricVerified = track.lyricMatch == true,
                     )
+                    // B23/#112: lyric-fragment clicks remember the resolution
+                    // (FRAGMENT_KEY capped at 500 inside rememberResolve);
+                    // kill-switch gated inside Learn too.
+                    if (ctx.isLyric) {
+                        rememberResolve(deps, ctx.normalized, track)
+                    }
                 } else {
                     mindbeatFacade().searchClicked(track.id, rankInResults)
                 }
@@ -532,24 +554,22 @@ class TsfSearchBackend(
     private fun reportQueryEvent(result: SearchV2Result, q: String) {
         val facade = runtime.mindbeat.mindbeat
         val probes = result.probes
-        val planKind = result.plan?.kind ?: ""
+        val plan = result.plan
+        val planKind = plan?.kind ?: ""
         val latency = result.latencyMs.toDouble()
         val correlationId = result.correlationId
-        val corrected = result.corrected
+        val normalized = plan?.normalized ?: normalizeQuery(q)
+        val corrections = plan?.corrections.orEmpty().map { QueryCorrection(from = it.from, to = it.to) }
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 facade.searchQueriedV2(
                     query = q,
-                    normalized = q.trim().lowercase(Locale.ROOT),
+                    normalized = normalized,
                     resultCount = result.tracks.size,
                     planKind = planKind,
                     probes = probes,
                     latencyMs = latency,
-                    corrections = if (corrected != null) {
-                        listOf(QueryCorrection(from = q, to = corrected))
-                    } else {
-                        emptyList()
-                    },
+                    corrections = corrections,
                     correlationId = correlationId,
                 )
             } catch (c: CancellationException) {

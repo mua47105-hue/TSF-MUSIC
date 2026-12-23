@@ -61,8 +61,10 @@ class SearchWiringBehaviorTest {
         val recorded = mutableListOf<String>()
         val notesQueries = mutableListOf<String>()
         val recent = mutableListOf<String>()
+        val clicked = mutableListOf<Pair<String, Int>>()
         var cancelPrefetchCount = 0
         var cancelActiveCount = 0
+        var clearClickContextCount = 0
         var clearRecentsCount = 0
         var noteHits: List<NoteHit> = emptyList()
 
@@ -106,6 +108,14 @@ class SearchWiringBehaviorTest {
         override suspend fun noteHits(query: String): List<NoteHit> {
             synchronized(notesQueries) { notesQueries += query }
             return noteHits
+        }
+
+        override fun noteResultClick(track: Track, rankInResults: Int) {
+            synchronized(clicked) { clicked += track.id to rankInResults }
+        }
+
+        override fun clearClickContext() {
+            clearClickContextCount += 1
         }
 
         fun callCount(): Int = synchronized(calls) { calls.size }
@@ -419,11 +429,41 @@ class SearchWiringBehaviorTest {
         composeRule.onNodeWithTag("tab-home").performClick()
         composeRule.waitForIdle()
         assertTrue("tab leave must cancel prefetch", backend.cancelPrefetchCount > 0)
+        assertTrue("tab leave must clear the search click correlation", backend.clearClickContextCount > 0)
 
         // Unmount cancels the active search generation + prefetch.
         composeRule.runOnIdle { show = false }
         composeRule.waitForIdle()
         assertTrue("unmount must cancel active search", backend.cancelActiveCount > 0)
+    }
+
+    @Test
+    fun pulseAppSearchResultTapReportsZeroBasedRankToBackend() {
+        val first = testTrack("saavn-click0", title = "Clickable Zero", artist = "Band Z")
+        val second = testTrack("saavn-click1", title = "Clickable One", artist = "Band Z")
+        val backend = FakeBackend { _, _, _, _ ->
+            PulseSearchResponse(
+                page = PulseSearchPage(
+                    tracks = listOf(first, second),
+                    verifiedCount = 2,
+                    sigState = "hit",
+                    hasMore = false,
+                ),
+            )
+        }
+
+        setApp(backend)
+        openSearch()
+        composeRule.onNodeWithTag(PulseTestTags.SEARCH_INPUT).performTextInput("clickable zero")
+        awaitCondition { backend.callCount() >= 1 }
+        awaitCondition {
+            runCatching { composeRule.onNodeWithTag(PulseTestTags.SEARCH_TOP_RESULT).assertExists() }.isSuccess
+        }
+        composeRule.onNodeWithTag(PulseTestTags.SEARCH_TOP_RESULT).performClick()
+        awaitCondition { synchronized(backend.clicked) { backend.clicked.isNotEmpty() } }
+        val click = synchronized(backend.clicked) { backend.clicked.single() }
+        assertEquals("saavn-click0", click.first)
+        assertEquals("top result is rank 0 (TS index, not index + 1)", 0, click.second)
     }
 
     private fun androidx.compose.ui.test.junit4.ComposeContentTestRule.onAllNodesWithTagSafe(tag: String): Boolean =
