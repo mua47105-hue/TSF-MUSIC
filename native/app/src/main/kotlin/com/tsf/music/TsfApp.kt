@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.sp
 import com.tsf.music.core.designsystem.MonoText
 import com.tsf.music.core.designsystem.PulseColors
 import com.tsf.music.core.mindbeat.CatalogApi
+import com.tsf.music.core.audio.HapticAction
 import com.tsf.music.core.mindbeat.GenerateOptions
 import com.tsf.music.core.mindbeat.MoodPoint
 import com.tsf.music.core.mindbeat.generatePlaylistV2
@@ -160,12 +161,15 @@ fun TsfApp(
                         )
                     }
                 },
-                weeklyCrate = { runtime.mindbeat.mindbeat.weeklyCrate() },
+                weeklyCrate = { force -> runtime.mindbeat.mindbeat.weeklyCrate(force) },
                 onTheRise = {
                     runtime.mindbeat.mindbeat.onTheRise()?.tracks?.map { pick -> pick.track }.orEmpty()
                 },
                 smartFolders = { runtime.mindbeat.mindbeat.smartFolders() },
             ),
+            onCrateGenerated = {
+                runtime.haptics.fire(HapticAction.CRATE_GENERATE, null)
+            },
         )
     }
     val initialDataSaver = remember { store.getDataSaver() }
@@ -586,6 +590,7 @@ fun TsfApp(
                 syncedLyricsByTrack = syncedLyricsByTrack,
                 repository = pulseRepository,
                 refreshSignal = pulseRefreshTick,
+                haptics = runtime.haptics,
                 concertShareHost = concertShareHost,
                 onOpenStats = { openStats(returnTo = TsfScreen.CORE) },
                 onOpenGenreMap = {

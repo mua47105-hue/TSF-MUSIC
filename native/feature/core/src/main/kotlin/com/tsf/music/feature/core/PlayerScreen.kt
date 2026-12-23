@@ -29,6 +29,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,6 +61,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.tsf.music.core.audio.HapticAction
+import com.tsf.music.core.audio.HapticGenreMode
 import com.tsf.music.core.audio.LrcLine
 import com.tsf.music.core.designsystem.Brutal
 import com.tsf.music.core.designsystem.CssColor
@@ -154,9 +157,25 @@ fun PlayerScreen(
     onConcertShare: () -> Unit = {},
     onBookmarkSave: (Double) -> Unit = {},
     onBookmarkDelete: (Double) -> Unit = {},
+    haptics: PulseHapticsHost? = null,
     nowProvider: () -> Long = System::currentTimeMillis,
 ) {
+    val fallbackHaptics = remember { InMemoryPulseHapticsHost() }
+    val hapticsHost = haptics ?: fallbackHaptics
+    val reducedHaptics by hapticsHost.reducedHaptics.collectAsState()
+    val hapticGenreMode by hapticsHost.genreMode.collectAsState()
     val shown = state.active ?: state.optimistic
+    // D42 — beat ticks fire only while this screen is composed and playing;
+    // last-beat memory resets per active track (TS `lastBeatRef`).
+    LaunchedEffect(shown?.id, hapticsHost) {
+        hapticsHost.resetBeatMemory(shown?.id)
+    }
+    LaunchedEffect(shown?.id, state.isPlaying, state.positionMs, reducedHaptics, hapticGenreMode, hapticsHost) {
+        val track = shown
+        if (state.isPlaying && track != null) {
+            hapticsHost.fire(HapticAction.BEAT_TICK, track, state.positionMs.toDouble())
+        }
+    }
     val activePalette = remember(palette, shown?.id, trackKey) {
         palette ?: PaletteEngine.fallbackPalette(trackKey ?: shown?.id ?: "now-playing")
     }
@@ -547,6 +566,7 @@ fun PlayerScreen(
                                 if (shown != null && isDoubleTap(now, lastTapAt)) {
                                     val nextFav = !isFav
                                     controller.toggleLike(shown)
+                                    hapticsHost.fire(HapticAction.HEART_TAP, shown)
                                     burstLiked = nextFav
                                     burst = true
                                     lastTapAt = 0L
@@ -625,7 +645,12 @@ fun PlayerScreen(
                         )
                     }
                     Brutal(
-                        onClick = { shown?.let { controller.toggleLike(it) } },
+                        onClick = {
+                            shown?.let {
+                                controller.toggleLike(it)
+                                hapticsHost.fire(HapticAction.HEART_TAP, it)
+                            }
+                        },
                         shadow = 0.dp,
                         pressOffset = 1.dp,
                         modifier = Modifier
@@ -1145,6 +1170,13 @@ fun PlayerScreen(
                 onSurpriseMe = onSurpriseMe,
                 onConcertShare = onConcertShare,
                 controller = controller,
+                reducedHaptics = reducedHaptics,
+                hapticGenreMode = hapticGenreMode,
+                onToggleReducedHaptics = { hapticsHost.setReducedHaptics(!reducedHaptics) },
+                onCycleGenreHaptics = {
+                    val next = hapticsHost.cycleGenreMode()
+                    notify("GENRE HAPTICS · ${next.wire.uppercase(Locale.ROOT)}")
+                },
             )
         }
 
@@ -1352,10 +1384,11 @@ private fun QueueSheetOverlay(
     onSurpriseMe: () -> Unit,
     onConcertShare: () -> Unit,
     controller: PlayerController,
+    reducedHaptics: Boolean,
+    hapticGenreMode: HapticGenreMode,
+    onToggleReducedHaptics: () -> Unit,
+    onCycleGenreHaptics: () -> Unit,
 ) {
-    var hapticsActive by remember { mutableStateOf(true) }
-    var genreHapticsActive by remember { mutableStateOf(true) }
-
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1423,15 +1456,16 @@ private fun QueueSheetOverlay(
                 modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                // D42: ACTIVE = full haptics (default); OFF = wrist stays still.
                 QueuePill(
                     label = "HAPTICS",
-                    active = hapticsActive,
-                    onClick = { hapticsActive = !hapticsActive },
+                    active = !reducedHaptics,
+                    onClick = onToggleReducedHaptics,
                 )
                 QueuePill(
-                    label = "GENRE AUTO",
-                    active = genreHapticsActive,
-                    onClick = { genreHapticsActive = !genreHapticsActive },
+                    label = "GENRE ${hapticGenreMode.wire.uppercase()}",
+                    active = hapticGenreMode != HapticGenreMode.OFF,
+                    onClick = onCycleGenreHaptics,
                 )
             }
 

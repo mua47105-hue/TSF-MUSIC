@@ -95,6 +95,9 @@ fun HomeScreen(
      */
     shelfOrder: List<String>? = null,
     onEngageShelf: (String) -> Unit = {},
+    /** D42/TS pull-to-refresh: fresh home hydrate; null hides the control. */
+    onRefresh: (() -> Unit)? = null,
+    refreshing: Boolean = false,
 ) {
     val daypart = HomeSpec.daypartForHour(hourOfDay)
     val greeting = when {
@@ -189,6 +192,25 @@ fun HomeScreen(
                                 bold = true,
                                 color = if (active) PulseColors.ink else PulseColors.ink60,
                                 modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
+                            )
+                        }
+                    }
+                    if (onRefresh != null) {
+                        Brutal(
+                            onClick = onRefresh,
+                            shadow = 2.dp,
+                            haptic = false,
+                            modifier = Modifier
+                                .testTag("home-refresh")
+                                .border(1.5.dp, PulseColors.ink)
+                                .background(PulseColors.paper),
+                        ) {
+                            MonoText(
+                                text = if (refreshing) "…" else "REFRESH",
+                                size = 11.5.sp,
+                                bold = true,
+                                color = PulseColors.ink60,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                             )
                         }
                     }

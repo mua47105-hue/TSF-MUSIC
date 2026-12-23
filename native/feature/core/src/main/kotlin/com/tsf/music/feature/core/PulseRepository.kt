@@ -44,7 +44,7 @@ interface PulseAppRepository {
      * F17/F23 async home hydration: persist/load feed + charts caches and
      * hydrate MINDBEAT shelves. Null means the host has no async hydrator.
      */
-    suspend fun hydrateHome(): HomeData? = null
+    suspend fun hydrateHome(force: Boolean = false): HomeData? = null
 
     /** Resolve a collection/album/artist route over the host catalog. */
     fun tracksForCollection(collection: Collection): List<Track>

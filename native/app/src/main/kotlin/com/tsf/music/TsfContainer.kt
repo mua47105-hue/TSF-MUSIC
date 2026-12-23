@@ -3,7 +3,10 @@ package com.tsf.music
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import com.tsf.music.core.audio.HapticSink
+import com.tsf.music.core.audio.HapticsRuntime
 import com.tsf.music.core.audio.PlaybackEngineGraph
+import com.tsf.music.core.audio.TempoClass
 import com.tsf.music.core.database.AndroidSqliteDriver
 import com.tsf.music.core.database.AppContentDb
 import com.tsf.music.core.database.ContentStore
@@ -20,6 +23,9 @@ import com.tsf.music.core.network.refreshNetworkKind
 import com.tsf.music.core.network.resolveStreamUrl
 import com.tsf.music.feature.core.PlayerController
 import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 
 /** Real Android KV backend — SharedPreferences, not a test double. */
@@ -70,13 +76,14 @@ object TsfContainer {
         val content: ContentStore,
         val downloads: DownloadManager,
         val mindbeat: TsfMindbeatRuntime,
+        val haptics: TsfHapticsRuntime,
     )
 
     @Volatile private var instance: Runtime? = null
     @Volatile private var audioGraph: TsfAudioGraph? = null
 
     @Synchronized
-    fun init(context: Context): Runtime {
+    fun init(context: Context, hapticSink: HapticSink? = null): Runtime {
         instance?.let { return it } // idempotent: never leak a second DB graph
         AndroidSqliteDriver.install()
         val app = context.applicationContext
@@ -105,8 +112,19 @@ object TsfContainer {
         // audio graph and the background PlaybackService resolve the same
         // SQLite ledger + persistent trust/profile runtime.
         val mindbeat = TsfMindbeat.get(app, store)
+        // D42: hydrate the persisted haptics settings before opening the gate.
+        val haptics = TsfHapticsRuntime(
+            store = store,
+            sink = hapticSink ?: AndroidHapticSink(app),
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+            tempoOf = { track ->
+                TempoClass.fromWire(
+                    mindbeat.mindbeat.featuresForTrack(track.artist, track.title, track.album).tempoClass.wire,
+                )
+            },
+        ).also { it.hydrate() }
 
-        val runtime = Runtime(app, kv, store, content, downloads, mindbeat)
+        val runtime = Runtime(app, kv, store, content, downloads, mindbeat, haptics)
         instance = runtime
         return runtime
     }
@@ -144,7 +162,9 @@ object TsfContainer {
     fun resetForTests() {
         audioGraph?.scope?.cancel()
         audioGraph = null
+        instance?.haptics?.close()
         instance = null
+        HapticsRuntime.resetHapticsHydrationForTests()
         postNotificationsRequester = null
         PlaybackEngineGraph.resetForTests()
         TsfMindbeat.resetForTests()

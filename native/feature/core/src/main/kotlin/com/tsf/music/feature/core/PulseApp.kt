@@ -43,6 +43,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.tsf.music.core.audio.HapticAction
 import com.tsf.music.core.audio.parseLrc
 import com.tsf.music.core.designsystem.MonoText
 import com.tsf.music.core.designsystem.PulseColors
@@ -562,9 +563,17 @@ fun PulseApp(
     onOpenPremium: (() -> Unit)? = null,
     /** #100 host mutation tick: a positive change re-hydrates snapshot playlists/downloads. */
     refreshSignal: Int = 0,
+    /**
+     * D42 host seam: persisted haptics settings + sink dispatch. Null keeps
+     * the honest in-memory defaults (pills still toggle/persist for the shell
+     * lifetime, no hardware vibration) for previews and standalone tests.
+     */
+    haptics: PulseHapticsHost? = null,
 ) {
     val fallbackController = remember { InMemoryPlayerController() }
     val playerController = controller ?: fallbackController
+    val fallbackHaptics = remember { InMemoryPulseHapticsHost() }
+    val hapticsHost = haptics ?: fallbackHaptics
     val uiState by playerController.state.collectAsState()
     val appRepository = remember(repository) { repository ?: DemoPulseAppRepository() }
     var shellSnapshot by remember(appRepository) { mutableStateOf(appRepository.snapshot()) }
@@ -689,6 +698,27 @@ fun PulseApp(
                 null
             }
             crates = fresh
+        }
+    }
+
+    var homeRefreshing by remember { mutableStateOf(false) }
+    val homeRefreshScope = rememberCoroutineScope()
+    fun refreshHome() {
+        if (homeRefreshing) return
+        homeRefreshing = true
+        homeRefreshScope.launch {
+            try {
+                val hydrated = appRepository.hydrateHome(force = true)
+                if (hydrated != null) {
+                    shellSnapshot = shellSnapshot.copy(home = hydrated)
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                NetworkRuntime.bestEffortFailure("home.ui.refresh", t)
+            } finally {
+                homeRefreshing = false
+            }
         }
     }
 
@@ -1186,6 +1216,8 @@ fun PulseApp(
                             onRetryFeed = if (homeFeed != null) ({ loadHomeFeedMore(retry = true) }) else null,
                             shelfOrder = homeShelfOrder,
                             onEngageShelf = onShelfEngagement,
+                            onRefresh = ::refreshHome,
+                            refreshing = homeRefreshing,
                         )
 
                         PulseTab.SEARCH -> SearchScreen(
@@ -1330,6 +1362,7 @@ fun PulseApp(
                             vibeLabel = PlayerVibeSpec.label(playerVibe.vibe),
                             vibeEnergy = playerVibe.energy,
                             vibeListens = playerVibe.listens,
+                            haptics = hapticsHost,
                             onBack = ::close,
                             shareHost = shareHost,
                             onCast = {},
@@ -1402,6 +1435,7 @@ fun PulseApp(
                                     val snappedMs = ProgressSpec.snapBookmarkPosition((sec * 1000.0).roundToInt().toLong())
                                     if (appRepository.saveBookmark(track, snappedMs / 1000.0) != null) {
                                         bookmarksVersion += 1
+                                        hapticsHost.fire(HapticAction.BOOKMARK_SAVE, track)
                                     } else {
                                         toast = "COULD NOT SAVE THE BOOKMARK"
                                     }

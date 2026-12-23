@@ -24,6 +24,7 @@ import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
+import com.tsf.music.core.audio.HapticAction
 import com.tsf.music.core.designsystem.PulseTheme
 import com.tsf.music.core.model.Collection
 import com.tsf.music.core.model.CollectionKind
@@ -96,6 +97,7 @@ class PulseRepositoryComposeTest {
     private fun setApp(
         repository: PulseAppRepository,
         controller: PlayerController? = null,
+        haptics: PulseHapticsHost? = null,
     ) {
         composeRule.setContent {
             PulseTheme {
@@ -104,6 +106,7 @@ class PulseRepositoryComposeTest {
                         modifier = Modifier.fillMaxSize(),
                         controller = controller,
                         repository = repository,
+                        haptics = haptics,
                     )
                 }
             }
@@ -298,6 +301,38 @@ class PulseRepositoryComposeTest {
         composeRule.waitForIdle()
         assertEquals(listOf(trackA.id), downloaded)
         assertEquals(listOf(trackA.id), repository.snapshot().downloads.map { it.id })
+    }
+
+    @Test
+    fun pulseAppFiresHeartAndBookmarkHapticsThroughHost() {
+        val recorder = RecordingPulseHapticsHost()
+        val repository = DemoPulseAppRepository(hostSnapshot())
+        val controller = InMemoryPlayerController(
+            PlayerUiState(
+                queue = listOf(trackA),
+                active = trackA,
+                isPlaying = false,
+                durationMs = 180_000L,
+            ),
+        )
+        setApp(repository, controller, recorder)
+        composeRule.onNodeWithTag(PulseTestTags.MINI_PLAYER).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("♡").performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf(HapticAction.HEART_TAP), recorder.fired.map { it.action })
+        assertEquals(trackA.id, recorder.fired.last().track?.id)
+
+        composeRule.onNodeWithTag("player-content")
+            .performScrollToNode(hasTestTag(PulseTestTags.PROGRESS_BAR))
+        composeRule.onNodeWithTag(PulseTestTags.PROGRESS_BAR).performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        assertEquals(1, repository.bookmarks(trackA.id).size)
+        assertEquals(
+            listOf(HapticAction.HEART_TAP, HapticAction.BOOKMARK_SAVE),
+            recorder.fired.map { it.action },
+        )
+        assertEquals(trackA.id, recorder.fired.last().track?.id)
     }
 
     @Test

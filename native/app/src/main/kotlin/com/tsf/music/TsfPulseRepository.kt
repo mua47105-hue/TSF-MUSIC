@@ -46,7 +46,7 @@ import kotlin.math.min
  */
 class MindbeatShelves(
     val dailyMixes: suspend () -> List<DailyMix> = { emptyList() },
-    val weeklyCrate: suspend () -> WeeklyCrate? = { null },
+    val weeklyCrate: suspend (force: Boolean) -> WeeklyCrate? = { null },
     val onTheRise: suspend () -> List<Track> = { emptyList() },
     /** F19 — live smart-folder query for Library crates (null = unavailable). */
     val smartFolders: suspend () -> SmartFoldersResult? = { null },
@@ -72,6 +72,8 @@ class TsfPulseRepository(
     private val now: () -> Long = System::currentTimeMillis,
     private val paletteExtractor: PaletteExtractor = PaletteExtractor(HttpArtworkPixelSource()),
     private val shelves: MindbeatShelves = MindbeatShelves(),
+    /** D42: fires when a FORCE home refresh actually rebuilt the weekly crate. */
+    private val onCrateGenerated: () -> Unit = {},
 ) : PulseAppRepository {
 
     private val lock = Any()
@@ -212,11 +214,11 @@ class TsfPulseRepository(
      * [TsfStore.setHomeFeedCache], then hydrate the MINDBEAT daily mixes,
      * weekly crate, on-the-rise and "Because You Listened" rails.
      */
-    override suspend fun hydrateHome(): HomeData? {
+    override suspend fun hydrateHome(force: Boolean): HomeData? {
         refreshHomeFeedCache()
         refreshChartsCache()
         val mixes = hydrateDailyMixes()
-        val crate = hydrateWeeklyCrate()
+        val crate = hydrateWeeklyCrate(force)
         val rise = hydrateOnTheRise()
         return snapshot().home.copy(
             dailyMixes = mixes,
@@ -317,9 +319,9 @@ class TsfPulseRepository(
         return mixes
     }
 
-    private suspend fun hydrateWeeklyCrate(): WeeklyCrate? {
+    private suspend fun hydrateWeeklyCrate(force: Boolean): WeeklyCrate? {
         val crate = try {
-            shelves.weeklyCrate()
+            shelves.weeklyCrate(force)
         } catch (c: CancellationException) {
             throw c
         } catch (t: Throwable) {
@@ -334,6 +336,9 @@ class TsfPulseRepository(
                     prevIds = crate.tracks.map { it.id },
                 ),
             )
+            // D42: only a fresh force refresh that rebuilt a crate fires;
+            // silent hydrated cache loads never do.
+            if (force) onCrateGenerated()
             return crate
         }
         return store.getWeeklyCrateCache()?.crate

@@ -21,6 +21,8 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.tsf.music.core.audio.HapticAction
+import com.tsf.music.core.audio.HapticGenreMode
 import com.tsf.music.core.designsystem.PulseTheme
 import com.tsf.music.core.designsystem.Windowing
 import com.tsf.music.core.model.Collection
@@ -455,5 +457,103 @@ class PulseComposeScreensTest {
         assertEquals(null, controller.state.value.focusPhase)
         assertEquals(null, controller.state.value.focusEndAtMs)
         composeRule.onNodeWithTag("player-content").assertExists()
+    }
+
+    @Test
+    fun playerQueueHapticsPillsPersistAcrossSheetReopenAndCycleGenre() {
+        val host = RecordingPulseHapticsHost()
+        val tracks = listOf(testTrack("hap-1", title = "Haptic Song"))
+        val controller = InMemoryPlayerController(
+            PlayerUiState(
+                queue = tracks,
+                active = tracks.first(),
+                isPlaying = false,
+                durationMs = 180_000L,
+            ),
+        )
+        setScreen(width = 360.dp, height = 1100.dp) {
+            val state by controller.state.collectAsState()
+            PlayerScreen(
+                controller = controller,
+                state = state,
+                reduceMotion = true,
+                shareArtworkLoader = testArtworkLoader,
+                haptics = host,
+            )
+        }
+
+        composeRule.onNodeWithTag(PulseTestTags.PLAYER_QUEUE_BTN).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("GENRE AUTO").assertExists()
+        composeRule.onNodeWithText("HAPTICS").performClick()
+        composeRule.waitForIdle()
+        composeRule.waitUntil(2_000L) { host.reducedHaptics.value }
+        assertTrue(host.reducedHaptics.value)
+
+        composeRule.onNodeWithText("GENRE AUTO").performClick()
+        composeRule.waitForIdle()
+        assertEquals(HapticGenreMode.UNIFORM, host.genreMode.value)
+        composeRule.onNodeWithText("GENRE UNIFORM").assertExists()
+        composeRule.onNodeWithText("GENRE HAPTICS · UNIFORM").assertExists()
+
+        // Close + reopen the sheet: state lives on the host, not local remember.
+        composeRule.onNodeWithTag("sheet-close").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag(PulseTestTags.PLAYER_QUEUE_BTN).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("GENRE UNIFORM").performClick()
+        composeRule.waitForIdle()
+        assertEquals(HapticGenreMode.OFF, host.genreMode.value)
+        composeRule.onNodeWithText("GENRE OFF").assertExists()
+        composeRule.onNodeWithText("GENRE HAPTICS · OFF").assertExists()
+        composeRule.waitUntil(2_000L) { host.reducedHaptics.value }
+        assertTrue(host.reducedHaptics.value)
+
+        composeRule.onNodeWithText("GENRE OFF").performClick()
+        composeRule.waitForIdle()
+        assertEquals(HapticGenreMode.AUTO, host.genreMode.value)
+        composeRule.onNodeWithText("GENRE AUTO").assertExists()
+        assertTrue(host.resetTracks.contains("hap-1"))
+    }
+
+    @Test
+    fun playerHeartAndBeatHapticCallSitesFireThroughHost() {
+        val host = RecordingPulseHapticsHost()
+        val tracks = listOf(testTrack("beat-1", title = "Beat Song"))
+        val controller = InMemoryPlayerController(
+            PlayerUiState(
+                queue = tracks,
+                active = tracks.first(),
+                isPlaying = true,
+                positionMs = 700L,
+                durationMs = 180_000L,
+                favorites = emptySet(),
+            ),
+        )
+        setScreen(width = 360.dp, height = 1200.dp) {
+            val state by controller.state.collectAsState()
+            PlayerScreen(
+                controller = controller,
+                state = state,
+                reduceMotion = true,
+                shareArtworkLoader = testArtworkLoader,
+                haptics = host,
+            )
+        }
+        composeRule.waitForIdle()
+        assertTrue(
+            host.fired.any {
+                it.action == HapticAction.BEAT_TICK && it.track?.id == "beat-1" && it.elapsedMs == 700.0
+            },
+        )
+
+        composeRule.onNodeWithText("♡").performClick()
+        composeRule.waitForIdle()
+        assertTrue(host.fired.any { it.action == HapticAction.HEART_TAP && it.track?.id == "beat-1" })
+
+        val beatsBeforePause = host.fired.count { it.action == HapticAction.BEAT_TICK }
+        composeRule.onNodeWithTag(PulseTestTags.PLAYER_TOGGLE).performClick()
+        composeRule.waitForIdle()
+        assertEquals(beatsBeforePause, host.fired.count { it.action == HapticAction.BEAT_TICK })
     }
 }
