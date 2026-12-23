@@ -191,17 +191,14 @@ fun TsfApp(
     // bandit order and its engagement reward all route through the real
     // MINDBEAT facade (kill-switch gated inside it).
     val homeFeed = remember(runtime) {
-        CachingHomeFeed(
-            delegate = PagerHomeFeed(
-                FeedFetchers(
-                    searchSongs = { q, page, signal -> searchSaavn(q, 30, signal, page) },
-                    searchAlbums = { q, page, signal -> searchAlbumCollections(q, page, 20, signal) },
-                ),
-                options = FeedOptions(
-                    songQueryGenerator = { runtime.mindbeat.mindbeat.feedSongQueries() },
-                ),
+        PagerHomeFeed(
+            FeedFetchers(
+                searchSongs = { q, page, signal -> searchSaavn(q, 30, signal, page) },
+                searchAlbums = { q, page, signal -> searchAlbumCollections(q, page, 20, signal) },
             ),
-            store = store,
+            options = FeedOptions(
+                songQueryGenerator = { runtime.mindbeat.mindbeat.feedSongQueries() },
+            ),
         )
     }
     var homeShelfOrder by remember { mutableStateOf<List<String>?>(null) }

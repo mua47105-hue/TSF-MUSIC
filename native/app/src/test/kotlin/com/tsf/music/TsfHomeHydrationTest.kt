@@ -2,31 +2,32 @@ package com.tsf.music
 
 import android.content.Context
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
-import com.tsf.music.core.database.KeyValueStore
-import com.tsf.music.core.database.TsfStore
+import com.tsf.music.core.database.HomeFeed
 import com.tsf.music.core.model.Collection
-import com.tsf.music.core.model.CollectionKind
 import com.tsf.music.core.model.DailyMix
 import com.tsf.music.core.model.Track
 import com.tsf.music.core.model.TrackSource
 import com.tsf.music.core.model.WeeklyCrate
-import com.tsf.music.core.network.FeedBatch
 import com.tsf.music.core.network.FetchFn
 import com.tsf.music.core.network.FetchResponse
 import com.tsf.music.core.network.NetworkRuntime
 import com.tsf.music.core.network.resetSaavnMemosForTests
 import com.tsf.music.feature.core.OnboardingSpec
-import com.tsf.music.feature.core.PulseHomeFeed
 import com.tsf.music.feature.core.WhatsNewSpec
 import java.io.File
 import java.net.URLDecoder
 import java.util.Collections
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -38,7 +39,7 @@ import org.robolectric.annotation.Config
 
 /**
  * #95 — Home caches (charts/homepage feed) and MINDBEAT AI shelves are
- * hydrated through production callers and persisted in [TsfStore].
+ * hydrated through production callers and persisted in the app store.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33], qualifiers = "w400dp-h2400dp-mdpi")
@@ -247,36 +248,59 @@ class TsfHomeHydrationTest {
     }
 
     @Test
-    fun cachingHomeFeedPersistsLiveAlbumBatchesAndMergesOnNextBatch() {
-        val store = TsfStore(
-            object : KeyValueStore {
-                private val map = HashMap<String, String>()
-                override fun get(key: String): String? = map[key]
-                override fun set(key: String, value: String) { map[key] = value }
-                override fun remove(key: String) { map.remove(key) }
-            },
-        )
-        val first = Collection("alb-a", "Album A", "", "Album", kind = CollectionKind.ALBUM)
-        val second = Collection("alb-b", "Album B", "", "Album", kind = CollectionKind.ALBUM)
-        val batches = ArrayDeque<FeedBatch?>(
-            listOf(
-                FeedBatch.Albums("Fresh", listOf(first)),
-                FeedBatch.Albums("More", listOf(first, second)),
+    fun pagerAlbumBatchesDoNotGrowOrReviveHomeFeedCache() {
+        val runtime = TsfContainer.init(app)
+        runtime.store.putRaw(OnboardingSpec.DONE_KEY, "1")
+        runtime.store.putRaw(WhatsNewSpec.SEEN_KEY, "1")
+        runtime.store.putRaw(WhatsNewSpec.DISMISSED_KEY, "1")
+        runtime.store.putRaw("${StoreTrustKV.PREFIX}onboardingDone", "true")
+        runtime.store.setHomeFeedCache(
+            HomeFeed(
+                newAlbums = listOf(Collection("home-alb", "Home Album", "")),
+                featured = listOf(Collection("home-feat", "Home Featured", "")),
             ),
         )
-        val delegate = object : PulseHomeFeed {
-            override suspend fun next(): FeedBatch? = batches.removeFirstOrNull()
+        val editorialRaw = runtime.store.getRaw("tsf.homeFeedCache.v1")!!
+
+        val albumPages = AtomicInteger(0)
+        NetworkRuntime.fetchImpl = FetchFn { url, _, _ ->
+            calls += url
+            when {
+                url.contains("search.getAlbumResults") -> {
+                    val page = albumPages.incrementAndGet()
+                    val rows = (1..12).joinToString(",") { i ->
+                        """{"id":"pager-$page-$i","title":"Pager Album $page $i","image":"https://cdn.test/p.jpg","subtitle":"Album","song_count":"5"}"""
+                    }
+                    FetchResponse(200, """{"results":[$rows]}""")
+                }
+                url.contains("content.getCharts") -> FetchResponse(200, "[]")
+                url.contains("content.getHomepageData") ->
+                    FetchResponse(200, """{"new_albums":[],"featured_playlists":[]}""")
+                url.contains("search.getResults") -> FetchResponse(200, """{"results":[]}""")
+                url.contains("playlist.getDetails") -> FetchResponse(200, """{"list":[]}""")
+                else -> FetchResponse(200, "{}")
+            }
         }
-        val feed = CachingHomeFeed(delegate, store)
-        runBlocking {
-            assertEquals(FeedBatch.Albums("Fresh", listOf(first)), feed.next())
-            assertEquals(listOf("alb-a"), store.getHomeFeedCache(allowStale = true)?.newAlbums?.map { it.id })
-            assertEquals(FeedBatch.Albums("More", listOf(first, second)), feed.next())
-        }
-        assertEquals(
-            listOf("alb-a", "alb-b"),
-            store.getHomeFeedCache(allowStale = true)?.newAlbums?.map { it.id },
-        )
+
+        compose.setContent { TsfApp(controllerOverride = TsfContainer.playerController()) }
+        awaitCondition { albumPages.get() >= 1 && runCatching { compose.onNodeWithTag("home-feed").assertExists() }.isSuccess }
+        compose.onNodeWithTag("home-feed").performScrollToNode(hasTestTag("endless-feed-footer"))
+        awaitCondition { albumPages.get() >= 2 }
+        compose.waitForIdle()
+        assertEquals("pager batches must not grow the editorial cache", editorialRaw, runtime.store.getRaw("tsf.homeFeedCache.v1"))
+        val kept = runtime.store.getHomeFeedCache()!!
+        assertEquals(listOf("home-alb"), kept.newAlbums.map { it.id })
+        assertEquals(listOf("home-feat"), kept.featured.map { it.id })
+
+        val staleAt = System.currentTimeMillis() - 6L * 60L * 60L * 1000L - 60_000L
+        val staleRaw = """{"at":$staleAt,"feed":{"newAlbums":[{"id":"stale-alb","title":"Stale Album","artwork":""}],"featured":[]}}"""
+        val pagesBeforeStale = albumPages.get()
+        runtime.store.putRaw("tsf.homeFeedCache.v1", staleRaw)
+        compose.onNodeWithTag("home-feed").performScrollToNode(hasTestTag("endless-feed-footer"))
+        awaitCondition { albumPages.get() > pagesBeforeStale }
+        compose.waitForIdle()
+        assertEquals("pager batches must not revive stale cache", staleRaw, runtime.store.getRaw("tsf.homeFeedCache.v1"))
+        assertNull("stale cache past 6h TTL must stay expired", runtime.store.getHomeFeedCache())
     }
 
     @Test
