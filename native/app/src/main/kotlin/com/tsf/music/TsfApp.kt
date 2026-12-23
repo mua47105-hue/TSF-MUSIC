@@ -132,6 +132,23 @@ internal fun concertJoinResultToast(queued: Int, late: Boolean): String =
  * pipeline, concert codes play through the real queue, and Stats/Save read
  * and write the real `:core:database` store.
  */
+/** G7/A18: UI-held LRC map is bounded alongside the core LRU-100. */
+internal const val SYNCED_LYRICS_UI_CAP = 100
+
+internal fun putSyncedLyricsBounded(
+    current: Map<String, String>,
+    trackId: String,
+    lrc: String,
+): Map<String, String> {
+    val next = LinkedHashMap<String, String>(current)
+    next.remove(trackId)
+    next[trackId] = lrc
+    while (next.size > SYNCED_LYRICS_UI_CAP) {
+        next.remove(next.keys.first())
+    }
+    return next
+}
+
 @Composable
 fun TsfApp(
     controllerOverride: PlayerController? = null,
@@ -391,9 +408,9 @@ fun TsfApp(
     LaunchedEffect(activeTrack?.id) {
         val track = activeTrack ?: return@LaunchedEffect
         if (syncedLyricsByTrack.containsKey(track.id)) return@LaunchedEffect
-        val lrc = loadSyncedLyricsForTrack(runtime, track)
+        val lrc = loadSyncedLyricsForTrack(track)
         if (!lrc.isNullOrBlank()) {
-            syncedLyricsByTrack = syncedLyricsByTrack + (track.id to lrc)
+            syncedLyricsByTrack = putSyncedLyricsBounded(syncedLyricsByTrack, track.id, lrc)
         }
     }
 

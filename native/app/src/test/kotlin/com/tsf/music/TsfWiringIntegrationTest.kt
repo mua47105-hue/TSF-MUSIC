@@ -25,6 +25,7 @@ import com.tsf.music.core.model.TrackSource
 import com.tsf.music.core.network.FetchFn
 import com.tsf.music.core.network.FetchResponse
 import com.tsf.music.core.network.NetworkRuntime
+import com.tsf.music.core.network.clearLrclibCachesForTests
 import com.tsf.music.feature.ai.ConcertInput
 import com.tsf.music.feature.ai.DnaWeight
 import com.tsf.music.feature.ai.GenreExplorerSpec
@@ -46,6 +47,7 @@ import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.runBlocking
@@ -53,6 +55,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -83,6 +86,7 @@ class TsfWiringIntegrationTest {
     @Before
     fun setUp() {
         NetworkRuntime.resetForTests()
+        clearLrclibCachesForTests()
         NetworkRuntime.fetchImpl = FetchFn { _, _, _ -> FetchResponse(200, "{}") }
         TsfContainer.resetForTests()
         providerRows.clear()
@@ -94,6 +98,7 @@ class TsfWiringIntegrationTest {
     fun tearDown() {
         NetworkRuntime.fetchImpl = null
         NetworkRuntime.resetForTests()
+        clearLrclibCachesForTests()
         TsfContainer.resetForTests()
         clearAppState()
     }
@@ -440,6 +445,67 @@ class TsfWiringIntegrationTest {
     }
 
     @Test
+    fun syncedLyricsFollowCoreTtlWithoutPersistentKeys() = runBlocking {
+        val app = RuntimeEnvironment.getApplication()
+        TsfContainer.init(app)
+        val clock = AtomicLong(1_000_000L)
+        NetworkRuntime.now = { clock.get() }
+        val fetches = AtomicInteger(0)
+        NetworkRuntime.fetchImpl = FetchFn { url, _, _ ->
+            if (url.contains("lrclib.net")) {
+                fetches.incrementAndGet()
+                FetchResponse(
+                    200,
+                    """[{"trackName":"Kesariya","artistName":"Arijit Singh","plainLyrics":"plain","syncedLyrics":"[00:01.00]line"}]""",
+                )
+            } else {
+                FetchResponse(200, "{}")
+            }
+        }
+        val track = Track(
+            id = "lrc-bounded-1",
+            title = "Kesariya",
+            artist = "Arijit Singh",
+            artwork = "",
+            duration = 210.0,
+            source = TrackSource.SAAVN,
+        )
+        assertEquals("[00:01.00]line", loadSyncedLyricsForTrack(track))
+        assertEquals(1, fetches.get())
+        assertEquals("[00:01.00]line", loadSyncedLyricsForTrack(track))
+        assertEquals("core LRU serves within TTL", 1, fetches.get())
+        val prefs = app.getSharedPreferences("tsf.store.v1", Context.MODE_PRIVATE)
+        assertNull(prefs.getString("tsf.lyrics.synced.v1.${track.id}", null))
+
+        clock.addAndGet(30L * 60L * 1000L + 1L)
+        assertEquals("[00:01.00]line", loadSyncedLyricsForTrack(track))
+        assertEquals("expired hit TTL refetches through core", 2, fetches.get())
+        assertNull(prefs.getString("tsf.lyrics.synced.v1.${track.id}", null))
+
+        NetworkRuntime.fetchImpl = FetchFn { url, _, _ ->
+            if (url.contains("lrclib.net")) FetchResponse(200, "[]") else FetchResponse(200, "{}")
+        }
+        clock.addAndGet(30L * 60L * 1000L + 1L)
+        val miss = track.copy(id = "lrc-miss-1", title = "No Lyrics")
+        assertNull(loadSyncedLyricsForTrack(miss))
+        assertNull(prefs.getString("tsf.lyrics.synced.v1.${miss.id}", null))
+        assertTrue(prefs.all.keys.none { it.startsWith("tsf.lyrics.synced.v1.") })
+    }
+
+    @Test
+    fun singAlongUiLyricsMapEvictsPastBoundedCap() {
+        var map = emptyMap<String, String>()
+        for (i in 0 until SYNCED_LYRICS_UI_CAP + 5) {
+            map = putSyncedLyricsBounded(map, "track-$i", "lrc-$i")
+        }
+        assertEquals(SYNCED_LYRICS_UI_CAP, map.size)
+        assertFalse(map.containsKey("track-0"))
+        assertFalse(map.containsKey("track-4"))
+        assertEquals("lrc-5", map["track-5"])
+        assertEquals("lrc-${SYNCED_LYRICS_UI_CAP + 4}", map["track-${SYNCED_LYRICS_UI_CAP + 4}"])
+    }
+
+    @Test
     fun shippedPlayerFetchesAndCachesSyncedLyricsForSingAlong() {
         val app = RuntimeEnvironment.getApplication()
         val runtime = TsfContainer.init(app)
@@ -464,9 +530,15 @@ class TsfWiringIntegrationTest {
         )
         compose.setContent { TsfApp(controllerOverride = fake) }
         awaitCondition {
-            runtime.store.getRaw("tsf.lyrics.synced.v1.${track.id}")?.contains("[00:01.00]") == true
+            runCatching { compose.onNodeWithTag("mini-player").assertExists() }.isSuccess &&
+                fetchedLyrics.get() == 1
         }
         assertEquals(1, fetchedLyrics.get())
+        assertNull("synced lyrics must not persist per track in KV", runtime.store.getRaw("tsf.lyrics.synced.v1.${track.id}"))
+        assertTrue(
+            app.getSharedPreferences("tsf.store.v1", Context.MODE_PRIVATE).all.keys
+                .none { it.startsWith("tsf.lyrics.synced.v1.") },
+        )
         awaitCondition {
             runCatching { compose.onNodeWithTag("mini-player").assertExists() }.isSuccess
         }

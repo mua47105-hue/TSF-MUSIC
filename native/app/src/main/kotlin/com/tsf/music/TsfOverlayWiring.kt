@@ -16,19 +16,14 @@ internal class StoreOverlayLedger(
     override fun remove(key: String) = store.removeRaw(key)
 }
 
-private const val SYNCED_LYRICS_KEY_PREFIX = "tsf.lyrics.synced.v1."
-
 /**
- * #45 production SingAlong source: fetch synced LRC from LRCLIB once per track
- * and persist it in the app-owned KV store so later plays stay offline-first.
- * Missing/blank LRC returns null and keeps the screen's honest fallback.
+ * #45 production SingAlong source: fetch synced LRC through the core
+ * `fetchSyncedLyrics` LRCLIB client, whose A18 contract already bounds
+ * lookups to an in-memory LRU-100 with a 30-min hit TTL / 60-s null
+ * tombstone. Nothing is persisted per track in app storage (#113), and
+ * missing/blank LRC returns null so the screen keeps its honest fallback.
  */
-internal suspend fun loadSyncedLyricsForTrack(
-    runtime: TsfContainer.Runtime,
-    track: Track,
-): String? {
-    val key = SYNCED_LYRICS_KEY_PREFIX + track.id
-    runtime.store.getRaw(key)?.takeIf { it.isNotBlank() }?.let { return it }
+internal suspend fun loadSyncedLyricsForTrack(track: Track): String? {
     val fetched = try {
         fetchSyncedLyrics(track.title, track.artist)
     } catch (c: CancellationException) {
@@ -37,7 +32,5 @@ internal suspend fun loadSyncedLyricsForTrack(
         NetworkRuntime.bestEffortFailure("app.lyrics.fetch", t)
         return null
     }
-    if (fetched.isNullOrBlank()) return null
-    runtime.store.putRaw(key, fetched)
-    return fetched
+    return fetched?.takeIf { it.isNotBlank() }
 }
