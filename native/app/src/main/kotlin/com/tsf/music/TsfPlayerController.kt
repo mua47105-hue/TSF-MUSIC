@@ -15,6 +15,7 @@ import com.tsf.music.core.network.NetworkRuntime
 import com.tsf.music.feature.core.PlayerController
 import com.tsf.music.feature.core.PlayerFocusPhase
 import com.tsf.music.feature.core.PlayerUiState
+import com.tsf.music.feature.core.PlayerVibe
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -274,4 +275,14 @@ class TsfPlayerController(
 
     /** Real tier 0..3 proxy-feature energy for the player meter. */
     override fun energyFor(track: Track): Double? = vibeActions?.energyFor(track)
+
+    /** #107 — live MINDBEAT session readout for the player vibe strip. */
+    override fun sessionReadout(): PlayerVibe {
+        val readout = mindbeat?.sessionReadout() ?: return PlayerVibe()
+        return PlayerVibe(
+            vibe = readout.vibe,
+            energy = readout.energy,
+            listens = readout.listens,
+        )
+    }
 }

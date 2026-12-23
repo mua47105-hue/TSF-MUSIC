@@ -372,6 +372,34 @@ class PulseComposeScreensTest {
         composeRule.onNodeWithTag(PulseTestTags.VIBE_SORT_BTN).assertExists()
         composeRule.onNodeWithTag(PulseTestTags.SURPRISE_ME_BTN).assertExists()
         composeRule.onNodeWithTag(PulseTestTags.CONCERT_SHARE_BTN).assertExists()
+        // Cold vibe strip is honest (never hardcoded CALM / E 50%).
+        composeRule.onNodeWithText("VIBE · WARMING UP · E 0%").assertExists()
+    }
+
+    @Test
+    fun pulseAppPlayerVibeStripReadsLiveSessionReadoutAndRefreshesOnTrackChange() {
+        val first = testTrack("v1", title = "Vibe One")
+        val second = testTrack("v2", title = "Vibe Two")
+        val controller = InMemoryPlayerController(
+            initial = PlayerUiState(
+                queue = listOf(first, second),
+                active = first,
+                isPlaying = true,
+                durationMs = 180_000L,
+            ),
+            initialVibe = PlayerVibe("SKIP_STORM", 0.42, 3),
+        )
+        setScreen(width = 400.dp, height = 1500.dp) {
+            PulseApp(controller = controller)
+        }
+        composeRule.onNodeWithTag(PulseTestTags.MINI_PLAYER).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("VIBE · NOT FEELING IT · E 42%").assertExists()
+
+        controller.vibeReadout = PlayerVibe("PEAK", 0.9, 5)
+        composeRule.runOnIdle { controller.next() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("VIBE · PEAK · E 90%").assertExists()
     }
 
     @Test

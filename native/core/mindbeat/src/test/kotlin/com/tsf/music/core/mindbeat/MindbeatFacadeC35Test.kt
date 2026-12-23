@@ -123,6 +123,28 @@ class MindbeatFacadeC35Test {
     }
 
     @Test
+    fun sessionReadoutIsHonestColdAndReportsLiveSession() {
+        val facade = Mindbeat(
+            catalog = FakeCatalog(),
+            ledgerStore = seedStore(),
+            kv = MemoryTrustKV(),
+            localLibrary = MemoryLocalLibrary(),
+            clock = { now },
+        )
+        val cold = facade.sessionReadout()
+        assertEquals("WARMUP", cold.vibe)
+        assertEquals(0.0, cold.energy, 1e-9)
+        assertEquals(0, cold.listens)
+
+        runBlocking { facade.init() }
+        facade.brain.push(listen(track("t-live", "Arijit Singh"), now, energy = 0.8))
+        val live = facade.sessionReadout()
+        assertEquals(1, live.listens)
+        assertEquals(0.8, live.energy, 1e-9)
+        assertEquals(facade.brain.state.vibe.wire, live.vibe)
+    }
+
+    @Test
     @DisplayName("C35: all 15 audited recommendation surfaces return empty/null without throwing while disabled")
     fun c35AllFifteenSurfacesGated() = runBlocking {
         val facade = Mindbeat(

@@ -128,8 +128,9 @@ fun PlayerScreen(
     syncedLines: List<LrcLine> = emptyList(),
     lyricMiss: Boolean = false,
     story: String? = null,
-    vibeLabel: String = "CALM",
-    vibeEnergy: Double = 0.5,
+    vibeLabel: String = "WARMING UP",
+    vibeEnergy: Double = 0.0,
+    vibeListens: Int = 0,
     bookmarksSec: List<Double> = emptyList(),
     memories: List<SongMemory> = emptyList(),
     onBack: () -> Unit = {},
@@ -831,10 +832,10 @@ fun PlayerScreen(
                     Box(
                         modifier = Modifier
                             .size(7.dp)
-                            .background(if (state.queue.isNotEmpty()) PulseColors.orange else PulseColors.ink16),
+                            .background(if (vibeListens > 0) PulseColors.orange else PulseColors.ink16),
                     )
                     MonoText(
-                        text = "VIBE · $vibeLabel · E ${(vibeEnergy.coerceIn(0.0, 1.0) * 100).toInt()}%",
+                        text = "VIBE · $vibeLabel · E ${(vibeEnergy.coerceIn(0.0, 1.0) * 100).roundToInt()}%",
                         size = 9.sp,
                         bold = true,
                         color = PulseColors.ink,

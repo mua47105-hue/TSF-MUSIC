@@ -51,6 +51,20 @@ class F24_LockTest {
     }
 
     @Test
+    fun f24PlayerVibeSpecMapsSessionWireLabelsAndHonestColdDefault() {
+        assertEquals("WARMING UP", PlayerVibeSpec.label("WARMUP"))
+        assertEquals("IN FLOW", PlayerVibeSpec.label("FLOW"))
+        assertEquals("PEAK", PlayerVibeSpec.label("PEAK"))
+        assertEquals("WINDING DOWN", PlayerVibeSpec.label("WIND_DOWN"))
+        assertEquals("NOT FEELING IT", PlayerVibeSpec.label("SKIP_STORM"))
+        assertEquals("EXPLORING", PlayerVibeSpec.label("EXPLORING"))
+        assertEquals("UNKNOWN_WIRE", PlayerVibeSpec.label("UNKNOWN_WIRE"))
+        assertEquals("WARMUP", PlayerVibeSpec.COLD.vibe)
+        assertEquals(0.0, PlayerVibeSpec.COLD.energy, 1e-9)
+        assertEquals(0, PlayerVibeSpec.COLD.listens)
+    }
+
+    @Test
     fun F24_playerWashStopsUsePaperAndExactWashAlphaAt045() {
         val palette = PaletteEngine.fallbackPalette("wash-track")
         val stops = PlayerSpec.playerWashStops(palette)

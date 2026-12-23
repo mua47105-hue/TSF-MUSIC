@@ -936,6 +936,20 @@ class Mindbeat(
     fun searchVibeContext(): SearchVibeContext? =
         searchVibeContext(currentSession(), disabled = disabledNow())
 
+    /**
+     * Player vibe readout (TS `mindbeat.sessionReadout()`): before the trust
+     * brain exists the session is honestly cold — WARMUP / energy 0 / 0
+     * listens — never a fabricated CALM/50% placeholder.
+     */
+    fun sessionReadout(): SessionReadout {
+        val state = trust?.brain?.state ?: return SessionReadout("WARMUP", 0.0, 0)
+        return SessionReadout(
+            vibe = state.vibe.wire,
+            energy = sessionEnergyOf(state).coerceIn(0.0, 1.0),
+            listens = state.window.size,
+        )
+    }
+
     suspend fun soundAlike(seed: Track, count: Int = 8): List<Track> {
         init()
         if (isDisabled() || ledger == null) return emptyList()

@@ -49,6 +49,13 @@ data class SessionState(
     var vibe: VibeState,
 )
 
+/** Player vibe-chip readout (TS `mindbeat.sessionReadout`); cold is honest 0/0. */
+data class SessionReadout(
+    val vibe: String,
+    val energy: Double,
+    val listens: Int,
+)
+
 data class StormProtocol(
     val active: Boolean,
     val avoidArtists: Set<String>,

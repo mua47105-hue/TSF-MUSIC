@@ -6,6 +6,29 @@ import kotlinx.coroutines.flow.StateFlow
 /** Focus Mode phase projected from the :core:audio FocusMode engine (D36). */
 enum class PlayerFocusPhase { FOCUS, BREAK }
 
+/** Live session vibe readout shown by the player strip. */
+data class PlayerVibe(
+    val vibe: String = "WARMUP",
+    val energy: Double = 0.0,
+    val listens: Int = 0,
+)
+
+/** Wire vibe states → listener-facing broadsheet labels (Task 28). */
+object PlayerVibeSpec {
+    val LABELS: Map<String, String> = mapOf(
+        "WARMUP" to "WARMING UP",
+        "FLOW" to "IN FLOW",
+        "PEAK" to "PEAK",
+        "WIND_DOWN" to "WINDING DOWN",
+        "SKIP_STORM" to "NOT FEELING IT",
+        "EXPLORING" to "EXPLORING",
+    )
+
+    val COLD: PlayerVibe = PlayerVibe()
+
+    fun label(vibe: String): String = LABELS[vibe] ?: vibe
+}
+
 /**
  * UI-facing player contract owned by :feature:core. Every value is built from
  * stable :core:model types (`Track`), so screens stay decoupled from the audio
@@ -76,4 +99,10 @@ interface PlayerController {
      * a fabricated hash-based number.
      */
     fun energyFor(track: Track): Double? = null
+
+    /**
+     * #107 — live MINDBEAT session readout for the player vibe strip.
+     * Default is the honest cold session (WARMUP / E 0% / 0 listens).
+     */
+    fun sessionReadout(): PlayerVibe = PlayerVibeSpec.COLD
 }

@@ -164,6 +164,15 @@ class TsfMindbeatIntegrationTest {
             "session brain must receive the finished listen",
             facade.brain.state.window.any { it.trackId == seedId },
         )
+        // #107 — production session readout reaches the player controller.
+        val readout = facade.sessionReadout()
+        assertTrue("live readout must count the finished listen", readout.listens >= 1)
+        assertTrue("readout energy must stay normalized", readout.energy in 0.0..1.0)
+        assertEquals(facade.brain.state.vibe.wire, readout.vibe)
+        val controllerReadout = graph.player.sessionReadout()
+        assertEquals(readout.vibe, controllerReadout.vibe)
+        assertEquals(readout.energy, controllerReadout.energy, 1e-9)
+        assertEquals(readout.listens, controllerReadout.listens)
         assertTrue("bandit arms must observe the finished listen", facade.banditSnapshot().isNotEmpty())
         val storedArms = graph.mindbeatRuntime.trustKV.get("banditArms") as? Map<*, *>
         assertTrue("banditArms must persist in TrustKV", !storedArms.isNullOrEmpty())

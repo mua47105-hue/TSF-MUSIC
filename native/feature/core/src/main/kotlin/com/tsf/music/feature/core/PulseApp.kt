@@ -71,9 +71,11 @@ import kotlin.math.roundToInt
 /** Honest in-memory player controller used by the root shell and previews. */
 class InMemoryPlayerController(
     initial: PlayerUiState = PlayerUiState(),
+    initialVibe: PlayerVibe = PlayerVibeSpec.COLD,
 ) : PlayerController {
     private val mutable = MutableStateFlow(initial)
     override val state: StateFlow<PlayerUiState> = mutable
+    var vibeReadout: PlayerVibe = initialVibe
 
     override fun playQueue(tracks: List<Track>, startIndex: Int) {
         if (tracks.isEmpty()) return
@@ -236,6 +238,8 @@ class InMemoryPlayerController(
             mutable.update { it.copy(crossfadeSeconds = seconds) }
         }
     }
+
+    override fun sessionReadout(): PlayerVibe = vibeReadout
 }
 
 /** Deterministic demo catalog drawn from :core:model types only. */
@@ -1130,6 +1134,18 @@ fun PulseApp(
         shellSnapshot.home.copy(favorites = likedTracks)
     }
     val activeShown = uiState.active ?: uiState.optimistic
+    // #107 — live session readout for the player vibe strip; cold stays
+    // WARMUP / E 0% — refreshed on track change and every 20 s (TS parity).
+    var playerVibe by remember(playerController) { mutableStateOf(playerController.sessionReadout()) }
+    LaunchedEffect(playerController, activeShown?.id) {
+        playerVibe = playerController.sessionReadout()
+    }
+    LaunchedEffect(playerController) {
+        while (true) {
+            delay(20_000L)
+            playerVibe = playerController.sessionReadout()
+        }
+    }
     val activeSyncedLines = remember(syncedLyricsByTrack, activeShown?.id) {
         parseLrc(syncedLyricsByTrack[activeShown?.id])
     }
@@ -1311,6 +1327,9 @@ fun PulseApp(
                             syncedLines = activeSyncedLines,
                             memories = activeMemories,
                             bookmarksSec = activeBookmarks,
+                            vibeLabel = PlayerVibeSpec.label(playerVibe.vibe),
+                            vibeEnergy = playerVibe.energy,
+                            vibeListens = playerVibe.listens,
                             onBack = ::close,
                             shareHost = shareHost,
                             onCast = {},
