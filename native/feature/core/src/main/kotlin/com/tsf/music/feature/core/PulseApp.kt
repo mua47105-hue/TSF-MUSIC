@@ -143,7 +143,7 @@ class InMemoryPlayerController(
 
     override fun toggleShuffle() = mutable.update { it.copy(shuffle = !it.shuffle) }
 
-    override fun toggleRepeatOne() = mutable.update { it.copy(repeatOne = !it.repeatOne) }
+    override fun cycleRepeat() = mutable.update { it.copy(repeatMode = it.repeatMode.next()) }
 
     override fun removeFromQueue(trackId: String) {
         mutable.update { s ->

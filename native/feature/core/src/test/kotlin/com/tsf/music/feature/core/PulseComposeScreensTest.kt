@@ -9,6 +9,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertWidthIsEqualTo
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -457,6 +459,49 @@ class PulseComposeScreensTest {
         assertEquals(null, controller.state.value.focusPhase)
         assertEquals(null, controller.state.value.focusEndAtMs)
         composeRule.onNodeWithTag("player-content").assertExists()
+    }
+
+    @Test
+    fun playerRepeatControlCyclesThreeStatesAndShowsDotOnlyForTrack() {
+        val tracks = listOf(testTrack("r1", title = "Repeat One"))
+        val controller = InMemoryPlayerController(
+            PlayerUiState(
+                queue = tracks,
+                active = tracks.first(),
+                isPlaying = true,
+                durationMs = 180_000L,
+            ),
+        )
+        setScreen(width = 360.dp, height = 1300.dp) {
+            val state by controller.state.collectAsState()
+            PlayerScreen(
+                controller = controller,
+                state = state,
+                reduceMotion = true,
+                shareArtworkLoader = testArtworkLoader,
+            )
+        }
+
+        composeRule.onNodeWithTag(PulseTestTags.PLAYER_REPEAT).assertIsNotSelected()
+        composeRule.onNodeWithTag(PulseTestTags.PLAYER_REPEAT_DOT).assertDoesNotExist()
+
+        composeRule.onNodeWithTag(PulseTestTags.PLAYER_REPEAT).performClick()
+        composeRule.waitForIdle()
+        assertEquals(PlayerRepeatMode.QUEUE, controller.state.value.repeatMode)
+        composeRule.onNodeWithTag(PulseTestTags.PLAYER_REPEAT).assertIsSelected()
+        composeRule.onNodeWithTag(PulseTestTags.PLAYER_REPEAT_DOT).assertDoesNotExist()
+
+        composeRule.onNodeWithTag(PulseTestTags.PLAYER_REPEAT).performClick()
+        composeRule.waitForIdle()
+        assertEquals(PlayerRepeatMode.TRACK, controller.state.value.repeatMode)
+        composeRule.onNodeWithTag(PulseTestTags.PLAYER_REPEAT).assertIsSelected()
+        composeRule.onNodeWithTag(PulseTestTags.PLAYER_REPEAT_DOT).assertExists()
+
+        composeRule.onNodeWithTag(PulseTestTags.PLAYER_REPEAT).performClick()
+        composeRule.waitForIdle()
+        assertEquals(PlayerRepeatMode.OFF, controller.state.value.repeatMode)
+        composeRule.onNodeWithTag(PulseTestTags.PLAYER_REPEAT).assertIsNotSelected()
+        composeRule.onNodeWithTag(PulseTestTags.PLAYER_REPEAT_DOT).assertDoesNotExist()
     }
 
     @Test

@@ -6,6 +6,26 @@ import kotlinx.coroutines.flow.StateFlow
 /** Focus Mode phase projected from the :core:audio FocusMode engine (D36). */
 enum class PlayerFocusPhase { FOCUS, BREAK }
 
+/**
+ * F24 — player repeat cycle mirrors the shipped TS `off → queue → track → off`
+ * order (`src/player/PlayerProvider.tsx`). `QUEUE` is repeat-all; `TRACK` also
+ * renders the repeat-one dot.
+ */
+enum class PlayerRepeatMode {
+    OFF,
+    QUEUE,
+    TRACK;
+
+    fun next(): PlayerRepeatMode = when (this) {
+        OFF -> QUEUE
+        QUEUE -> TRACK
+        TRACK -> OFF
+    }
+
+    val active: Boolean get() = this != OFF
+    val isRepeatOne: Boolean get() = this == TRACK
+}
+
 /** Live session vibe readout shown by the player strip. */
 data class PlayerVibe(
     val vibe: String = "WARMUP",
@@ -44,7 +64,7 @@ data class PlayerUiState(
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
     val shuffle: Boolean = false,
-    val repeatOne: Boolean = false,
+    val repeatMode: PlayerRepeatMode = PlayerRepeatMode.OFF,
     val smartShuffle: Boolean = false,
     val autoplay: Boolean = true,
     val smartVolume: Boolean = false,
@@ -57,7 +77,10 @@ data class PlayerUiState(
     val focusFading: Boolean = false,
     val playbackRate: Double = 1.0,
     val crossfadeSeconds: Int = 0,
-)
+) {
+    /** F24 compatibility projection: the dot shows only for repeat-one (`TRACK`). */
+    val repeatOne: Boolean get() = repeatMode.isRepeatOne
+}
 
 interface PlayerController {
     val state: StateFlow<PlayerUiState>
@@ -69,7 +92,7 @@ interface PlayerController {
     fun seekTo(positionMs: Long)
     fun toggleLike(track: Track)
     fun toggleShuffle()
-    fun toggleRepeatOne()
+    fun cycleRepeat()
     fun removeFromQueue(trackId: String)
     fun setSmartShuffle(enabled: Boolean)
     fun setAutoplay(enabled: Boolean)

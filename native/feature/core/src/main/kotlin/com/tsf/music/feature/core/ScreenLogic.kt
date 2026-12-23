@@ -25,6 +25,8 @@ object PulseTestTags {
     const val PLAYER_PREV = "player-prev"
     const val PLAYER_TOGGLE = "player-toggle"
     const val PLAYER_NEXT = "player-next"
+    const val PLAYER_REPEAT = "player-repeat"
+    const val PLAYER_REPEAT_DOT = "player-repeat-dot"
     const val PROGRESS_BAR = "progress-bar"
     const val SONG_STORY_LINE = "song-story-line"
     const val MEMORY_CHIP = "memory-chip"

@@ -14,6 +14,7 @@ import com.tsf.music.core.model.Track
 import com.tsf.music.core.network.NetworkRuntime
 import com.tsf.music.feature.core.PlayerController
 import com.tsf.music.feature.core.PlayerFocusPhase
+import com.tsf.music.feature.core.PlayerRepeatMode
 import com.tsf.music.feature.core.PlayerUiState
 import com.tsf.music.feature.core.PlayerVibe
 import kotlinx.coroutines.CancellationException
@@ -94,7 +95,11 @@ class TsfPlayerController(
             positionMs = latestProgress,
             durationMs = latestDuration,
             shuffle = s.shuffle,
-            repeatOne = s.repeat == RepeatMode.TRACK,
+            repeatMode = when (s.repeat) {
+                RepeatMode.OFF -> PlayerRepeatMode.OFF
+                RepeatMode.QUEUE -> PlayerRepeatMode.QUEUE
+                RepeatMode.TRACK -> PlayerRepeatMode.TRACK
+            },
             smartShuffle = s.smartShuffle,
             autoplay = autoplayOverride.value ?: s.autoplay,
             smartVolume = smartVolume.isActive,
@@ -161,15 +166,8 @@ class TsfPlayerController(
         launchAudio("shuffle") { audio.setShuffle(!audio.state.value.shuffle) }
     }
 
-    override fun toggleRepeatOne() {
-        launchAudio("repeat") {
-            val target = if (audio.state.value.repeat == RepeatMode.TRACK) RepeatMode.OFF else RepeatMode.TRACK
-            var guard = 0
-            while (audio.state.value.repeat != target && guard < 3) {
-                audio.cycleRepeat()
-                guard += 1
-            }
-        }
+    override fun cycleRepeat() {
+        launchAudio("repeat") { audio.cycleRepeat() }
     }
 
     override fun removeFromQueue(trackId: String) {

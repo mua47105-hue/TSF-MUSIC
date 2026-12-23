@@ -52,6 +52,8 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -828,16 +830,18 @@ fun PlayerScreen(
                     Box {
                         PlayerControlButton(
                             glyph = "↻",
-                            onClick = { controller.toggleRepeatOne() },
-                            active = state.repeatOne,
+                            onClick = { controller.cycleRepeat() },
+                            active = state.repeatMode.active,
+                            modifier = Modifier.testTag(PulseTestTags.PLAYER_REPEAT),
                         )
-                        if (state.repeatOne) {
+                        if (state.repeatMode.isRepeatOne) {
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.BottomEnd)
                                     .offset(x = 2.dp, y = 2.dp)
                                     .size(7.dp)
-                                    .background(PulseColors.orange),
+                                    .background(PulseColors.orange)
+                                    .testTag(PulseTestTags.PLAYER_REPEAT_DOT),
                             )
                         }
                     }
@@ -1229,6 +1233,7 @@ private fun PlayerControlButton(
         shadow = 0.dp,
         pressOffset = 1.dp,
         modifier = modifier
+            .semantics { selected = active }
             .size(PlayerSpec.SMALL_BUTTON_DP.dp)
             .border(1.5.dp, PulseColors.ink)
             .background(if (active) PulseColors.acid else PulseColors.paper),

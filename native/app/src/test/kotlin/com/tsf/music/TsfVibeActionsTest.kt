@@ -160,7 +160,7 @@ class TsfVibeActionsTest {
         override fun seekTo(positionMs: Long) = Unit
         override fun toggleLike(track: Track) = Unit
         override fun toggleShuffle() = Unit
-        override fun toggleRepeatOne() = Unit
+        override fun cycleRepeat() = Unit
         override fun removeFromQueue(trackId: String) = Unit
         override fun setSmartShuffle(enabled: Boolean) = Unit
         override fun setAutoplay(enabled: Boolean) = Unit
