@@ -1,7 +1,7 @@
 # What's Not Built — TSF Music Native Android Port (`v6.0.0`)
 
 <!-- TELEMETRY:START -->
-### Live CI Telemetry (`2026-12-23 20:02 UTC`)
+### Live CI Telemetry (`2026-12-24 00:16 UTC`)
 - **Verified Invariants (from real JUnit XML):** `220 / 220` [████████████] 100%
 - **Slice Coverage:** `A:47/47` · `B:27/27` · `C:50/50` · `D:44/44` · `E:12/12` · `F:32/32` · `G:8/8`
 - **JUnit Suite:** `873 passed` / `873 total` (`0 failed`, `0 skipped` across 165 XML reports)
@@ -38,6 +38,13 @@ Verified on clean code tree (code HEAD `759783c`): `cd native && ./gradlew testD
 
 - **#121 (`759783c`):** `PlayerRepeatMode` (`OFF → QUEUE → TRACK → OFF`) exposed through `PlayerUiState.repeatMode`/`PlayerController.cycleRepeat()`; `TsfPlayerController` forwards one real `:core:audio` `cycleRepeat()` step per tap and publishes all three states; `PlayerScreen` marks QUEUE and TRACK active with the 7dp dot only for TRACK (`player-repeat`/`player-repeat-dot`, selected semantics). Locked by `TsfRepeatModeIntegrationTest` (controller + engine apply order), `PlayerLogicLockTest`, and `PulseComposeScreensTest.playerRepeatControlCyclesThreeStatesAndShowsDotOnlyForTrack`.
 - **Remaining open:** #116/#117/#119/#120 P1 (`lane:ui-core`), #102–#105/#108 P2 (`lane:ui-ai`/`lane:ui-core`), integration P2 #56/#57/#77/#118; no open `lane:contract-request`.
+
+### Wave 7 #122 integration test determinism milestone (`2026-12-24 00:16 UTC`, 873 green tests)
+
+Verified on clean code tree (code HEAD `4d91f3d`): `cd native && ./gradlew testDebugUnitTest assembleDebug --no-daemon` → BUILD SUCCESSFUL (1m 58s, 343 actionable tasks: 222 executed, 121 up-to-date), **873 passed / 873 total** (0 failed, 0 skipped across 165 XML reports), and `python3 .github/scripts/verify_invariants.py` → exit 0 / PASS (0 stubs, 0 forbidden RNG). Telemetry is **220 / 220** (`A:47/47` · `B:27/27` · `C:50/50` · `D:44/44` · `E:12/12` · `F:32/32` · `G:8/8`; `REVERTED_IDS=set()`); debug APK `native/app/build/outputs/apk/debug/app-debug.apk` 24,868,164 bytes (00:09Z). No `.github/workflows/*`, `main/`, or RN edits.
+
+- **#122 (`4d91f3d`):** `TsfApp` taste reset now runs the blocking `Mindbeat.resetProfile()` SQLite/KV work and onboarding/trust key removals inside `withContext(Dispatchers.IO)` before refreshing Taste/Wire state on Main; `TsfTasteIntegrationTest.awaitCondition` polls against a monotonic 30s deadline instead of an 8s wall-clock deadline. Locked by the full shipped `TsfTasteIntegrationTest` run: 2/2 green in 1.227s (reset test 0.804s vs 6.205s isolated before the fix).
+- **Remaining open:** #116/#117/#119/#120/#123 P1 (`lane:ui-core`), #102–#105/#108 P2 (`lane:ui-ai`/`lane:ui-core`), integration P2 #56/#57/#77/#118; no open `lane:contract-request`.
 
 ### Wave 7 integration audit fixes #115/#110/#111/#112/#107/#106/#114/#113/#109 milestone (`2026-12-23 14:15 UTC`, 871 green tests)
 
