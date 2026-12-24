@@ -74,9 +74,12 @@ class TsfTasteIntegrationTest {
         File(app.filesDir, "mindbeat.db-shm").delete()
     }
 
-    private fun awaitCondition(timeoutMs: Long = 8000, condition: () -> Boolean) {
-        val deadline = System.currentTimeMillis() + timeoutMs
-        while (!condition() && System.currentTimeMillis() < deadline) {
+    // #122: async SQLite/KV work runs on real threads, so its completion is
+    // polled against a monotonic deadline with realistic headroom for the
+    // full parallel Gradle gate (isolated runtime ≈6s; 30s avoids flakes).
+    private fun awaitCondition(timeoutMs: Long = 30_000, condition: () -> Boolean) {
+        val deadlineNs = System.nanoTime() + timeoutMs * 1_000_000L
+        while (!condition() && System.nanoTime() < deadlineNs) {
             compose.mainClock.advanceTimeBy(100L)
             compose.waitForIdle()
             Thread.sleep(10L)

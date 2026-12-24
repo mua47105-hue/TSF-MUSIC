@@ -728,15 +728,19 @@ fun TsfApp(
                 onReset = {
                     scope.launch {
                         try {
-                            runtime.mindbeat.mindbeat.resetProfile()
-                            store.removeRaw(OnboardingSpec.DONE_KEY)
-                            store.removeRaw(OnboardingSpec.PROGRESS_KEY)
-                            store.removeRaw(OnboardingSpec.KV_SEEDS_KEY)
-                            store.removeRaw(OnboardingSpec.KV_GENRES_KEY)
-                            store.removeRaw(OnboardingSpec.KV_USER_NAME_KEY)
-                            store.removeRaw(OnboardingSpec.USER_NAME_KEY)
-                            store.removeRaw("${StoreTrustKV.PREFIX}onboardingDone")
-                            store.removeRaw("${StoreTrustKV.PREFIX}userName")
+                            // #122: resetProfile() runs blocking SQLite deletes
+                            // and KV writes; keep them off the main dispatcher.
+                            withContext(Dispatchers.IO) {
+                                runtime.mindbeat.mindbeat.resetProfile()
+                                store.removeRaw(OnboardingSpec.DONE_KEY)
+                                store.removeRaw(OnboardingSpec.PROGRESS_KEY)
+                                store.removeRaw(OnboardingSpec.KV_SEEDS_KEY)
+                                store.removeRaw(OnboardingSpec.KV_GENRES_KEY)
+                                store.removeRaw(OnboardingSpec.KV_USER_NAME_KEY)
+                                store.removeRaw(OnboardingSpec.USER_NAME_KEY)
+                                store.removeRaw("${StoreTrustKV.PREFIX}onboardingDone")
+                                store.removeRaw("${StoreTrustKV.PREFIX}userName")
+                            }
                             refreshTasteNow()
                             refreshWireSoundNow()
                         } catch (c: CancellationException) {
