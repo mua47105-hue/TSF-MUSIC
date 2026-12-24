@@ -32,6 +32,13 @@ Canonical docs: `docs/native-port/WAVE0-REPORT.md` · `docs/native-port/PORT_PLA
 
 ---
 
+### Wave 7 #56 lyric-mood calibration wiring milestone (`2026-12-24 08:48 UTC`, 874 green tests)
+
+Verified on clean code tree (code HEAD `8f17d1a`): `cd native && ./gradlew testDebugUnitTest assembleDebug --no-daemon` → BUILD SUCCESSFUL (2m 18s, 343 actionable tasks: 196 executed, 147 up-to-date), **874 passed / 874 total** (0 failed, 0 skipped across 165 XML reports), and `python3 .github/scripts/verify_invariants.py` → exit 0 / PASS (0 stubs, 0 forbidden RNG). Telemetry is **220 / 220** (`A:47/47` · `B:27/27` · `C:50/50` · `D:44/44` · `E:12/12` · `F:32/32` · `G:8/8`; `REVERTED_IDS=set()`); debug APK `native/app/build/outputs/apk/debug/app-debug.apk` 24,868,164 bytes (08:48Z). No `.github/workflows/*`, `main/`, or RN edits.
+
+- **#56 (`8f17d1a`):** `TsfApp` now calls `Mindbeat.noteLyricsFetched(track.title, track.artist, lrc)` on `Dispatchers.IO` after the shipped player fetches non-blank synced lyrics (cancellation rethrown, failures logged via `bestEffortFailure`), and `LyricMoodCache` guards its map across hydrate/put/get/snapshot/size/trim/reset for the off-main write. Existing `TsfMindbeatRuntime` `StoreLyricMoodKV` + `warmHeavyTables` hydrate/provider install are now reachable from production; locked by `TsfWiringIntegrationTest.shippedPlayerScoresFetchedLyricsIntoPersistedMoodCacheC33` (persisted `tsf.mindbeat.trust.v1.lyricMoodCache`, bounded delta, valence shift with byte-identical energy, no per-track lyric KV).
+- **Remaining open:** lane-owned P1 #116/#117/#119/#120/#123/#124 (`lane:ui-core`), lane P2 #102–#105/#108/#125, integration P2 #126/#118/#77/#57; no open `lane:contract-request`.
+
 ### Wave 7 #121 P1 repeat-cycle milestone (`2026-12-23 20:05 UTC`, 873 green tests)
 
 Verified on clean code tree (code HEAD `759783c`): `cd native && ./gradlew testDebugUnitTest assembleDebug --no-daemon` → BUILD SUCCESSFUL (4m 05s, 343 actionable tasks: 182 executed, 161 up-to-date), **873 passed / 873 total** (0 failed, 0 skipped across 165 XML reports), and `python3 .github/scripts/verify_invariants.py --update-dashboard` → exit 0 / PASS (0 stubs, 0 forbidden RNG). Telemetry is **220 / 220** (`A:47/47` · `B:27/27` · `C:50/50` · `D:44/44` · `E:12/12` · `F:32/32` · `G:8/8`; `REVERTED_IDS=set()`); debug APK `native/app/build/outputs/apk/debug/app-debug.apk` 24,868,164 bytes (20:01Z). No `.github/workflows/*`, `main/`, or RN edits.
