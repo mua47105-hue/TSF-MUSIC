@@ -6,8 +6,10 @@ import com.tsf.music.core.model.recordingKey
 import com.tsf.music.core.model.reconcileRecordings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.JsonArray
@@ -113,66 +115,89 @@ fun setPoTokenProvider(fn: (suspend () -> YtPoTokenPair?)?) {
 @Volatile private var sessionVisitorAt: Long = 0L
 private const val SESSION_TTL_MS = 3L * 60L * 60L * 1000L
 private val netScope = CoroutineScope(Dispatchers.Default)
-@Volatile private var sessionInFlight: Deferred<String>? = null
+private val sessionLock = Any()
+private var sessionInFlight: Deferred<String>? = null
+/** Bumped on reset; a fetch started before reset must not repopulate the session. */
+private var sessionGeneration: Long = 0L
 
 private suspend fun ensureSession(): String {
     val now = NetworkRuntime.nowMs()
-    val current = sessionVisitorData
-    if (!current.isNullOrEmpty() && now - sessionVisitorAt < SESSION_TTL_MS) return current
-    sessionInFlight?.let { return it.await() }
-    val deferred = netScope.async {
-        try {
-            val body = buildJsonObject {
-                put(
-                    "context",
-                    buildJsonObject {
-                        val client = linkedMapOf<String, JsonElement>()
-                        client["clientName"] = JsonPrimitive(YT_CLIENTS[0].clientName)
-                        client["clientVersion"] = JsonPrimitive(YT_CLIENTS[0].clientVersion)
-                        client["hl"] = JsonPrimitive(HL)
-                        client["gl"] = JsonPrimitive(GL)
-                        YT_CLIENTS[0].extraContext?.forEach { (k, v) -> client[k] = v }
-                        put("client", JsonObject(client))
-                    },
-                )
-            }
-            val res = fetchWithTimeout(
-                "${NetworkRuntime.youtubeiBase}/visitor_id?prettyPrint=false",
-                FetchInit(
-                    method = "POST",
-                    headers = mapOf(
-                        "Content-Type" to "application/json",
-                        "User-Agent" to YT_CLIENTS[0].userAgent,
-                        "X-Goog-Api-Format-Version" to "2",
+    val deferred: Deferred<String> = synchronized(sessionLock) {
+        val current = sessionVisitorData
+        if (!current.isNullOrEmpty() && now - sessionVisitorAt < SESSION_TTL_MS) return current
+        sessionInFlight?.let { return@synchronized it }
+        val generation = sessionGeneration
+        netScope.async(start = CoroutineStart.LAZY) {
+            var fetched = ""
+            try {
+                val body = buildJsonObject {
+                    put(
+                        "context",
+                        buildJsonObject {
+                            val client = linkedMapOf<String, JsonElement>()
+                            client["clientName"] = JsonPrimitive(YT_CLIENTS[0].clientName)
+                            client["clientVersion"] = JsonPrimitive(YT_CLIENTS[0].clientVersion)
+                            client["hl"] = JsonPrimitive(HL)
+                            client["gl"] = JsonPrimitive(GL)
+                            YT_CLIENTS[0].extraContext?.forEach { (k, v) -> client[k] = v }
+                            put("client", JsonObject(client))
+                        },
+                    )
+                }
+                val res = fetchWithTimeout(
+                    "${NetworkRuntime.youtubeiBase}/visitor_id?prettyPrint=false",
+                    FetchInit(
+                        method = "POST",
+                        headers = mapOf(
+                            "Content-Type" to "application/json",
+                            "User-Agent" to YT_CLIENTS[0].userAgent,
+                            "X-Goog-Api-Format-Version" to "2",
+                        ),
+                        body = body.toString(),
                     ),
-                    body = body.toString(),
-                ),
-                FetchWithTimeoutOptions(fetchImpl = ytFetch()),
-            )
-            val j = res.json() as? JsonObject
-            val v = j?.obj("responseContext")?.str("visitorData") ?: ""
-            if (v.isNotEmpty()) {
-                sessionVisitorData = v
-                sessionVisitorAt = now
+                    FetchWithTimeoutOptions(fetchImpl = ytFetch()),
+                )
+                val j = res.json() as? JsonObject
+                val v = j?.obj("responseContext")?.str("visitorData") ?: ""
+                if (v.isNotEmpty()) {
+                    fetched = v
+                    synchronized(sessionLock) {
+                        if (sessionGeneration == generation) {
+                            sessionVisitorData = v
+                            sessionVisitorAt = now
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                // Offline: proceed without a visitor; rungs handle it, but the
+                // failure is reported rather than silently swallowed (G8).
+                NetworkRuntime.bestEffortFailure("youtube.visitor", t)
+            } finally {
+                val self = coroutineContext[Job]
+                synchronized(sessionLock) {
+                    if (sessionInFlight === self) sessionInFlight = null
+                }
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (t: Throwable) {
-            // Offline: proceed without a visitor; rungs handle it, but the
-            // failure is reported rather than silently swallowed (G8).
-            NetworkRuntime.bestEffortFailure("youtube.visitor", t)
+            fetched.ifEmpty { sessionVisitorData ?: "" }
+        }.also { started ->
+            sessionInFlight = started
+            started.start()
         }
-        sessionVisitorData ?: ""
     }
-    sessionInFlight = deferred
     return deferred.await()
 }
 
 fun peekYtVisitorData(): String = sessionVisitorData ?: ""
 
 fun resetYtSession() {
-    sessionVisitorData = null
-    sessionVisitorAt = 0L
+    synchronized(sessionLock) {
+        sessionVisitorData = null
+        sessionVisitorAt = 0L
+        sessionGeneration += 1L
+        sessionInFlight = null
+    }
 }
 
 // ── kill switch ──
