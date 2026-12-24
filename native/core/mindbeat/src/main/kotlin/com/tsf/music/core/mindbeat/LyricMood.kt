@@ -154,6 +154,7 @@ class LyricMoodCache(
     private val capacity: Int = LyricMoodConfig.CACHE_CAP,
 ) {
     private val entries = LinkedHashMap<String, Double>()
+    private val lock = Any()
     private var hydrated = false
 
     @Volatile
@@ -162,21 +163,28 @@ class LyricMoodCache(
     @Volatile
     private var persistError: Throwable? = null
 
-    val size: Int get() = entries.size
+    val size: Int get() = synchronized(lock) { entries.size }
 
-    fun get(recordingKey: String): Double? = entries[recordingKey]
+    fun get(recordingKey: String): Double? = synchronized(lock) { entries[recordingKey] }
 
-    fun snapshot(): Map<String, Double> = LinkedHashMap(entries)
+    fun snapshot(): Map<String, Double> = synchronized(lock) { LinkedHashMap(entries) }
 
     suspend fun hydrate() {
-        if (hydrated) return
-        hydrated = true
-        val store = kv ?: return
+        val store = kv
+        val shouldLoad = synchronized(lock) {
+            if (hydrated) false else {
+                hydrated = true
+                store != null
+            }
+        }
+        if (!shouldLoad || store == null) return
         try {
             val stored = store.get(LYRIC_MOOD_KV_KEY)
             if (stored != null) {
-                for ((key, value) in stored) {
-                    if (value.isFinite()) entries[key] = value
+                synchronized(lock) {
+                    for ((key, value) in stored) {
+                        if (value.isFinite()) entries[key] = value
+                    }
                 }
             }
         } catch (e: CancellationException) {
@@ -189,9 +197,11 @@ class LyricMoodCache(
     /** Cache one delta; returns false when the key/delta is invalid. */
     fun put(recordingKey: String, delta: Double): Boolean {
         if (recordingKey.isEmpty() || !delta.isFinite()) return false
-        entries.remove(recordingKey)
-        entries[recordingKey] = delta
-        trim()
+        synchronized(lock) {
+            entries.remove(recordingKey)
+            entries[recordingKey] = delta
+            trimLocked()
+        }
         return true
     }
 
@@ -212,9 +222,12 @@ class LyricMoodCache(
         put(key, delta)
         // Persist a full rewrite of the capped map (≤1000 floats), rounded.
         val store = kv ?: return delta
-        val out = LinkedHashMap<String, Double>(entries.size)
-        for ((k, v) in entries) {
-            out[k] = Math.round(v * 1000.0) / 1000.0
+        val out = synchronized(lock) {
+            val snapshot = LinkedHashMap<String, Double>(entries.size)
+            for ((k, v) in entries) {
+                snapshot[k] = Math.round(v * 1000.0) / 1000.0
+            }
+            snapshot
         }
         try {
             store.set(LYRIC_MOOD_KV_KEY, out)
@@ -226,7 +239,7 @@ class LyricMoodCache(
         return delta
     }
 
-    private fun trim() {
+    private fun trimLocked() {
         while (entries.size > capacity) {
             val oldest = entries.keys.iterator()
             if (!oldest.hasNext()) break
@@ -240,9 +253,11 @@ class LyricMoodCache(
     fun persistFailure(): Throwable? = persistError
 
     fun resetForTests() {
-        entries.clear()
-        hydrated = false
-        loadError = null
-        persistError = null
+        synchronized(lock) {
+            entries.clear()
+            hydrated = false
+            loadError = null
+            persistError = null
+        }
     }
 }

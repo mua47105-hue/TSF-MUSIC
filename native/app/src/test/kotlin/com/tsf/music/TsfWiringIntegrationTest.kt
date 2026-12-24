@@ -551,6 +551,72 @@ class TsfWiringIntegrationTest {
     }
 
     @Test
+    fun shippedPlayerScoresFetchedLyricsIntoPersistedMoodCacheC33() {
+        val app = RuntimeEnvironment.getApplication()
+        val runtime = TsfContainer.init(app)
+        markOverlaysDone(runtime)
+        val mindbeat = runtime.mindbeat.mindbeat
+        // Production audio boot runs the warm pass that hydrates the cache,
+        // installs the lyric-delta provider, and rebuilds the profile.
+        runBlocking {
+            runtime.mindbeat.init()
+            mindbeat.warmHeavyTables()
+        }
+        val title = "Bright Mood Track"
+        val artist = "Mood Singer"
+        val recordingKey = "bright mood track|mood singer"
+        val before = mindbeat.featuresForTrack(artist, title, null)
+
+        val lyricsLine = "love joy light beautiful wonderful happy sunshine smile"
+        NetworkRuntime.fetchImpl = FetchFn { url, _, _ ->
+            if (url.contains("lrclib.net")) {
+                fetchedLyrics.incrementAndGet()
+                FetchResponse(
+                    200,
+                    """[{"trackName":"$title","artistName":"$artist","plainLyrics":"$lyricsLine","syncedLyrics":"[00:01.00]$lyricsLine"}]""",
+                )
+            } else {
+                FetchResponse(200, "{}")
+            }
+        }
+        val track = Track(
+            id = "lyric-mood-track-1",
+            title = title,
+            artist = artist,
+            artwork = "",
+            duration = 210.0,
+            source = TrackSource.SAAVN,
+        )
+        val fake = RecordingController(
+            PlayerUiState(
+                queue = listOf(track),
+                active = track,
+                isPlaying = true,
+                positionMs = 1200L,
+                durationMs = 210_000L,
+            ),
+        )
+        compose.setContent { TsfApp(controllerOverride = fake) }
+        val moodKey = "tsf.mindbeat.trust.v1.lyricMoodCache"
+        awaitCondition {
+            runCatching { compose.onNodeWithTag("mini-player").assertExists() }.isSuccess &&
+                fetchedLyrics.get() == 1 &&
+                runtime.store.getRaw(moodKey) != null &&
+                mindbeat.lyricMoodCache.get(recordingKey) != null
+        }
+        assertEquals(1, fetchedLyrics.get())
+        val delta = mindbeat.lyricMoodCache.get(recordingKey)!!
+        assertTrue("bounded C33 delta", kotlin.math.abs(delta) <= 0.25 + 1e-9)
+        val persisted = runtime.store.getRaw(moodKey)!!
+        assertTrue("persisted map carries the recording key", persisted.contains(recordingKey))
+        assertNull("no per-track lyric KV persistence", runtime.store.getRaw("tsf.lyrics.synced.v1.${track.id}"))
+
+        val after = mindbeat.featuresForTrack(artist, title, null)
+        assertEquals("energy must stay identical (C33)", before.energy, after.energy, 1e-9)
+        assertTrue("valence shifts by the lyric-mood delta", after.valence != before.valence)
+    }
+
+    @Test
     fun shippedBlendSaveShowsBusyStateAndKeepsCodeOnFailure() {
         val app = RuntimeEnvironment.getApplication()
         val runtime = TsfContainer.init(app)

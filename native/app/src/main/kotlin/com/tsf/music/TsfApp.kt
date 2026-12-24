@@ -412,6 +412,17 @@ fun TsfApp(
         val lrc = loadSyncedLyricsForTrack(track)
         if (!lrc.isNullOrBlank()) {
             syncedLyricsByTrack = putSyncedLyricsBounded(syncedLyricsByTrack, track.id, lrc)
+            // C33 (#56): score fetched lyrics into the persisted LRU-1000
+            // cache off the main thread; failures never block SingAlong.
+            try {
+                withContext(Dispatchers.IO) {
+                    runtime.mindbeat.mindbeat.noteLyricsFetched(track.title, track.artist, lrc)
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                NetworkRuntime.bestEffortFailure("app.lyrics.mood", t)
+            }
         }
     }
 
