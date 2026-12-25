@@ -183,6 +183,9 @@ class TsfAudioGraph(
             val prefs = app.getSharedPreferences("tsf.store.v1", Context.MODE_PRIVATE)
             val rawKv: RawKeyValueStore = PrefsRawKeyValueStore(prefs)
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+            // #132: prewarm/range resolution runs off Main so artwork/range
+            // network reads never hit NetworkOnMainThreadException or block UI.
+            val prewarmScope = CoroutineScope(scope.coroutineContext + Dispatchers.IO)
             // #37 — one engine per process, shared with the MediaSessionService.
             val engine = PlaybackEngineGraph.acquireEngine(app)
             val resolver = NetworkPlaybackResolver()
@@ -196,12 +199,14 @@ class TsfAudioGraph(
                 dataSaverActive = dataSaver,
                 networkKind = networkKind,
                 rangeFetcher = HttpRangeFetcher,
+                scope = prewarmScope,
             )
             val networkState = NetworkKindState(fetch = { networkKind() })
             val imagePrewarm = ImagePrewarmManager(
                 dataSaverActive = dataSaver,
                 networkState = networkState,
                 prefetcher = HttpImagePrefetcher,
+                scope = prewarmScope,
             )
             val bus = VolumeBus { volume -> engine.applyBusVolume(volume) }
             val smartVolume = SmartVolumeController(

@@ -1,6 +1,7 @@
 package com.tsf.music.core.audio
 
 import com.tsf.music.core.model.Track
+import com.tsf.music.core.network.NetworkRuntime
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -59,10 +60,10 @@ class NetworkKindState(
     private val fetch: (suspend () -> NetworkKind?)? = null,
     private val now: () -> Long = { System.currentTimeMillis() },
 ) {
-    private var cached: NetworkKind = NetworkKind.UNKNOWN
-    private var injected: NetworkKind? = null
-    private var moduleFailed: Boolean = false
-    private var lastRefreshAt: Long = 0L
+    @Volatile private var cached: NetworkKind = NetworkKind.UNKNOWN
+    @Volatile private var injected: NetworkKind? = null
+    @Volatile private var moduleFailed: Boolean = false
+    @Volatile private var lastRefreshAt: Long = 0L
 
     fun current(): NetworkKind = injected ?: cached
 
@@ -107,10 +108,12 @@ class ImagePrewarmManager(
     private val networkState: NetworkKindState = NetworkKindState(),
     private val prefetcher: ImagePrefetcher? = null,
     private val now: () -> Long = { System.currentTimeMillis() },
-    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined),
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
 ) {
     private var injectedPrefetcher: ImagePrefetcher? = prefetcher
     private val done = LinkedHashMap<String, Long>()
+    private val inFlight = HashSet<String>()
+    private val lock = Any()
     private var primedForId: String = ""
     private var primedFingerprint: String = ""
 
@@ -122,9 +125,9 @@ class ImagePrewarmManager(
         injectedPrefetcher = fn
     }
 
-    fun imagePrewarmSize(): Int = done.size
+    fun imagePrewarmSize(): Int = synchronized(lock) { done.size }
 
-    private fun evictIfNeeded() {
+    private fun evictIfNeededLocked() {
         while (done.size >= ImagePrewarmTuning.CAP) {
             val oldest = done.keys.firstOrNull() ?: break
             done.remove(oldest)
@@ -135,48 +138,80 @@ class ImagePrewarmManager(
      * Warm the next rows' artwork. Fire-and-forget; idempotent inside
      * ttlMs per URI; prime key = (active id, queue fingerprint) so a
      * queue change under the same track clears the warmed set.
+     *
+     * #132: the done window is recorded only after a successful prefetch;
+     * failures are reported through NetworkRuntime.bestEffortFailure and
+     * remain retryable on the next prime. In-flight URIs are deduped so a
+     * rapid re-prime cannot issue a duplicate request.
      */
     fun primeImagePrewarm(queue: List<Track>, activeIndex: Int, nowMs: Long = now()) {
         val active = queue.getOrNull(activeIndex) ?: return
         val fingerprint = queueFingerprintOf(queue)
-        if (active.id == primedForId && fingerprint == primedFingerprint) return
-        val sameTrackNewQueue = active.id == primedForId && fingerprint != primedFingerprint
-        primedForId = active.id
-        primedFingerprint = fingerprint
-        if (sameTrackNewQueue) done.clear()
+        val pre = injectedPrefetcher
+        val uris = imagePrefetchUris(queue, activeIndex, dataSaverActive(), currentNetworkKind())
+        val pending = ArrayList<String>()
+        synchronized(lock) {
+            val sameTrackNewQueue = active.id == primedForId && fingerprint != primedFingerprint
+            primedForId = active.id
+            primedFingerprint = fingerprint
+            if (sameTrackNewQueue) done.clear()
+            for (uri in uris) {
+                val hit = done[uri]
+                if (hit != null) {
+                    if (nowMs - hit <= ImagePrewarmTuning.TTL_MS) continue
+                    done.remove(uri)
+                }
+                if (!inFlight.add(uri)) continue
+                if (pre == null) {
+                    inFlight.remove(uri)
+                    evictIfNeededLocked()
+                    done[uri] = nowMs
+                } else {
+                    pending.add(uri)
+                }
+            }
+        }
         scope.launch {
             try {
                 refreshNetworkKind()
             } catch (t: Throwable) {
                 rethrowCancellation(t)
-                Unit
+                NetworkRuntime.bestEffortFailure("audio.imagePrewarm.networkState", t)
             }
         }
-        val uris = imagePrefetchUris(queue, activeIndex, dataSaverActive(), currentNetworkKind())
-        val pre = injectedPrefetcher
-        for (uri in uris) {
-            val hit = done[uri]
-            if (hit != null) {
-                if (nowMs - hit <= ImagePrewarmTuning.TTL_MS) continue
-                done.remove(uri)
-            }
-            evictIfNeeded()
-            done[uri] = nowMs
-            if (pre != null) {
-                scope.launch {
-                    try {
-                        pre.prefetch(uri)
-                    } catch (t: Throwable) {
-                        rethrowCancellation(t)
-                        false
+        if (pre == null) return
+        for (uri in pending) {
+            scope.launch {
+                val ok = try {
+                    pre.prefetch(uri)
+                } catch (t: Throwable) {
+                    synchronized(lock) { inFlight.remove(uri) }
+                    rethrowCancellation(t)
+                    NetworkRuntime.bestEffortFailure("audio.imagePrewarm.prefetch", t)
+                    return@launch
+                }
+                synchronized(lock) {
+                    inFlight.remove(uri)
+                    if (ok) {
+                        evictIfNeededLocked()
+                        done[uri] = nowMs
                     }
+                }
+                if (!ok) {
+                    NetworkRuntime.bestEffortFailure(
+                        "audio.imagePrewarm.prefetch",
+                        IllegalStateException("image prefetch did not complete for $uri"),
+                    )
                 }
             }
         }
     }
 
     fun resetForTests() {
-        done.clear()
+        synchronized(lock) {
+            done.clear()
+            inFlight.clear()
+        }
         primedForId = ""
         primedFingerprint = ""
         injectedPrefetcher = null

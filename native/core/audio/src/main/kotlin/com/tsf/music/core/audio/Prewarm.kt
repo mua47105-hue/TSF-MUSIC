@@ -2,11 +2,13 @@ package com.tsf.music.core.audio
 
 import com.tsf.music.core.model.Track
 import com.tsf.music.core.model.TrackSource
+import com.tsf.music.core.network.NetworkRuntime
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -95,19 +97,25 @@ data class RangeWarmOptions(
     val now: Long? = null,
 )
 
-/** Real default range fetcher: GET with Range header, body never read. */
+/** Real default range fetcher: GET with Range header, body never read (off-main I/O). */
 object HttpRangeFetcher : RangeFetcher {
     override suspend fun fetch(url: String, bytes: Int) {
-        val conn = URL(url).openConnection() as? HttpURLConnection ?: return
-        val result = runCatching {
-            conn.requestMethod = "GET"
-            conn.setRequestProperty("Range", "bytes=0-${bytes - 1}")
-            conn.connectTimeout = 5_000
-            conn.readTimeout = 5_000
-            conn.responseCode
+        withContext(Dispatchers.IO) {
+            val conn = URL(url).openConnection() as? HttpURLConnection
+                ?: throw IllegalStateException("range prewarm requires an HTTP URL: $url")
+            try {
+                conn.requestMethod = "GET"
+                conn.setRequestProperty("Range", "bytes=0-${bytes - 1}")
+                conn.connectTimeout = 5_000
+                conn.readTimeout = 5_000
+                val code = conn.responseCode
+                if (code !in 200..399) {
+                    throw IllegalStateException("range prewarm HTTP $code for $url")
+                }
+            } finally {
+                runCatching { conn.disconnect() }
+            }
         }
-        result.getOrNull()
-        runCatching { conn.disconnect() }
     }
 }
 
@@ -122,7 +130,7 @@ class PrewarmManager(
     private val networkKind: () -> NetworkKind = { NetworkKind.UNKNOWN },
     private val now: () -> Long = { System.currentTimeMillis() },
     private val rangeFetcher: RangeFetcher = HttpRangeFetcher,
-    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined),
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
 ) {
     private var resolver: PrewarmResolver = defaultResolver
     private var injectedRangeFetcher: RangeFetcher? = null
@@ -140,7 +148,7 @@ class PrewarmManager(
 
     fun prewarmSize(): Int = store.size
 
-    fun rangeWarmSize(): Int = rangeWarmed.size
+    fun rangeWarmSize(): Int = synchronized(rangeWarmed) { rangeWarmed.size }
 
     private fun evictIfNeeded() {
         while (store.size >= PrewarmTuning.CAP) {
@@ -171,6 +179,7 @@ class PrewarmManager(
                     chosenResolver.resolve(t)
                 } catch (t: Throwable) {
                     rethrowCancellation(t)
+                    NetworkRuntime.bestEffortFailure("audio.prewarm.resolve", t)
                     null
                 }
                 deferred.complete(res)
@@ -204,7 +213,7 @@ class PrewarmManager(
         resetPrewarm()
         resolver = defaultResolver
         injectedRangeFetcher = null
-        rangeWarmed.clear()
+        synchronized(rangeWarmed) { rangeWarmed.clear() }
     }
 
     /**
@@ -220,21 +229,25 @@ class PrewarmManager(
         if (net == NetworkKind.NONE) return false
         if (ds) return false
         if (net != NetworkKind.WIFI) return false
-        val prev = rangeWarmed[url]
-        if (prev != null && at - prev < PrewarmTuning.RANGE_TTL_MS) return false
-        while (rangeWarmed.size >= PrewarmTuning.RANGE_CAP) {
-            val oldest = rangeWarmed.keys.firstOrNull() ?: break
-            rangeWarmed.remove(oldest)
+        synchronized(rangeWarmed) {
+            val prev = rangeWarmed[url]
+            if (prev != null && at - prev < PrewarmTuning.RANGE_TTL_MS) return false
+            while (rangeWarmed.size >= PrewarmTuning.RANGE_CAP) {
+                val oldest = rangeWarmed.keys.firstOrNull() ?: break
+                rangeWarmed.remove(oldest)
+            }
+            rangeWarmed[url] = at
         }
-        rangeWarmed[url] = at
         val fetcher = injectedRangeFetcher ?: rangeFetcher
         scope.launch {
             try {
                 fetcher.fetch(url, PrewarmTuning.RANGE_BYTES)
             } catch (t: Throwable) {
+                // #132: report the failed warm and release the single-flight
+                // slot so a later tick can retry instead of waiting out TTL.
+                synchronized(rangeWarmed) { rangeWarmed.remove(url) }
                 rethrowCancellation(t)
-                // a warm miss is worth zero, never negative
-                Unit
+                NetworkRuntime.bestEffortFailure("audio.rangePrewarm.fetch", t)
             }
         }
         return true

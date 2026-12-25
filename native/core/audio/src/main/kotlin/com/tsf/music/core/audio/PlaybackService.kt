@@ -12,6 +12,7 @@ import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.tsf.music.core.model.Track
 import com.tsf.music.core.model.TrackSource
+import com.tsf.music.core.network.NetworkRuntime
 import com.tsf.music.core.network.clearYtCaches
 import com.tsf.music.core.network.currentNetworkKind
 import com.tsf.music.core.network.getSongById
@@ -20,11 +21,13 @@ import com.tsf.music.core.network.resolveStreamUrl
 import com.tsf.music.core.network.ytRefreshStream
 import com.tsf.music.core.network.ytStreamUrlForTrack
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import java.net.HttpURLConnection
 import java.net.URL
@@ -143,17 +146,20 @@ class PrefsDownloadIndex(private val prefs: SharedPreferences) : DownloadIndex {
 object HttpImagePrefetcher : ImagePrefetcher {
     override suspend fun prefetch(uri: String): Boolean {
         if (!uri.startsWith("http://") && !uri.startsWith("https://")) return false
-        val conn = URL(uri).openConnection() as? HttpURLConnection ?: return false
-        return try {
-            conn.requestMethod = "GET"
-            conn.connectTimeout = 5_000
-            conn.readTimeout = 5_000
-            conn.responseCode in 200..399
-        } catch (t: Throwable) {
-            rethrowCancellation(t)
-            false
-        } finally {
-            runCatching { conn.disconnect() }
+        return withContext(Dispatchers.IO) {
+            val conn = URL(uri).openConnection() as? HttpURLConnection ?: return@withContext false
+            try {
+                conn.requestMethod = "GET"
+                conn.connectTimeout = 5_000
+                conn.readTimeout = 5_000
+                conn.responseCode in 200..399
+            } catch (t: Throwable) {
+                rethrowCancellation(t)
+                NetworkRuntime.bestEffortFailure("audio.imagePrewarm.fetch", t)
+                false
+            } finally {
+                runCatching { conn.disconnect() }
+            }
         }
     }
 }
@@ -228,6 +234,9 @@ class PlaybackService : MediaSessionService() {
         val app = applicationContext
         val mainHandler = Handler(Looper.getMainLooper())
         scope = CoroutineScope(SupervisorJob() + HandlerDispatcher(mainHandler))
+        // #132: fire-and-forget prewarm/range work is IO-bound; never run it on
+        // the service's Main HandlerDispatcher.
+        val prewarmScope = CoroutineScope(scope.coroutineContext + Dispatchers.IO)
         // #37 — the service and the in-app playback graph share ONE engine:
         // adopt the app's engine when it exists, otherwise create it here and
         // let the app graph adopt this one. Either order converges on the
@@ -254,6 +263,7 @@ class PlaybackService : MediaSessionService() {
             dataSaverActive = { prefs.tsfBooleanValue("tsf.dataSaver.v1", false) },
             networkKind = { NetworkKind.fromWire(currentNetworkKind()) },
             rangeFetcher = HttpRangeFetcher,
+            scope = prewarmScope,
         )
         val networkState = NetworkKindState(
             fetch = { NetworkKind.fromWire(currentNetworkKind()) },
@@ -262,6 +272,7 @@ class PlaybackService : MediaSessionService() {
             dataSaverActive = { prefs.tsfBooleanValue("tsf.dataSaver.v1", false) },
             networkState = networkState,
             prefetcher = HttpImagePrefetcher,
+            scope = prewarmScope,
         )
         bus = VolumeBus { volume -> engine.applyBusVolume(volume) }
         val smartVolume = SmartVolumeController(

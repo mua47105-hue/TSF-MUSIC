@@ -125,4 +125,25 @@ class TsfAudioPrewarmWiringTest {
         assertEquals(1, fetchCalls.count { it == "freshq" })
         assertNotNull(built.rows[0])
     }
+
+    @Test
+    @DisplayName("#132: shipped audio graph + playback service pass explicit off-main scopes to both prewarm managers")
+    fun shippedPrewarmManagersUseExplicitOffMainScopes() {
+        val root = File(System.getProperty("tsf.app.dir") ?: ".")
+        val graph = File(root, "src/main/kotlin/com/tsf/music/TsfAudioGraph.kt").readText()
+        val service = File(
+            root,
+            "../core/audio/src/main/kotlin/com/tsf/music/core/audio/PlaybackService.kt",
+        ).readText()
+        for ((name, source) in listOf("TsfAudioGraph" to graph, "PlaybackService" to service)) {
+            assertTrue(
+                source.contains("val prewarmScope = CoroutineScope(scope.coroutineContext + Dispatchers.IO)"),
+                "$name must derive an IO prewarm scope from the owned scope",
+            )
+            assertTrue(
+                Regex("scope\\s*=\\s*prewarmScope").findAll(source).count() >= 2,
+                "$name must pass prewarmScope to both PrewarmManager and ImagePrewarmManager",
+            )
+        }
+    }
 }
