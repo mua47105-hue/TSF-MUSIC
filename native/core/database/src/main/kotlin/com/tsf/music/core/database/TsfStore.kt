@@ -3,6 +3,7 @@ package com.tsf.music.core.database
 import com.tsf.music.core.model.Collection
 import com.tsf.music.core.model.DailyMix
 import com.tsf.music.core.model.ListeningStats
+import com.tsf.music.core.model.META_OVERRIDES_CAP
 import com.tsf.music.core.model.PlayCountEntry
 import com.tsf.music.core.model.Playlist
 import com.tsf.music.core.model.TopArtist
@@ -75,6 +76,17 @@ class TsfStore(
             // but here it is observable rather than silent.
             DatabaseRuntime.degraded("store.write.$key", t)
         }
+    }
+
+    // ── Metadata overrides (E4/E10) ────────────────────────────────────
+
+    @Synchronized
+    fun getMetaOverrides(): Map<String, MetaOverride> =
+        normalizeMetaOverrides(read(StoreKeys.META_OVERRIDES, emptyMap()))
+
+    @Synchronized
+    fun saveMetaOverrides(overrides: Map<String, MetaOverride>) {
+        write(StoreKeys.META_OVERRIDES, normalizeMetaOverrides(overrides))
     }
 
     // ── Favorites (cap 500, strip stale streamUrl, lazy genre backfill) ──
@@ -364,6 +376,26 @@ class TsfStore(
 
     @Synchronized
     fun markWhatsNewDismissed() = kv.set(StoreKeys.WHATS_NEW_DISMISSED, "1")
+}
+
+private fun normalizeMetaOverrides(raw: Map<String, MetaOverride>): Map<String, MetaOverride> {
+    if (raw.isEmpty()) return emptyMap()
+    val clean = LinkedHashMap<String, MetaOverride>()
+    for ((key, value) in raw) {
+        val fields = MetaOverrides.sanitizeFields(
+            value.title,
+            value.artist,
+            value.album,
+            value.artwork,
+        ) ?: continue
+        clean[key] = fields.copy(updatedAt = value.updatedAt)
+    }
+    if (clean.size <= META_OVERRIDES_CAP) return clean
+    val kept = LinkedHashMap<String, MetaOverride>()
+    clean.entries.sortedBy { it.value.updatedAt }
+        .drop(clean.size - META_OVERRIDES_CAP)
+        .forEach { kept[it.key] = it.value }
+    return kept
 }
 
 // Verbatim cache shapes from src/storage/store.ts (v5.3.0).

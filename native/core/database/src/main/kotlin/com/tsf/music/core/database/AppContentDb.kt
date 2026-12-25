@@ -7,7 +7,9 @@ import com.tsf.music.core.model.Playlist
 import com.tsf.music.core.model.StoryLimits
 import com.tsf.music.core.model.Track
 import com.tsf.music.core.model.recordingKey
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import java.util.concurrent.CopyOnWriteArraySet
 
 /** E2/E6–E8/E12 — exact appcontent row shapes (no transient stream handle representable). */
 data class SongStory(val recordingKey: String, val text: String, val createdAt: Long, val updatedAt: Long)
@@ -82,6 +84,7 @@ fun sortPlaylistsPinnedFirst(list: List<Playlist>): List<Playlist> {
 }
 
 /** E10 — pure display lens; exactly four whitelisted fields; identity passthrough. */
+@Serializable
 data class MetaOverride(
     val title: String? = null,
     val artist: String? = null,
@@ -94,6 +97,7 @@ object MetaOverrides {
     @Volatile private var cache: Map<String, MetaOverride> = emptyMap()
     @Volatile private var loaded = false
     @Volatile private var writeSeq = 0
+    private val listeners = CopyOnWriteArraySet<(Map<String, MetaOverride>) -> Unit>()
 
     fun init(readAll: () -> Map<String, MetaOverride>) {
         val before = writeSeq
@@ -103,13 +107,36 @@ object MetaOverrides {
             DatabaseRuntime.degraded("metaOverrides.readAll", t)
             emptyMap()
         }
-        if (writeSeq == before) {
-            cache = map
-            loaded = true
+        val accepted = synchronized(this) {
+            if (writeSeq == before) {
+                cache = map
+                loaded = true
+                true
+            } else {
+                false
+            }
         }
+        if (accepted) notifyListeners()
     }
 
     fun getSync(): Map<String, MetaOverride> = cache
+
+    /** Subscribe to cache changes; returns the disposer. */
+    fun subscribe(listener: (Map<String, MetaOverride>) -> Unit): () -> Unit {
+        listeners.add(listener)
+        return { listeners.remove(listener) }
+    }
+
+    private fun notifyListeners() {
+        val snapshot = cache
+        for (listener in listeners) {
+            try {
+                listener(snapshot)
+            } catch (t: Throwable) {
+                DatabaseRuntime.degraded("metaOverrides.listener", t)
+            }
+        }
+    }
 
     /** Whitelist: strips everything except the four display fields. */
     fun sanitizeFields(
@@ -126,8 +153,10 @@ object MetaOverrides {
     /** Upsert with LRU cap by updatedAt; a write makes the cache authoritative. */
     @Synchronized
     fun save(key: String, fields: MetaOverride, now: Long, persist: (Map<String, MetaOverride>) -> Unit): Map<String, MetaOverride> {
+        val clean = sanitizeFields(fields.title, fields.artist, fields.album, fields.artwork)
+            ?: return cache
         val next = LinkedHashMap(cache)
-        next[key] = fields.copy(updatedAt = now)
+        next[key] = clean.copy(updatedAt = now)
         if (next.size > META_OVERRIDES_CAP) {
             next.entries.sortedBy { it.value.updatedAt }
                 .take(next.size - META_OVERRIDES_CAP)
@@ -137,6 +166,21 @@ object MetaOverrides {
         loaded = true
         writeSeq++
         persist(next)
+        notifyListeners()
+        return next
+    }
+
+    /** Remove one correction; absent keys are an honest no-op. */
+    @Synchronized
+    fun remove(key: String, persist: (Map<String, MetaOverride>) -> Unit): Map<String, MetaOverride> {
+        if (!cache.containsKey(key)) return cache
+        val next = LinkedHashMap(cache)
+        next.remove(key)
+        cache = next
+        loaded = true
+        writeSeq++
+        persist(next)
+        notifyListeners()
         return next
     }
 
@@ -154,9 +198,12 @@ object MetaOverrides {
     }
 
     fun resetForTests() {
-        cache = emptyMap()
-        loaded = false
-        writeSeq = 0
+        synchronized(this) {
+            cache = emptyMap()
+            loaded = false
+            writeSeq = 0
+        }
+        listeners.clear()
     }
 }
 

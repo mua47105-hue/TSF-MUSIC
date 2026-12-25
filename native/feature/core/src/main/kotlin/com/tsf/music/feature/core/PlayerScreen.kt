@@ -93,6 +93,21 @@ data class SongMemory(
     val note: String,
 )
 
+/** #118 E10 local metadata editor outcomes (host-persisted). */
+enum class PlayerMetaEditResult {
+    SAVED,
+    NOTHING_TO_CHANGE,
+    RESTORED,
+    FAILED,
+}
+
+private fun PlayerMetaEditResult.toastMessage(): String = when (this) {
+    PlayerMetaEditResult.SAVED -> "INFO UPDATED · STORED ON THIS DEVICE ONLY"
+    PlayerMetaEditResult.NOTHING_TO_CHANGE -> "NOTHING TO CHANGE"
+    PlayerMetaEditResult.RESTORED -> "PROVIDER INFO RESTORED"
+    PlayerMetaEditResult.FAILED -> "COULD NOT SAVE THAT CORRECTION"
+}
+
 /** Locale-free stable moment label: `2026.08.29 · 14:05`. */
 fun memoryDateLabel(at: Long): String {
     val c = Calendar.getInstance().apply { timeInMillis = at }
@@ -162,6 +177,12 @@ fun PlayerScreen(
     onSingAlongVisible: (Boolean) -> Unit = {},
     /** C15 — explicit negative feedback action (NOT_FOR_ME + mutedTracks). */
     onNotForMe: () -> Unit = {},
+    /** #118 E10 — display lens + local metadata editor callbacks. */
+    metaOverrideLens: (Track) -> Track = { it },
+    onSaveMetaOverride: (Track, String, String, String, String) -> PlayerMetaEditResult = { _, _, _, _, _ ->
+        PlayerMetaEditResult.NOTHING_TO_CHANGE
+    },
+    onResetMetaOverride: (Track) -> PlayerMetaEditResult = { PlayerMetaEditResult.NOTHING_TO_CHANGE },
     onBookmarkSave: (Double) -> Unit = {},
     onBookmarkDelete: (Double) -> Unit = {},
     haptics: PulseHapticsHost? = null,
@@ -172,6 +193,20 @@ fun PlayerScreen(
     val reducedHaptics by hapticsHost.reducedHaptics.collectAsState()
     val hapticGenreMode by hapticsHost.genreMode.collectAsState()
     val shown = state.active ?: state.optimistic
+    val displayed = shown?.let(metaOverrideLens)
+    var metaEditorOpen by remember(shown?.id) { mutableStateOf(false) }
+    var metaTitle by remember(shown?.id) { mutableStateOf("") }
+    var metaArtist by remember(shown?.id) { mutableStateOf("") }
+    var metaAlbum by remember(shown?.id) { mutableStateOf("") }
+    var metaArtwork by remember(shown?.id) { mutableStateOf("") }
+    fun openMetaEditor() {
+        val track = displayed ?: return
+        metaTitle = track.title
+        metaArtist = track.artist
+        metaAlbum = track.album.orEmpty()
+        metaArtwork = track.artwork.orEmpty()
+        metaEditorOpen = true
+    }
     // D42 — beat ticks fire only while this screen is composed and playing;
     // last-beat memory resets per active track (TS `lastBeatRef`).
     LaunchedEffect(shown?.id, hapticsHost) {
@@ -251,7 +286,7 @@ fun PlayerScreen(
             custom()
             return
         }
-        val track = shown ?: return
+        val track = displayed ?: return
         if (shareBusy) return
         shareBusy = true
         shareScope.launch {
@@ -293,7 +328,7 @@ fun PlayerScreen(
         // WAVE 6a — the share card lives off-screen; SHARE captures it into a
         // real 1080px PNG. Never visible, never hittable, real to the layer.
         ShareCard(
-            active = shown,
+            active = displayed,
             lyricLine = shareLine,
             onArtworkSettled = { shareArtworkSettled = it },
             artworkLoader = shareArtworkLoader,
@@ -322,7 +357,7 @@ fun PlayerScreen(
                 size = 440.dp,
                 palette = activePalette,
                 bordered = false,
-                label = shown?.title,
+                label = displayed?.title,
             )
         }
         // 2) [paper, wash@0.55, paper] at [0, 0.45, 1]
@@ -388,13 +423,13 @@ fun PlayerScreen(
                         seed = shown?.id ?: "focus",
                         size = PlayerSpec.focusArtSize(artEdgePx).dp,
                         palette = activePalette,
-                        label = shown?.title,
+                        label = displayed?.title,
                         shadow = PlayerSpec.ART_CARD_SHADOW_DP.dp,
                     )
                 }
                 MonoText(
-                    text = if (shown != null) {
-                        "${shown.title.uppercase(Locale.ROOT)} · ${shown.artist.uppercase(Locale.ROOT)}"
+                    text = if (displayed != null) {
+                        "${displayed.title.uppercase(Locale.ROOT)} · ${displayed.artist.uppercase(Locale.ROOT)}"
                     } else {
                         "—"
                     },
@@ -586,7 +621,7 @@ fun PlayerScreen(
                             seed = shown?.id ?: "now-playing",
                             size = artEdge,
                             palette = activePalette,
-                            label = shown?.title ?: "♪",
+                            label = displayed?.title ?: "♪",
                             shadow = PlayerSpec.ART_CARD_SHADOW_DP.dp,
                         )
                         if (burst) {
@@ -630,7 +665,7 @@ fun PlayerScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = (shown?.title ?: "NOTHING PLAYING").uppercase(Locale.ROOT),
+                            text = (displayed?.title ?: "NOTHING PLAYING").uppercase(Locale.ROOT),
                             color = PulseColors.ink,
                             fontFamily = PulseFonts.display,
                             fontSize = PlayerSpec.TITLE_SIZE_SP.sp,
@@ -639,8 +674,8 @@ fun PlayerScreen(
                             overflow = TextOverflow.Ellipsis,
                         )
                         MonoText(
-                            text = if (shown != null) {
-                                listOfNotNull(shown.artist, shown.album).joinToString(" · ").uppercase(Locale.ROOT)
+                            text = if (displayed != null) {
+                                listOfNotNull(displayed.artist, displayed.album).joinToString(" · ").uppercase(Locale.ROOT)
                             } else {
                                 "—"
                             },
@@ -650,6 +685,21 @@ fun PlayerScreen(
                             maxLines = 1,
                             modifier = Modifier.padding(top = 8.dp),
                         )
+                        Box(
+                            modifier = Modifier
+                                .padding(top = 6.dp)
+                                .testTag("player-meta-edit")
+                                .clickable(enabled = shown != null) { openMetaEditor() }
+                                .padding(vertical = 2.dp),
+                        ) {
+                            MonoText(
+                                text = "EDIT INFO",
+                                size = 8.sp,
+                                bold = true,
+                                color = if (shown != null) PulseColors.orange else PulseColors.ink16,
+                                letterSpacing = 1.2.sp,
+                            )
+                        }
                     }
                     Brutal(
                         onClick = {
@@ -673,6 +723,36 @@ fun PlayerScreen(
                             )
                         }
                     }
+                }
+
+                if (metaEditorOpen && shown != null) {
+                    MetaOverrideEditorPanel(
+                        title = metaTitle,
+                        artist = metaArtist,
+                        album = metaAlbum,
+                        artwork = metaArtwork,
+                        onTitleChange = { metaTitle = it },
+                        onArtistChange = { metaArtist = it },
+                        onAlbumChange = { metaAlbum = it },
+                        onArtworkChange = { metaArtwork = it },
+                        onSave = {
+                            val result = onSaveMetaOverride(
+                                shown,
+                                metaTitle,
+                                metaArtist,
+                                metaAlbum,
+                                metaArtwork,
+                            )
+                            if (result != PlayerMetaEditResult.FAILED) metaEditorOpen = false
+                            notify(result.toastMessage())
+                        },
+                        onReset = {
+                            val result = onResetMetaOverride(shown)
+                            if (result != PlayerMetaEditResult.FAILED) metaEditorOpen = false
+                            notify(result.toastMessage())
+                        },
+                        onCancel = { metaEditorOpen = false },
+                    )
                 }
 
                 // ── striped progress with real bookmark gestures ────────
@@ -936,7 +1016,7 @@ fun PlayerScreen(
                         Text(
                             text = when {
                                 lyricMiss -> "The desk checked the catalog — nothing filed for this one (instrumental, obscure, or not yet indexed). Tap to retry."
-                                shown != null -> "${shown.title} — ${shown.artist}"
+                                displayed != null -> "${displayed.title} — ${displayed.artist}"
                                 else -> "The words land here once the catalog resolves this track"
                             },
                             color = PulseColors.ink40,
@@ -1286,6 +1366,138 @@ private fun FootButton(
                 color = PulseColors.ink60,
                 letterSpacing = 1.4.sp,
                 modifier = Modifier.padding(top = 3.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun MetaOverrideEditorPanel(
+    title: String,
+    artist: String,
+    album: String,
+    artwork: String,
+    onTitleChange: (String) -> Unit,
+    onArtistChange: (String) -> Unit,
+    onAlbumChange: (String) -> Unit,
+    onArtworkChange: (String) -> Unit,
+    onSave: () -> Unit,
+    onReset: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 12.dp)
+            .testTag("player-meta-editor")
+            .border(2.dp, PulseColors.ink)
+            .background(PulseColors.paper2)
+            .padding(12.dp),
+    ) {
+        MonoText(
+            text = "EDIT INFO · STORED ON THIS DEVICE ONLY",
+            size = 8.5.sp,
+            bold = true,
+            color = PulseColors.orange,
+            letterSpacing = 1.4.sp,
+        )
+        MonoText(
+            text = "Playback, queue and listening history stay provider-native.",
+            size = 8.sp,
+            color = PulseColors.ink60,
+            modifier = Modifier.padding(top = 4.dp),
+        )
+        MetaOverrideField("TITLE", title, "player-meta-title", onTitleChange)
+        MetaOverrideField("ARTIST", artist, "player-meta-artist", onArtistChange)
+        MetaOverrideField("ALBUM", album, "player-meta-album", onAlbumChange)
+        MetaOverrideField("ARTWORK URL", artwork, "player-meta-artwork", onArtworkChange)
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .testTag("player-meta-reset")
+                    .clickable(onClick = onReset)
+                    .padding(vertical = 4.dp, horizontal = 2.dp),
+            ) {
+                MonoText(
+                    text = "RESET TO PROVIDER",
+                    size = 8.5.sp,
+                    bold = true,
+                    color = PulseColors.ink60,
+                    letterSpacing = 1.2.sp,
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Box(
+                    modifier = Modifier
+                        .testTag("player-meta-cancel")
+                        .clickable(onClick = onCancel)
+                        .padding(vertical = 4.dp, horizontal = 2.dp),
+                ) {
+                    MonoText(
+                        text = "CANCEL",
+                        size = 8.5.sp,
+                        bold = true,
+                        color = PulseColors.ink60,
+                        letterSpacing = 1.2.sp,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .testTag("player-meta-save")
+                        .clickable(onClick = onSave)
+                        .padding(vertical = 4.dp, horizontal = 2.dp),
+                ) {
+                    MonoText(
+                        text = "SAVE INFO",
+                        size = 8.5.sp,
+                        bold = true,
+                        color = PulseColors.orange,
+                        letterSpacing = 1.2.sp,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MetaOverrideField(
+    label: String,
+    value: String,
+    tag: String,
+    onValueChange: (String) -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+        MonoText(
+            text = label,
+            size = 8.sp,
+            bold = true,
+            color = PulseColors.ink60,
+            letterSpacing = 1.2.sp,
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 3.dp)
+                .border(1.5.dp, PulseColors.ink)
+                .background(PulseColors.paper)
+                .padding(horizontal = 8.dp, vertical = 7.dp),
+        ) {
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                singleLine = true,
+                textStyle = TextStyle(
+                    fontFamily = PulseFonts.archivo,
+                    fontSize = 13.sp,
+                    color = PulseColors.ink,
+                ),
+                cursorBrush = SolidColor(PulseColors.ink),
+                modifier = Modifier.fillMaxWidth().testTag(tag),
             )
         }
     }

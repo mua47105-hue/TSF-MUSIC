@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -544,6 +545,12 @@ fun PulseApp(
     onSingAlongVisible: (Boolean) -> Unit = {},
     /** #57 C15 — explicit negative feedback action on the active track. */
     onNotForMe: (Track) -> Unit = {},
+    /** #118 E10 — display lens at TrackRow/Player/share + local editor callbacks. */
+    metaOverrideLens: (Track) -> Track = { it },
+    onSaveMetaOverride: (Track, String, String, String, String) -> PlayerMetaEditResult = { _, _, _, _, _ ->
+        PlayerMetaEditResult.NOTHING_TO_CHANGE
+    },
+    onResetMetaOverride: (Track) -> PlayerMetaEditResult = { PlayerMetaEditResult.NOTHING_TO_CHANGE },
     /**
      * #34 host seam: persisted library/content/download/palette adapter.
      * Null keeps the deterministic demo repository for previews/tests.
@@ -1209,6 +1216,7 @@ fun PulseApp(
     }
     val top = overlays.lastOrNull()
 
+    CompositionLocalProvider(LocalTrackDisplayLens provides metaOverrideLens) {
     BoxWithConstraints(modifier = modifier.fillMaxSize().background(PulseColors.paper)) {
         val windowSizeClass = pulseWindowSizeClass(maxWidth, maxHeight)
         val wideLayout = windowSizeClass.isWideLayout()
@@ -1364,8 +1372,9 @@ fun PulseApp(
             key(top) {
                 when (top) {
                     PulseOverlay.Player -> {
-                        val playerPalette = if (activeShown != null) {
-                            rememberPulsePalette(activeShown.id, activeShown.artwork, appRepository)
+                        val activeDisplay = activeShown?.let(metaOverrideLens)
+                        val playerPalette = if (activeDisplay != null) {
+                            rememberPulsePalette(activeDisplay.id, activeDisplay.artwork, appRepository)
                         } else {
                             null
                         }
@@ -1375,6 +1384,9 @@ fun PulseApp(
                             palette = playerPalette,
                             energy = activeShown?.let { playerController.energyFor(it) },
                             trackKey = activeShown?.id,
+                            metaOverrideLens = metaOverrideLens,
+                            onSaveMetaOverride = onSaveMetaOverride,
+                            onResetMetaOverride = onResetMetaOverride,
                             lyricsExcerpt = activeShown?.lyricsSnippet,
                             lyricMiss = activeShown?.hasLyrics == false,
                             syncedLines = activeSyncedLines,
@@ -1593,6 +1605,7 @@ fun PulseApp(
                 },
             )
         }
+    }
     }
 }
 

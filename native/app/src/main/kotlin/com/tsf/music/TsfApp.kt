@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -31,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tsf.music.core.designsystem.MonoText
 import com.tsf.music.core.designsystem.PulseColors
+import com.tsf.music.core.database.MetaOverrides
 import com.tsf.music.core.mindbeat.CatalogApi
 import com.tsf.music.core.audio.HapticAction
 import com.tsf.music.core.mindbeat.GenerateOptions
@@ -39,6 +41,7 @@ import com.tsf.music.core.mindbeat.generatePlaylistV2
 import com.tsf.music.core.model.DailyMix
 import com.tsf.music.core.model.SourceSurface
 import com.tsf.music.core.model.Track
+import com.tsf.music.core.model.recordingKey
 import com.tsf.music.core.network.FeedFetchers
 import com.tsf.music.core.network.FeedOptions
 import com.tsf.music.core.network.NetworkRuntime
@@ -70,6 +73,7 @@ import com.tsf.music.feature.core.AndroidShareHost
 import com.tsf.music.feature.core.OnboardingSpec
 import com.tsf.music.feature.core.PagerHomeFeed
 import com.tsf.music.feature.core.PlayerController
+import com.tsf.music.feature.core.PlayerMetaEditResult
 import com.tsf.music.feature.core.PulseApp
 import com.tsf.music.feature.core.SharedPreferencesOverlayStorage
 import kotlinx.coroutines.CancellationException
@@ -160,6 +164,55 @@ fun TsfApp(
     val context = LocalContext.current
     val runtime = TsfContainer.get()
     val store = runtime.store
+    var metaOverrides by remember(runtime) { mutableStateOf(MetaOverrides.getSync()) }
+    DisposableEffect(runtime) {
+        val unsubscribe = MetaOverrides.subscribe { updated -> metaOverrides = updated }
+        onDispose { unsubscribe() }
+    }
+    val metaOverrideLens: (Track) -> Track = remember(metaOverrides) {
+        { track -> MetaOverrides.apply(track, metaOverrides) }
+    }
+    val onSaveMetaOverride: (Track, String, String, String, String) -> PlayerMetaEditResult =
+        remember(runtime, store) {
+            { track, title, artist, album, artwork ->
+                val key = recordingKey(track)
+                try {
+                    val clean = MetaOverrides.sanitizeFields(title, artist, album, artwork)
+                    if (clean == null) {
+                        if (MetaOverrides.getSync().containsKey(key)) {
+                            MetaOverrides.remove(key) { store.saveMetaOverrides(it) }
+                            PlayerMetaEditResult.RESTORED
+                        } else {
+                            PlayerMetaEditResult.NOTHING_TO_CHANGE
+                        }
+                    } else {
+                        MetaOverrides.save(key, clean, System.currentTimeMillis()) {
+                            store.saveMetaOverrides(it)
+                        }
+                        PlayerMetaEditResult.SAVED
+                    }
+                } catch (t: Throwable) {
+                    NetworkRuntime.bestEffortFailure("app.player.metaOverride.save", t)
+                    PlayerMetaEditResult.FAILED
+                }
+            }
+        }
+    val onResetMetaOverride: (Track) -> PlayerMetaEditResult = remember(store) {
+        { track ->
+            val key = recordingKey(track)
+            if (!MetaOverrides.getSync().containsKey(key)) {
+                PlayerMetaEditResult.NOTHING_TO_CHANGE
+            } else {
+                try {
+                    MetaOverrides.remove(key) { store.saveMetaOverrides(it) }
+                    PlayerMetaEditResult.RESTORED
+                } catch (t: Throwable) {
+                    NetworkRuntime.bestEffortFailure("app.player.metaOverride.reset", t)
+                    PlayerMetaEditResult.FAILED
+                }
+            }
+        }
+    }
     val reduceMotion = rememberSystemReduceMotion()
     val searchBackend = remember(runtime) { TsfSearchBackend(runtime) }
     val pulseRepository = remember(runtime) {
@@ -633,6 +686,9 @@ fun TsfApp(
                         }
                     }
                 },
+                metaOverrideLens = metaOverrideLens,
+                onSaveMetaOverride = onSaveMetaOverride,
+                onResetMetaOverride = onResetMetaOverride,
                 repository = pulseRepository,
                 refreshSignal = pulseRefreshTick,
                 haptics = runtime.haptics,

@@ -35,6 +35,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -239,6 +240,13 @@ fun ArtworkTile(
     content()
 }
 
+/**
+ * E10 display lens: applied at render boundaries only (TrackRow, Player
+ * header/artwork, share card) so playback/ledger/mini-player remain
+ * provider-native. Hosts provide the lens; the default is identity.
+ */
+val LocalTrackDisplayLens = staticCompositionLocalOf<(Track) -> Track> { { it } }
+
 @Composable
 fun TrackRow(
     track: Track,
@@ -249,6 +257,7 @@ fun TrackRow(
     onPress: () -> Unit,
     trailing: @Composable () -> Unit = {},
 ) {
+    val shown = LocalTrackDisplayLens.current(track)
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -267,10 +276,10 @@ fun TrackRow(
                 modifier = Modifier.width(22.dp),
             )
         }
-        ArtworkTile(seed = track.id, size = 44.dp, label = track.title)
+        ArtworkTile(seed = shown.id, size = 44.dp, label = shown.title)
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = track.title.uppercase(),
+                text = shown.title.uppercase(),
                 color = PulseColors.ink,
                 style = PulseTypeStyles.title.copy(fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold),
                 maxLines = 1,
@@ -281,7 +290,7 @@ fun TrackRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 MonoText(
-                    text = track.artist,
+                    text = shown.artist,
                     size = 9.5.sp,
                     color = PulseColors.ink60,
                     maxLines = 1,

@@ -15,6 +15,7 @@ import com.tsf.music.core.database.ContentStoreImpl
 import com.tsf.music.core.database.DownloadHttp
 import com.tsf.music.core.database.DownloadManager
 import com.tsf.music.core.database.KeyValueStore
+import com.tsf.music.core.database.MetaOverrides
 import com.tsf.music.core.database.OkHttpDownloadHttp
 import com.tsf.music.core.database.TsfStore
 import com.tsf.music.core.network.NetworkRuntime
@@ -93,6 +94,8 @@ object TsfContainer {
         val app = context.applicationContext
         val kv = AndroidKeyValueStore(app)
         val store = TsfStore(kv)
+        // #118 E4/E10 — hydrate the local metadata-override cache at boot.
+        MetaOverrides.init { store.getMetaOverrides() }
         val content = ContentStoreImpl(
             AppContentDb(File(app.filesDir, "appcontent.db").absolutePath),
         )
@@ -213,6 +216,7 @@ object TsfContainer {
         instance = null
         HapticsRuntime.resetHapticsHydrationForTests()
         postNotificationsRequester = null
+        MetaOverrides.resetForTests()
         PlaybackEngineGraph.resetForTests()
         TsfMindbeat.resetForTests()
     }
