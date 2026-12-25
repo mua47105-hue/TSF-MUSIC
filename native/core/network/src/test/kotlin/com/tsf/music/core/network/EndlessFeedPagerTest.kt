@@ -166,8 +166,9 @@ class EndlessFeedPagerTest {
         assertEquals(listOf("s1" to 1), songCalls)
         assertTrue(albumCalls.isEmpty(), "productive songs batch does not pull albums")
 
-        // Failures consumed ZERO ladder budget: with empty pages the 1-query ladder
-        // still gets its full 3 passes (queriesUsed 0 -> 1 -> 2 -> 3) before null.
+        // Failures consumed ZERO ladder budget. The recovered productive songs
+        // batch legitimately consumed one of the 3 song passes, leaving 2; the
+        // album ladder is untouched and still gets all 3 passes before null.
         songCalls.clear()
         albumCalls.clear()
         mode = "empty"
@@ -175,7 +176,7 @@ class EndlessFeedPagerTest {
         assertEquals("retry", pager.next()?.kind)
         assertNull(pager.next())
         assertTrue(pager.isExhausted)
-        assertEquals(3, songCalls.size, "song ladder kept its full 3-pass budget after throws")
+        assertEquals(2, songCalls.size, "throws kept the remaining 2 song passes after 1 productive pass")
         assertEquals(3, albumCalls.size, "album ladder kept its full 3-pass budget after throws")
     }
 
@@ -263,6 +264,38 @@ class EndlessFeedPagerTest {
             calls,
             "productive pages advance the page cursor; same query goes deeper",
         )
+    }
+
+    @Test
+    @DisplayName("A35: productive pages consume the bounded ladder budget instead of paging forever")
+    fun a35ProductivePagesConsumeBoundedLadderBudget() = runBlocking {
+        var songCalls = 0
+        var albumCalls = 0
+        val pager = EndlessFeedPager(
+            FeedFetchers(
+                searchSongs = { _, page, _ ->
+                    songCalls += 1
+                    (0 until 8).map { i -> song("fresh-s-$page-$i", "Fresh S $page $i", "Artist S $page-$i") }
+                },
+                searchAlbums = { _, page, _ ->
+                    albumCalls += 1
+                    (0 until 5).map { i -> album("fresh-a-$page-$i", "Fresh A $page $i") }
+                },
+            ),
+            FeedOptions(songQueries = listOf("s1"), albumQueries = listOf("a1")),
+        )
+        val batches = mutableListOf<FeedBatch>()
+        while (true) {
+            val next = pager.next() ?: break
+            if (next == FeedBatch.Retry) break
+            batches += next
+        }
+        assertEquals(3, batches.count { it is FeedBatch.Songs }, "song ladder budget = 1 query × 3 passes")
+        assertEquals(3, batches.count { it is FeedBatch.Albums }, "album ladder budget = 1 query × 3 passes")
+        assertEquals(3, songCalls)
+        assertEquals(3, albumCalls)
+        assertTrue(pager.isExhausted)
+        assertNull(pager.next(), "exhausted productive pager stays terminal")
     }
 
     @Test

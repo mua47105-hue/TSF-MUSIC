@@ -248,6 +248,7 @@ class TsfHomeHydrationTest {
     }
 
     @Test
+    @Config(sdk = [33], qualifiers = "w400dp-h800dp-mdpi")
     fun pagerAlbumBatchesDoNotGrowOrReviveHomeFeedCache() {
         val runtime = TsfContainer.init(app)
         runtime.store.putRaw(OnboardingSpec.DONE_KEY, "1")
@@ -268,10 +269,14 @@ class TsfHomeHydrationTest {
             when {
                 url.contains("search.getAlbumResults") -> {
                     val page = albumPages.incrementAndGet()
-                    val rows = (1..12).joinToString(",") { i ->
-                        """{"id":"pager-$page-$i","title":"Pager Album $page $i","image":"https://cdn.test/p.jpg","subtitle":"Album","song_count":"5"}"""
+                    if (page <= 8) {
+                        val rows = (1..12).joinToString(",") { i ->
+                            """{"id":"pager-$page-$i","title":"Pager Album $page $i","image":"https://cdn.test/p.jpg","subtitle":"Album","song_count":"5"}"""
+                        }
+                        FetchResponse(200, """{"results":[$rows]}""")
+                    } else {
+                        FetchResponse(200, """{"results":[]}""")
                     }
-                    FetchResponse(200, """{"results":[$rows]}""")
                 }
                 url.contains("content.getCharts") -> FetchResponse(200, "[]")
                 url.contains("content.getHomepageData") ->
@@ -283,7 +288,13 @@ class TsfHomeHydrationTest {
         }
 
         compose.setContent { TsfApp(controllerOverride = TsfContainer.playerController()) }
-        awaitCondition { albumPages.get() >= 1 && runCatching { compose.onNodeWithTag("home-feed").assertExists() }.isSuccess }
+        awaitCondition { runCatching { compose.onNodeWithTag("home-feed").assertExists() }.isSuccess }
+        compose.onNodeWithTag("home-feed").performScrollToNode(hasTestTag("endless-feed-footer"))
+        awaitCondition { albumPages.get() >= 1 }
+        compose.waitForIdle()
+        assertEquals("footer staying visible must not chain batches", 1, albumPages.get())
+        compose.onNodeWithTag("home-feed").performScrollToNode(hasTestTag("home-refresh"))
+        compose.waitForIdle()
         compose.onNodeWithTag("home-feed").performScrollToNode(hasTestTag("endless-feed-footer"))
         awaitCondition { albumPages.get() >= 2 }
         compose.waitForIdle()
@@ -296,6 +307,8 @@ class TsfHomeHydrationTest {
         val staleRaw = """{"at":$staleAt,"feed":{"newAlbums":[{"id":"stale-alb","title":"Stale Album","artwork":""}],"featured":[]}}"""
         val pagesBeforeStale = albumPages.get()
         runtime.store.putRaw("tsf.homeFeedCache.v1", staleRaw)
+        compose.onNodeWithTag("home-feed").performScrollToNode(hasTestTag("home-refresh"))
+        compose.waitForIdle()
         compose.onNodeWithTag("home-feed").performScrollToNode(hasTestTag("endless-feed-footer"))
         awaitCondition { albumPages.get() > pagesBeforeStale }
         compose.waitForIdle()

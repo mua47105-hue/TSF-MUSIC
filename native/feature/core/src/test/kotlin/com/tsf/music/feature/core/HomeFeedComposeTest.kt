@@ -150,10 +150,15 @@ class HomeFeedComposeTest {
             .performScrollToNode(hasTestTag("endless-feed-footer"))
         awaitCondition { feed.nextCalls >= 1 }
         composeRule.waitForIdle()
+        assertEquals("footer staying visible must not chain another batch", 1, feed.nextCalls)
+        composeRule.onNodeWithTag("home-feed")
+            .performScrollToNode(hasTestTag("home-refresh"))
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("home-feed")
             .performScrollToNode(hasTestTag("endless-feed-footer"))
         awaitCondition { feed.nextCalls >= 2 }
         composeRule.waitForIdle()
+        assertEquals("second batch landing must not chain a third", 2, feed.nextCalls)
         composeRule.onNodeWithTag("home-feed")
             .performScrollToNode(hasTestTag("endless-feed-footer"))
         composeRule.onNodeWithText("FEED BETA", useUnmergedTree = true)

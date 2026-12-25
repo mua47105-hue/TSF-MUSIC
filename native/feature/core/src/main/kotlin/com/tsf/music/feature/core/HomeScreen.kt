@@ -57,6 +57,7 @@ import com.tsf.music.core.model.Track
 import com.tsf.music.core.model.WeeklyCrate
 import com.tsf.music.core.network.FeedBatch
 import java.util.Calendar
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 /**
  * The Front Page — PULSE broadsheet home (F17).
@@ -144,12 +145,16 @@ fun HomeScreen(
         val pagedFeed = feedState != null
         LaunchedEffect(listState, pagedFeed, onLoadMore != null) {
             if (!pagedFeed) return@LaunchedEffect
+            // #123: one auto-load per end-reached transition. Appending a
+            // batch changes totalItemsCount, which re-emits snapshotFlow
+            // while the footer remains visible — only a new false→true edge
+            // (scroll away and back, or explicit retry) may call loadMore.
             snapshotFlow {
                 val info = listState.layoutInfo
                 val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
                 val total = info.totalItemsCount
-                Triple(total, lastVisible, total > 0 && lastVisible >= total - 1)
-            }.collect { (_, _, atEnd) ->
+                total > 0 && lastVisible >= total - 1
+            }.distinctUntilChanged().collect { atEnd ->
                 if (atEnd) latestOnLoadMore.value?.invoke()
             }
         }

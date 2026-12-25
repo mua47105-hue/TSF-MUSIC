@@ -205,6 +205,9 @@ class EndlessFeedPager(
             }
             if (freshRows.size >= minRows) {
                 songCursor.page += 1
+                // #123: a productive page is real paging work; retire it
+                // against the bounded ladder budget so the feed is finite.
+                songCursor.queriesUsed += 1
                 return PullOutcome.Fresh(freshRows, titleCase(q))
             }
             songCursor.queryIdx += 1
@@ -236,6 +239,9 @@ class EndlessFeedPager(
             }
             if (freshRows.size >= minRows) {
                 albumCursor.page += 1
+                // #123: productive album pages consume the same ladder
+                // budget as dry ones so a non-empty fixture always terminates.
+                albumCursor.queriesUsed += 1
                 return PullOutcome.Fresh(freshRows, titleCase(q))
             }
             albumCursor.queryIdx += 1
