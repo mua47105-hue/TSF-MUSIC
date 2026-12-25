@@ -2,6 +2,8 @@ package com.tsf.music.core.audio
 
 import com.tsf.music.core.model.Track
 import com.tsf.music.core.network.NetworkRuntime
+import com.tsf.music.core.network.currentNetworkKind
+import com.tsf.music.core.network.refreshNetworkKindNow
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -51,21 +53,34 @@ fun queueFingerprintOf(queue: List<Track>): String {
 }
 
 /**
+ * A47 — fresh network-kind gate for the shipped app/service prewarm wiring.
+ * Re-probes the core provider when the 30s window elapsed so gates observe
+ * Wi-Fi/cellular/offline transitions after boot (unknown is never Wi-Fi).
+ */
+fun freshNetworkKind(): NetworkKind {
+    refreshNetworkKindNow(force = false)
+    return NetworkKind.fromWire(currentNetworkKind())
+}
+
+/**
  * Throttled network-kind tracker (FIX-B3): injected test kind pins the
  * answer; production refreshes via injected source at most every 30s.
  * Module-resolution failure degrades honestly to unknown forever;
  * transient fetch failures keep the last cached value and retry later.
+ * When [fresh] is supplied (shipped wiring) reads consult the live source
+ * before the cache so a transport switch gates the very next prime.
  */
 class NetworkKindState(
     private val fetch: (suspend () -> NetworkKind?)? = null,
-    private val now: () -> Long = { System.currentTimeMillis() },
+    private val now: () -> Long = { NetworkRuntime.nowMs() },
+    private val fresh: (() -> NetworkKind?)? = null,
 ) {
     @Volatile private var cached: NetworkKind = NetworkKind.UNKNOWN
     @Volatile private var injected: NetworkKind? = null
     @Volatile private var moduleFailed: Boolean = false
     @Volatile private var lastRefreshAt: Long = 0L
 
-    fun current(): NetworkKind = injected ?: cached
+    fun current(): NetworkKind = injected ?: fresh?.invoke() ?: cached
 
     fun setForTests(kind: NetworkKind?) {
         injected = kind

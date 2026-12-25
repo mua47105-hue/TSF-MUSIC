@@ -118,7 +118,7 @@ fun primeImagePrewarm(queue: List<Track>, activeIndex: Int, now: Long = NetworkR
     if (networkStateProvider != null) {
         networkRefreshExecutor.execute {
             try {
-                kotlinx.coroutines.runBlocking { refreshNetworkKind(false) }
+                refreshNetworkKindNow(force = false)
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
                 NetworkRuntime.bestEffortFailure("network.kind.refresh", t)
@@ -151,47 +151,73 @@ data class NetworkState(val type: String? = null, val isConnected: Boolean? = nu
 @Volatile private var cachedNetworkKind: String = "unknown"
 @Volatile private var injectedNetworkKind: String? = null
 @Volatile private var networkModuleFailed = false
-@Volatile private var lastRefreshAt: Long = 0L
+private const val NO_REFRESH = Long.MIN_VALUE
+@Volatile private var lastRefreshAt: Long = NO_REFRESH
+private val networkKindLock = Any()
 
 /** Native network-state provider (the app wires ConnectivityManager). */
-@Volatile var networkStateProvider: (suspend () -> NetworkState?)? = null
+@Volatile var networkStateProvider: (() -> NetworkState?)? = null
 
 fun isNetworkModuleFailed(): Boolean = networkModuleFailed
 
-fun currentNetworkKind(): String = injectedNetworkKind ?: cachedNetworkKind
+/**
+ * A47 — reads the current kind and re-probes the installed provider when the
+ * 30s freshness window has elapsed, so every shipped gate observes
+ * Wi-Fi/cellular/offline transitions instead of a frozen boot snapshot.
+ * Without a provider (tests / uninitialised) it degrades to last-known /
+ * "unknown" without fabricating Wi-Fi.
+ */
+fun currentNetworkKind(): String {
+    if (injectedNetworkKind == null && networkStateProvider != null) {
+        refreshNetworkKindNow(force = false)
+    }
+    return injectedNetworkKind ?: cachedNetworkKind
+}
+
+/**
+ * A47 — non-suspend throttled/forced refresh shared by boot, connectivity
+ * callbacks and the audio prewarm gates. Serialized so concurrent gates do
+ * not double-probe or race the throttle; transient failures keep the
+ * last-known kind and are reported through G8 bestEffortFailure.
+ */
+fun refreshNetworkKindNow(force: Boolean = false) {
+    synchronized(networkKindLock) {
+        if (injectedNetworkKind != null) return
+        val now = NetworkRuntime.nowMs()
+        if (!force && lastRefreshAt != NO_REFRESH && now - lastRefreshAt < NET_REFRESH_MS) return
+        lastRefreshAt = now
+        val provider = networkStateProvider
+        if (provider == null) {
+            networkModuleFailed = true
+            cachedNetworkKind = "unknown"
+            NetworkRuntime.bestEffortFailure(
+                "network.kind.missing",
+                IllegalStateException("network state provider is not installed"),
+            )
+            return
+        }
+        try {
+            val state = provider()
+            val type = (state?.type ?: "").uppercase()
+            cachedNetworkKind = when (type) {
+                "WIFI" -> "wifi"
+                "CELLULAR", "MOBILE" -> "cellular"
+                "NONE" -> "none"
+                else -> "unknown"
+            }
+            networkModuleFailed = false
+        } catch (t: CancellationException) {
+            throw t // cancellation is control flow, never a transient provider failure
+        } catch (t: Throwable) {
+            // transient — keep the last-known kind; next window retries. Reported
+            // so the degradation is observable (G8) instead of silently swallowed.
+            NetworkRuntime.bestEffortFailure("network.kind", t)
+        }
+    }
+}
 
 suspend fun refreshNetworkKind(force: Boolean = false) {
-    if (injectedNetworkKind != null) return
-    val now = NetworkRuntime.nowMs()
-    if (!force && now - lastRefreshAt < NET_REFRESH_MS) return
-    lastRefreshAt = now
-    val provider = networkStateProvider
-    if (provider == null) {
-        networkModuleFailed = true
-        cachedNetworkKind = "unknown"
-        NetworkRuntime.bestEffortFailure(
-            "network.kind.missing",
-            IllegalStateException("network state provider is not installed"),
-        )
-        return
-    }
-    try {
-        val state = provider()
-        val type = (state?.type ?: "").uppercase()
-        cachedNetworkKind = when (type) {
-            "WIFI" -> "wifi"
-            "CELLULAR", "MOBILE" -> "cellular"
-            "NONE" -> "none"
-            else -> "unknown"
-        }
-        networkModuleFailed = false
-    } catch (t: CancellationException) {
-        throw t // cancellation is control flow, never a transient provider failure
-    } catch (t: Throwable) {
-        // transient — keep the last-known kind; next window retries. Reported
-        // so the degradation is observable (G8) instead of silently swallowed.
-        NetworkRuntime.bestEffortFailure("network.kind", t)
-    }
+    refreshNetworkKindNow(force)
 }
 
 fun imagePrewarmSize(): Int = done.size
@@ -208,6 +234,6 @@ fun resetImagePrewarmForTests() {
     injectedNetworkKind = null
     cachedNetworkKind = "unknown"
     networkModuleFailed = false
-    lastRefreshAt = 0L
+    lastRefreshAt = NO_REFRESH
     networkStateProvider = null
 }

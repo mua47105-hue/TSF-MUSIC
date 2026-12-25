@@ -140,6 +140,8 @@ class ManifestWindowPolicyTest {
             .toSet()
         val expected = setOf(
             "android.permission.INTERNET",
+            // A47/F3: read the active transport + observe connectivity changes.
+            "android.permission.ACCESS_NETWORK_STATE",
             // #41: Focus Mode phase-end haptic pulse (D36).
             "android.permission.VIBRATE",
             "android.permission.WAKE_LOCK",

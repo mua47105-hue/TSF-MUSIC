@@ -17,7 +17,6 @@ import com.tsf.music.core.audio.ImagePrewarmManager
 import com.tsf.music.core.audio.KvPlaybackLibraryStore
 import com.tsf.music.core.audio.Media3EngineEvents
 import com.tsf.music.core.audio.Media3PlaybackEngine
-import com.tsf.music.core.audio.NetworkKind
 import com.tsf.music.core.audio.NetworkKindState
 import com.tsf.music.core.audio.NetworkPlaybackResolver
 import com.tsf.music.core.audio.PlayableBuilder
@@ -36,11 +35,12 @@ import com.tsf.music.core.audio.RawKeyValueStore
 import com.tsf.music.core.audio.SleepTimer
 import com.tsf.music.core.audio.SmartVolumeController
 import com.tsf.music.core.audio.VolumeBus
+import com.tsf.music.core.audio.freshNetworkKind
 import com.tsf.music.core.audio.networkPrewarmResolver
 import com.tsf.music.core.database.TsfStore
 import com.tsf.music.core.model.Track
 import com.tsf.music.core.network.NetworkRuntime
-import com.tsf.music.core.network.currentNetworkKind
+import com.tsf.music.core.network.refreshNetworkKind
 import com.tsf.music.feature.core.PlayerController
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -193,7 +193,9 @@ class TsfAudioGraph(
             val downloadIndex = PrefsDownloadIndex(prefs)
 
             val dataSaver = { store.getDataSaver() }
-            val networkKind = { NetworkKind.fromWire(currentNetworkKind()) }
+            // A47/F3: every gate reads a fresh, throttled probe of the
+            // installed network-state provider (never a boot-time snapshot).
+            val networkKind = { freshNetworkKind() }
             val prewarm = PrewarmManager(
                 defaultResolver = shippedPrewarmResolver(resolver),
                 dataSaverActive = dataSaver,
@@ -201,7 +203,13 @@ class TsfAudioGraph(
                 rangeFetcher = HttpRangeFetcher,
                 scope = prewarmScope,
             )
-            val networkState = NetworkKindState(fetch = { networkKind() })
+            val networkState = NetworkKindState(
+                fetch = {
+                    refreshNetworkKind(force = false)
+                    freshNetworkKind()
+                },
+                fresh = { freshNetworkKind() },
+            )
             val imagePrewarm = ImagePrewarmManager(
                 dataSaverActive = dataSaver,
                 networkState = networkState,

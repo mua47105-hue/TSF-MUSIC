@@ -2,6 +2,7 @@ package com.tsf.music
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
 import com.tsf.music.core.audio.HapticSink
 import com.tsf.music.core.audio.HapticsRuntime
@@ -20,6 +21,7 @@ import com.tsf.music.core.network.NetworkRuntime
 import com.tsf.music.core.network.NetworkState
 import com.tsf.music.core.network.networkStateProvider
 import com.tsf.music.core.network.refreshNetworkKind
+import com.tsf.music.core.network.refreshNetworkKindNow
 import com.tsf.music.core.network.resolveStreamUrl
 import com.tsf.music.feature.core.PlayerController
 import java.io.File
@@ -81,6 +83,8 @@ object TsfContainer {
 
     @Volatile private var instance: Runtime? = null
     @Volatile private var audioGraph: TsfAudioGraph? = null
+    @Volatile private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    @Volatile private var networkCallbackManager: ConnectivityManager? = null
 
     @Synchronized
     fun init(context: Context, hapticSink: HapticSink? = null): Runtime {
@@ -107,6 +111,10 @@ object TsfContainer {
             }
             NetworkState(type)
         }
+        // A47/F3: refresh the cached kind whenever the default network
+        // changes (Wi-Fi <-> cellular <-> offline) instead of freezing the
+        // boot-time snapshot; probe failures are observable, never thrown.
+        installNetworkCallback(manager)
         NetworkRuntime.dataSaverActive = store.getDataSaver()
         // #32: assemble the real MINDBEAT graph at app boot so both the UI
         // audio graph and the background PlaybackService resolve the same
@@ -157,9 +165,48 @@ object TsfContainer {
         refreshNetworkKind(force = true)
     }
 
+    private fun installNetworkCallback(manager: ConnectivityManager) {
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            private fun refresh() {
+                refreshNetworkKindNow(force = true)
+            }
+
+            override fun onAvailable(network: Network) = refresh()
+
+            override fun onLost(network: Network) = refresh()
+
+            override fun onCapabilitiesChanged(
+                network: Network,
+                networkCapabilities: NetworkCapabilities,
+            ) = refresh()
+        }
+        try {
+            manager.registerDefaultNetworkCallback(callback)
+            networkCallback = callback
+            networkCallbackManager = manager
+        } catch (t: Throwable) {
+            NetworkRuntime.bestEffortFailure("app.networkCallback.register", t)
+        }
+    }
+
+    private fun unregisterNetworkCallback() {
+        val callback = networkCallback
+        val manager = networkCallbackManager
+        networkCallback = null
+        networkCallbackManager = null
+        if (callback != null && manager != null) {
+            try {
+                manager.unregisterNetworkCallback(callback)
+            } catch (t: Throwable) {
+                NetworkRuntime.bestEffortFailure("app.networkCallback.unregister", t)
+            }
+        }
+    }
+
     /** Test-only reset of process singletons; production boots once per process. */
     @Synchronized
     fun resetForTests() {
+        unregisterNetworkCallback()
         audioGraph?.scope?.cancel()
         audioGraph = null
         instance?.haptics?.close()

@@ -14,8 +14,8 @@ import com.tsf.music.core.model.Track
 import com.tsf.music.core.model.TrackSource
 import com.tsf.music.core.network.NetworkRuntime
 import com.tsf.music.core.network.clearYtCaches
-import com.tsf.music.core.network.currentNetworkKind
 import com.tsf.music.core.network.getSongById
+import com.tsf.music.core.network.refreshNetworkKind
 import com.tsf.music.core.network.refreshStreamUrl
 import com.tsf.music.core.network.resolveStreamUrl
 import com.tsf.music.core.network.ytRefreshStream
@@ -261,12 +261,16 @@ class PlaybackService : MediaSessionService() {
         prewarm = PrewarmManager(
             defaultResolver = networkPrewarmResolver(resolver),
             dataSaverActive = { prefs.tsfBooleanValue("tsf.dataSaver.v1", false) },
-            networkKind = { NetworkKind.fromWire(currentNetworkKind()) },
+            networkKind = { freshNetworkKind() },
             rangeFetcher = HttpRangeFetcher,
             scope = prewarmScope,
         )
         val networkState = NetworkKindState(
-            fetch = { NetworkKind.fromWire(currentNetworkKind()) },
+            fetch = {
+                refreshNetworkKind(force = false)
+                freshNetworkKind()
+            },
+            fresh = { freshNetworkKind() },
         )
         imagePrewarm = ImagePrewarmManager(
             dataSaverActive = { prefs.tsfBooleanValue("tsf.dataSaver.v1", false) },
