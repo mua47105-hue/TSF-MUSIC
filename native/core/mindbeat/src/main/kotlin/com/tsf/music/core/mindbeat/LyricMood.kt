@@ -155,6 +155,9 @@ class LyricMoodCache(
 ) {
     private val entries = LinkedHashMap<String, Double>()
     private val lock = Any()
+    /** Serializes full-map snapshot + persist so a stale snapshot can never
+     * overwrite a newer one when concurrent fetches finish out of order (C33). */
+    private val persistMutex = Mutex()
     private var hydrated = false
 
     @Volatile
@@ -222,19 +225,21 @@ class LyricMoodCache(
         put(key, delta)
         // Persist a full rewrite of the capped map (≤1000 floats), rounded.
         val store = kv ?: return delta
-        val out = synchronized(lock) {
-            val snapshot = LinkedHashMap<String, Double>(entries.size)
-            for ((k, v) in entries) {
-                snapshot[k] = Math.round(v * 1000.0) / 1000.0
+        persistMutex.withLock {
+            val out = synchronized(lock) {
+                val snapshot = LinkedHashMap<String, Double>(entries.size)
+                for ((k, v) in entries) {
+                    snapshot[k] = Math.round(v * 1000.0) / 1000.0
+                }
+                snapshot
             }
-            snapshot
-        }
-        try {
-            store.set(LYRIC_MOOD_KV_KEY, out)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            persistError = e
+            try {
+                store.set(LYRIC_MOOD_KV_KEY, out)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                persistError = e
+            }
         }
         return delta
     }
