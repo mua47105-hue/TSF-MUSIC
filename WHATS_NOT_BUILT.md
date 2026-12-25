@@ -1,10 +1,10 @@
 # What's Not Built — TSF Music Native Android Port (`v6.0.0`)
 
 <!-- TELEMETRY:START -->
-### Live CI Telemetry (`2026-12-24 23:18 UTC`)
+### Live CI Telemetry (`2026-12-25 06:01 UTC`)
 - **Verified Invariants (from real JUnit XML):** `220 / 220` [████████████] 100%
 - **Slice Coverage:** `A:47/47` · `B:27/27` · `C:50/50` · `D:44/44` · `E:12/12` · `F:32/32` · `G:8/8`
-- **JUnit Suite:** `878 passed` / `878 total` (`0 failed`, `0 skipped` across 166 XML reports)
+- **JUnit Suite:** `884 passed` / `884 total` (`0 failed`, `0 skipped` across 167 XML reports)
 - **Anti-Cheat Gate:** `PASS (0 stubs, 0 forbidden RNG)`
 - **Latest Debug APK:** [nightly-kotlin-debug Release](https://github.com/mua47105-hue/TSF-MUSIC/releases/tag/nightly-kotlin-debug)
 <!-- TELEMETRY:END -->
@@ -31,6 +31,15 @@ Canonical docs: `docs/native-port/WAVE0-REPORT.md` · `docs/native-port/PORT_PLA
 - [x] **Wave 7 — Adversarial Red-Team Audit & Signed `v6.0.0` Release** (All 10 red-team failure classes + **8 cross-cutting laws: G1–G8**, signed release APK verified with `apksigner`; Wave 7 `:app` wiring #17 shipped in `TsfApp`/`TsfAudioGraph`/`TsfPlayerController`; #22 cancellation propagation fixed with 13 regression tests (615-test gate), **#24 F8 tab bar closed (619-test gate)**; D43 audio rescue wiring integrated (`04438bd`); #26 parallel search probes, #27 cold-init defaults + shared concurrent init, #29 A33 dead-page cache guard, #25 verifier A33 restoration, **#28 F18 shipped-index search wiring + #35 prewarm rescue routing closed (692-test gate, 209/220, `F:27/32`, `REVERTED_IDS=set()`)**; **#41 Focus Mode production wiring closed (`0c5d1a9`, 694-test gate)**; **#32 production MINDBEAT graph wiring closed (`2a7f6b3`, 695-test gate)**; **Wave 7 integration audit fixes #52/#53 (`9474054`), #55/#58/#59 (`cc031c9`), #63/#64 (`ae56772`), #65/#66 (`39c7957`) verified at 750/750 tests (209/220, 138 XML reports)**; **final audit fixes:** G1–G6 locked at `0aa0f47`; #34/#37/#76 closed (`99c8741`, `e88ec82`); signed release path verified in CI (`0118542`: assembleRelease + apksigner verify with ANDROID_KEYSTORE_* secrets); #80 lane hygiene + worker rebase guard (`e381d90`), #81 FGS-timeout regression + #82 G5 single-owner wiring (`af976e7`), #84 native Maestro E2E lab + [TSF-PERF] marks (`c3cad90`), #83 release-build F30 gate + #85 strict verifier exit codes (`ede729c`), #86 shelf-card testID applied to rendered cards (`9a44550`); real API-36 emulator androidTest suite (`b5005b8`) and native Compose E2E lab (android-kotlin-e2e.yml) wired**)
 
 ---
+
+### Wave 7 P1 fixes #123/#132/#117 milestone (`2026-12-25 06:00 UTC`, 884 green tests)
+
+Verified on clean code tree (code HEAD `2984d7d`, commits `5f9999d` / `7d14fb8` / `2984d7d`): `cd native && ./gradlew testDebugUnitTest assembleDebug --no-daemon` → BUILD SUCCESSFUL in 2m 1s (343 actionable tasks: 170 executed, 173 up-to-date), **884 passed / 884 total** (0 failed, 0 skipped across 167 XML reports), and `python3 .github/scripts/verify_invariants.py --update-dashboard` → exit 0 / PASS (0 stubs, 0 forbidden RNG). Telemetry is **220 / 220** (`A:47/47` · `B:27/27` · `C:50/50` · `D:44/44` · `E:12/12` · `F:32/32` · `G:8/8`; `REVERTED_IDS=set()`); debug APK `native/app/build/outputs/apk/debug/app-debug.apk` 24,868,164 bytes (05:59Z). No `.github/workflows/*`, `main/`, or RN edits.
+
+- **#123 (`5f9999d`) Home auto-pager bound:** `HomeScreen` auto-load `snapshotFlow` emits only the `atEnd` boolean through `distinctUntilChanged()`, so one auto-load fires per false→true footer transition and re-arms only after scrolling away/back or explicit retry; `Feed.kt` increments `queriesUsed` on productive song and album pages, retiring them against the bounded ladder budget so a non-empty feed always terminates. Locked by `EndlessFeedPagerTest` 6/6 (new `a35ProductivePagesConsumeBoundedLadderBudget`, updated post-throw song budget), `HomeFeedComposeTest` 3/3 (no chaining while footer remains visible; re-arm after scroll away/back), and `TsfHomeHydrationTest` 4/4 (bounded 8-page album fixture + scroll-away/back; full gate 2m 1s with no OOM).
+- **#132 (`7d14fb8`) off-main retryable prewarm:** both prewarm managers default to `CoroutineScope(SupervisorJob() + Dispatchers.IO)`; shipped `TsfAudioGraph`/`PlaybackService` derive `val prewarmScope = CoroutineScope(scope.coroutineContext + Dispatchers.IO)` sharing the owned Job and pass it to both managers; `HttpRangeFetcher`/`HttpImagePrefetcher` wrap blocking `HttpURLConnection` work in `withContext(Dispatchers.IO)`; image `done` is recorded only after successful prefetch with `inFlight` dedupe and same-key retry of failed URIs, failed range warm releases the single-flight slot for retry, and failures report via `NetworkRuntime.bestEffortFailure`; `NetworkKindState` fields are `@Volatile`. Locked by `PrewarmDispatcherTest` 3/3 and `TsfAudioPrewarmWiringTest` 2/2.
+- **#117 (`2984d7d`) FILE THE VIBE → Wire:** the Search zero-state CTA calls `onOpenWire`, `PulseApp` switches to `PulseTab.WIRE`, and the separate `onFileVibe` keyword-search path was removed; `SearchWiringBehaviorTest.pulseAppFileTheVibeOpensWireGeneratorWithoutReissuingSearch` proves the shipped shell opens Wire and issues zero extra catalog searches (class 8/8, `PulseComposeScreensTest` 16/16).
+- **Remaining open:** P1 #124/#120/#119/#116 (`lane:ui-core`); integration P2 #126/#118/#77/#57; lane P2 #102–#105/#108/#125/#128–#131; no open `lane:contract-request`.
 
 ### Wave 7 #56 lyric-mood calibration wiring milestone (`2026-12-24 08:48 UTC`, 874 green tests)
 
