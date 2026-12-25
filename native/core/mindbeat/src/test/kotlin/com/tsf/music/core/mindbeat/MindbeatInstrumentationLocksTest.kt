@@ -263,6 +263,24 @@ class MindbeatInstrumentationLocksTest {
         val events = store.getEvents()
         assertEquals(1, events.count { it.type == EventType.NOT_FOR_ME && it.trackId == "nf-1" })
         assertTrue(mb.profile.corrections.mutedTracks.contains("nf-1"))
+        val features = TrackFeatures(0.5, 0.5, TempoClass.MID, 0.6, FeatureSource.PRIOR)
+        val picks = decide(
+            candidates = listOf(
+                Candidate("nf-1", "Artist nf-1", features = features, pool = CandidatePool.AFFINITY),
+                Candidate("keep-2", "Artist keep-2", features = features, pool = CandidatePool.AFFINITY),
+            ),
+            ctx = DecisionContext(
+                surface = SourceSurface.USER_QUEUE,
+                block = BlockName.EVENING,
+                dayKind = DayKind.WEEKDAY,
+                seedTrackIds = emptyList(),
+                seedArtists = emptyList(),
+                requested = 2,
+            ),
+            deps = EngineDeps(profile = mb.profile, session = SessionBrain(now).state, now = now),
+        )
+        assertTrue(picks.none { it.trackId == "nf-1" }, "NOT_FOR_ME track must be excluded from next recommendations")
+        assertTrue(picks.any { it.trackId == "keep-2" }, "unmuted candidate must still be considered")
     }
 
     @Test

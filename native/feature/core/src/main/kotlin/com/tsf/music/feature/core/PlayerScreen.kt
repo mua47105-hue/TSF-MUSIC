@@ -28,6 +28,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -157,6 +158,10 @@ fun PlayerScreen(
     onSortByVibe: () -> Unit = {},
     onSurpriseMe: () -> Unit = {},
     onConcertShare: () -> Unit = {},
+    /** BAR 7 — SingAlong card mount/unmount visibility report (TS parity). */
+    onSingAlongVisible: (Boolean) -> Unit = {},
+    /** C15 — explicit negative feedback action (NOT_FOR_ME + mutedTracks). */
+    onNotForMe: () -> Unit = {},
     onBookmarkSave: (Double) -> Unit = {},
     onBookmarkDelete: (Double) -> Unit = {},
     haptics: PulseHapticsHost? = null,
@@ -905,6 +910,10 @@ fun PlayerScreen(
                         letterSpacing = 2.sp,
                     )
                     if (syncedLines.isNotEmpty()) {
+                        DisposableEffect(Unit) {
+                            onSingAlongVisible(true)
+                            onDispose { onSingAlongVisible(false) }
+                        }
                         SingAlongCard(
                             lines = syncedLines,
                             positionMs = state.positionMs,
@@ -1153,6 +1162,12 @@ fun PlayerScreen(
                         glyph = "◷",
                         onClick = { if (focusPhase == null) showFocus = true },
                     )
+                    FootButton(
+                        label = "NOT FOR ME",
+                        glyph = "⊘",
+                        onClick = onNotForMe,
+                        modifier = Modifier.testTag("player-not-for-me"),
+                    )
                 }
             }
         }
@@ -1254,11 +1269,12 @@ private fun FootButton(
     label: String,
     glyph: String,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     Box(
-        modifier = Modifier
+        modifier = modifier
             .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 6.dp),
+            .padding(horizontal = 6.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {

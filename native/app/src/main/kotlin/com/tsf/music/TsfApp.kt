@@ -37,6 +37,7 @@ import com.tsf.music.core.mindbeat.GenerateOptions
 import com.tsf.music.core.mindbeat.MoodPoint
 import com.tsf.music.core.mindbeat.generatePlaylistV2
 import com.tsf.music.core.model.DailyMix
+import com.tsf.music.core.model.SourceSurface
 import com.tsf.music.core.model.Track
 import com.tsf.music.core.network.FeedFetchers
 import com.tsf.music.core.network.FeedOptions
@@ -615,6 +616,23 @@ fun TsfApp(
                     }
                 },
                 syncedLyricsByTrack = syncedLyricsByTrack,
+                onSingAlongVisible = { visible ->
+                    runtime.mindbeat.mindbeat.noteSingAlongVisible(visible)
+                },
+                onNotForMe = { track ->
+                    scope.launch {
+                        try {
+                            runtime.mindbeat.mindbeat.notForMe(track, SourceSurface.USER_QUEUE)
+                            toast = "NOTED — FEWER LIKE ${track.title.uppercase()}"
+                            refreshTasteNow()
+                        } catch (c: CancellationException) {
+                            throw c
+                        } catch (t: Throwable) {
+                            NetworkRuntime.bestEffortFailure("app.player.notForMe", t)
+                            toast = "COULD NOT SAVE THAT FEEDBACK"
+                        }
+                    }
+                },
                 repository = pulseRepository,
                 refreshSignal = pulseRefreshTick,
                 haptics = runtime.haptics,

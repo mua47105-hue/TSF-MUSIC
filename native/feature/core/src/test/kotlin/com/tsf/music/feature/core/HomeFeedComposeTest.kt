@@ -212,4 +212,111 @@ class HomeFeedComposeTest {
         composeRule.onNodeWithText("FEED ALPHA", useUnmergedTree = true).assertExists()
         composeRule.onNodeWithTag("endless-feed-retry").assertDoesNotExist()
     }
+
+    @Test
+    fun pulseAppRefreshAfterExhaustionResetsPagerClearsBatchesAndRestartsLadder() {
+        val freshGate = CompletableDeferred<FeedBatch?>()
+        val feed = ComposeHomeFeed(
+            ArrayDeque(
+                listOf<suspend () -> FeedBatch?>(
+                    { FeedBatch.Songs("FIRST DESK", listOf(trackA)) },
+                    { null },
+                    { freshGate.await() },
+                ),
+            ),
+        )
+        composeRule.setContent {
+            PulseTheme {
+                Box(modifier = Modifier.requiredSize(400.dp, 1400.dp)) {
+                    PulseApp(
+                        modifier = Modifier.requiredSize(400.dp, 1400.dp),
+                        homeFeed = feed,
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Exhaust the ladder: first batch lands, then next() returns null.
+        composeRule.onNodeWithTag("home-feed")
+            .performScrollToNode(hasTestTag("endless-feed-footer"))
+        awaitCondition { feed.nextCalls >= 1 }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("home-feed")
+            .performScrollToNode(hasTestTag("home-refresh"))
+        composeRule.onNodeWithTag("home-feed")
+            .performScrollToNode(hasTestTag("endless-feed-footer"))
+        awaitCondition { feed.nextCalls >= 2 }
+        awaitCondition {
+            runCatching {
+                composeRule.onNodeWithTag(PulseTestTags.ENDLESS_FEED_END).assertExists()
+            }.isSuccess
+        }
+
+        // Refresh must reset the machine/pager before hydration and restart
+        // the ladder with the fresh pager.
+        composeRule.onNodeWithTag("home-feed")
+            .performScrollToNode(hasTestTag("home-refresh"))
+        composeRule.onNodeWithTag("home-refresh").performClick()
+        awaitCondition { feed.resetCount == 1 && feed.nextCalls >= 3 }
+        composeRule.waitForIdle()
+        assertEquals(1, feed.resetCount)
+        composeRule.onNodeWithText("FEED ALPHA", useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithTag(PulseTestTags.ENDLESS_FEED_END).assertDoesNotExist()
+
+        freshGate.complete(FeedBatch.Songs("FRESH DESK", listOf(trackB)))
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("home-feed")
+            .performScrollToNode(hasTestTag(PulseTestTags.ENDLESS_FEED_SONGS))
+        composeRule.onNodeWithText("FEED BETA", useUnmergedTree = true).assertExists()
+        composeRule.onNodeWithText("FEED ALPHA", useUnmergedTree = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun pulseAppRefreshDropsLateBatchFromPreviousEpoch() {
+        val staleStarted = CompletableDeferred<Unit>()
+        val staleGate = CompletableDeferred<FeedBatch?>()
+        val feed = ComposeHomeFeed(
+            ArrayDeque(
+                listOf<suspend () -> FeedBatch?>(
+                    {
+                        staleStarted.complete(Unit)
+                        staleGate.await()
+                    },
+                    { FeedBatch.Songs("FRESH DESK", listOf(trackB)) },
+                ),
+            ),
+        )
+        composeRule.setContent {
+            PulseTheme {
+                Box(modifier = Modifier.requiredSize(400.dp, 1400.dp)) {
+                    PulseApp(
+                        modifier = Modifier.requiredSize(400.dp, 1400.dp),
+                        homeFeed = feed,
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("home-feed")
+            .performScrollToNode(hasTestTag("endless-feed-footer"))
+        awaitCondition { staleStarted.isCompleted }
+        composeRule.onNodeWithTag("home-feed")
+            .performScrollToNode(hasTestTag("home-refresh"))
+        composeRule.onNodeWithTag("home-refresh").performClick()
+        awaitCondition { feed.resetCount == 1 && feed.nextCalls >= 2 }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("home-feed")
+            .performScrollToNode(hasTestTag(PulseTestTags.ENDLESS_FEED_SONGS))
+        composeRule.onNodeWithText("FEED BETA", useUnmergedTree = true).assertExists()
+
+        // A late batch resolved by the pre-refresh pager must never append.
+        staleGate.complete(FeedBatch.Songs("STALE DESK", listOf(trackA)))
+        composeRule.waitForIdle()
+        Thread.sleep(50L)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("FEED ALPHA", useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithText("FEED BETA", useUnmergedTree = true).assertExists()
+    }
 }

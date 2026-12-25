@@ -540,6 +540,10 @@ fun PulseApp(
      * payloads keep the plain excerpt / honest miss card.
      */
     syncedLyricsByTrack: Map<String, String> = emptyMap(),
+    /** #57 BAR 7 — SingAlong card mount/unmount visibility report. */
+    onSingAlongVisible: (Boolean) -> Unit = {},
+    /** #57 C15 — explicit negative feedback action on the active track. */
+    onNotForMe: (Track) -> Unit = {},
     /**
      * #34 host seam: persisted library/content/download/palette adapter.
      * Null keeps the deterministic demo repository for previews/tests.
@@ -604,14 +608,19 @@ fun PulseApp(
     val concertShareScope = rememberCoroutineScope()
     var homeFeedUi by remember(homeFeed) { mutableStateOf(HomeFeedUiState()) }
     val homeFeedScope = rememberCoroutineScope()
-    val homeFeedMachine = remember(homeFeed, shellSnapshot.home.trending, shellSnapshot.home.charts) {
+    val homeFeedMachine = remember(homeFeed) {
         homeFeed?.let { source ->
-            HomeFeedStateMachine(source) { homeFeedUi = it }.also { machine ->
-                machine.prime(
-                    songs = shellSnapshot.home.trending,
-                    albums = shellSnapshot.home.charts,
-                )
-            }
+            HomeFeedStateMachine(source) { homeFeedUi = it }
+        }
+    }
+    LaunchedEffect(homeFeedMachine, shellSnapshot.home.trending, shellSnapshot.home.charts) {
+        val songs = shellSnapshot.home.trending
+        val albums = shellSnapshot.home.charts
+        homeFeedMachine?.prime(songs = songs, albums = albums)
+        // Late async hydration seeds the pager's seen sets without awaiting
+        // the machine's first prime (the pager's prime is additive/idempotent).
+        if (songs.isNotEmpty() || albums.isNotEmpty()) {
+            homeFeed?.prime(songs = songs, albums = albums)
         }
     }
     var homeFeedJob by remember(homeFeed) { mutableStateOf<Job?>(null) }
@@ -706,11 +715,24 @@ fun PulseApp(
     fun refreshHome() {
         if (homeRefreshing) return
         homeRefreshing = true
+        // F17 refresh reset: cancel the in-flight batch and bump the machine
+        // epoch BEFORE hydrating, so retained batches clear immediately and a
+        // late batch from the old pager/epoch can never append. After the
+        // hydrate lands, re-prime the fresh pager and restart the ladder.
+        homeFeedJob?.cancel()
+        homeFeedJob = null
+        val machine = homeFeedMachine
+        machine?.reset()
         homeRefreshScope.launch {
             try {
                 val hydrated = appRepository.hydrateHome(force = true)
                 if (hydrated != null) {
                     shellSnapshot = shellSnapshot.copy(home = hydrated)
+                }
+                if (machine != null) {
+                    val home = hydrated ?: shellSnapshot.home
+                    machine.prime(songs = home.trending, albums = home.charts)
+                    machine.loadMore()
                 }
             } catch (c: CancellationException) {
                 throw c
@@ -1403,6 +1425,8 @@ fun PulseApp(
                             onShiftVibe = { playerController.vibeShiftQueue() },
                             onSortByVibe = { playerController.optimizeQueueByVibe() },
                             onSurpriseMe = { playerController.surpriseMe() },
+                            onSingAlongVisible = onSingAlongVisible,
+                            onNotForMe = { activeShown?.let(onNotForMe) },
                             onConcertShare = {
                                 val queue = uiState.queue
                                 when {
