@@ -181,19 +181,25 @@ class LyricMoodCache(
             }
         }
         if (!shouldLoad || store == null) return
-        try {
-            val stored = store.get(LYRIC_MOOD_KV_KEY)
-            if (stored != null) {
-                synchronized(lock) {
-                    for ((key, value) in stored) {
-                        if (value.isFinite()) entries[key] = value
+        // Serialize with noteLyricsFetched's put+snapshot+persist so a note
+        // written while the load is in flight is neither overwritten by a
+        // stale stored value nor dropped from the next persisted snapshot.
+        persistMutex.withLock {
+            try {
+                val stored = store.get(LYRIC_MOOD_KV_KEY)
+                if (stored != null) {
+                    synchronized(lock) {
+                        for ((key, value) in stored) {
+                            if (value.isFinite() && !entries.containsKey(key)) entries[key] = value
+                        }
+                        trimLocked()
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                loadError = e
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            loadError = e
         }
     }
 
