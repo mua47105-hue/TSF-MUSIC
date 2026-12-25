@@ -152,7 +152,7 @@ class PulseComposeScreensTest {
     @Test
     fun searchZeroStateOffersYoutubeAndVibeActions() {
         val submissions = mutableListOf<Triple<String, SearchSource, Int>>()
-        val vibes = mutableListOf<String>()
+        var wireOpened = 0
         setScreen(width = 400.dp, height = 1200.dp) {
             SearchScreen(
                 initialQuery = "zzzz",
@@ -160,7 +160,7 @@ class PulseComposeScreensTest {
                 meta = SearchMeta(),
                 initialSource = SearchSource.CATALOG,
                 onQuerySubmit = { query, source, page -> submissions += Triple(query, source, page) },
-                onFileVibe = { vibes += it },
+                onOpenWire = { wireOpened += 1 },
             )
         }
 
@@ -170,7 +170,7 @@ class PulseComposeScreensTest {
         composeRule.waitForIdle()
 
         assertTrue(submissions.contains(Triple("zzzz", SearchSource.YOUTUBE, 1)))
-        assertEquals(listOf("zzzz"), vibes)
+        assertEquals(1, wireOpened)
     }
 
     @Test

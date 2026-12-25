@@ -1257,7 +1257,6 @@ fun PulseApp(
                                 }
                             },
                             onOpenWire = { tab = PulseTab.WIRE },
-                            onFileVibe = { vibe -> submitSearch(vibe, SearchSource.CATALOG, 1) },
                         )
 
                         PulseTab.LIBRARY -> LibraryScreen(

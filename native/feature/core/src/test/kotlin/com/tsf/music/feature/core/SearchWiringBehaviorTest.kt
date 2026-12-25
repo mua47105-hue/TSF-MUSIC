@@ -438,6 +438,39 @@ class SearchWiringBehaviorTest {
     }
 
     @Test
+    fun pulseAppFileTheVibeOpensWireGeneratorWithoutReissuingSearch() {
+        val backend = FakeBackend { _, _, _, _ ->
+            PulseSearchResponse(PulseSearchPage(sigState = "zero", hasMore = false))
+        }
+        setApp(backend)
+        openSearch()
+        composeRule.onNodeWithTag(PulseTestTags.SEARCH_INPUT).performTextInput("zzzz")
+        awaitCondition { backend.callCount() >= 1 }
+        awaitCondition {
+            runCatching {
+                composeRule.onNodeWithTag(PulseTestTags.SEARCH_ZERO_ACTIONS).assertExists()
+            }.isSuccess
+        }
+        val callsBefore = backend.callCount()
+        composeRule.onNodeWithText(SearchSpec.FILE_THE_VIBE).performClick()
+        composeRule.waitForIdle()
+        awaitCondition {
+            runCatching {
+                composeRule.onNodeWithTag("wire-unavailable").assertExists()
+            }.isSuccess
+        }
+        assertEquals(
+            "FILE THE VIBE must navigate to Wire, never reissue keyword search",
+            callsBefore,
+            backend.callCount(),
+        )
+        assertEquals(
+            listOf(Triple("zzzz", SearchSource.CATALOG, 1)),
+            synchronized(backend.calls) { backend.calls.toList() },
+        )
+    }
+
+    @Test
     fun pulseAppSearchResultTapReportsZeroBasedRankToBackend() {
         val first = testTrack("saavn-click0", title = "Clickable Zero", artist = "Band Z")
         val second = testTrack("saavn-click1", title = "Clickable One", artist = "Band Z")

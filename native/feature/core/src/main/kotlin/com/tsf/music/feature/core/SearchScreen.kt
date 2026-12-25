@@ -89,7 +89,6 @@ fun SearchScreen(
     onOpenCollection: (Collection) -> Unit = {},
     onClearRecents: () -> Unit = {},
     onOpenWire: () -> Unit = {},
-    onFileVibe: (String) -> Unit = {},
 ) {
     var query by remember { mutableStateOf(initialQuery) }
     var source by remember { mutableStateOf(initialSource) }
@@ -673,7 +672,7 @@ fun SearchScreen(
                                     }
                                 }
                                 Brutal(
-                                    onClick = { onFileVibe(query.trim()) },
+                                    onClick = onOpenWire,
                                     shadow = 2.dp,
                                     modifier = Modifier.border(1.5.dp, PulseColors.ink).background(PulseColors.acid),
                                 ) {
