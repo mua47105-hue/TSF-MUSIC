@@ -206,7 +206,9 @@ class Mindbeat(
         // C49: the snapshot serves immediately; the full rebuild is the
         // deferred half of the handle — never run synchronously here.
         try {
-            coldStartHandle = t.coldStart(clock()) { rebuildProfileFor(t) }
+            coldStartHandle = t.coldStart(clock()) {
+                guard("facade.rebuild", t.profile) { buildProfileFor(t) }
+            }
         } catch (c: CancellationException) {
             throw c
         } catch (t2: Throwable) {
@@ -226,12 +228,18 @@ class Mindbeat(
         val handle = coldStartHandle ?: return profile
         val done = deferredRebuildDone
         if (done != null) return done
+        val t = trust
+        val generationBefore = t?.profileGeneration() ?: 0L
         val rebuilt = try {
             handle.deferredRebuild()
         } catch (c: CancellationException) {
             throw c
         } catch (t: Throwable) {
             onFailure("facade.deferredRebuild", t)
+            return profile
+        }
+        if (t != null && t.profileGeneration() != generationBefore) {
+            // A reset superseded this rebuild: never cache the pre-reset result (#148).
             return profile
         }
         deferredRebuildDone = rebuilt
@@ -285,50 +293,57 @@ class Mindbeat(
 
     suspend fun ready() = init()
 
-    private suspend fun rebuildProfileFor(t: MindbeatTrust): TasteProfile {
+    /**
+     * Builds a fresh profile from the ledger without persisting it. Callers
+     * persist via [MindbeatTrust.applyProfileIfCurrent] with the reset epoch
+     * captured before this read, so an in-flight reset always wins (#148).
+     */
+    private suspend fun buildProfileFor(t: MindbeatTrust): TasteProfile {
         val l = ledger ?: return t.profile
-        return guard("facade.rebuild", t.profile) {
-            val now = clock()
-            val listens = l.getListens(180)
-            val sessions = l.getSessions(180)
-            val events = l.getEventsSince(now - 180L * 86_400_000L)
-            val favorites = guard("facade.rebuild.favorites", emptyList<Track>()) { localLibrary.favorites() }
-            val seeds = (kv.get("onboardingSeeds") as? List<*>)?.filterIsInstance<String>() ?: emptyList()
-            val genres = (kv.get("onboardingGenres") as? List<*>)?.filterIsInstance<String>() ?: emptyList()
-            val seedTs = (kv.get("onboardingSeedTs") as? Number)?.toLong() ?: now
-            val built = buildProfile(
-                listens = listens,
-                events = events,
-                sessions = sessions,
-                opts = BuildOptions(
-                    now = now,
-                    onboardingSeeds = seeds,
-                    onboardingGenres = genres,
-                    onboardingSeedTs = seedTs,
-                    corrections = t.profile.corrections,
-                ),
-            )
-            for (f in favorites.take(200)) {
-                val key = f.artist.trim().lowercase(Locale.ROOT)
-                if (key.isNotEmpty() && built.artists[key]?.source != AffinitySource.HEART) {
-                    val existing = built.artists[key]
-                    if (existing == null) {
-                        built.artists[key] = AffinityEntry(2.5, now, 1, AffinitySource.HEART)
-                    } else {
-                        existing.w = maxOf(existing.w, 2.5)
-                        existing.source = AffinitySource.HEART
-                    }
+        val now = clock()
+        val listens = l.getListens(180)
+        val sessions = l.getSessions(180)
+        val events = l.getEventsSince(now - 180L * 86_400_000L)
+        val favorites = guard("facade.rebuild.favorites", emptyList<Track>()) { localLibrary.favorites() }
+        val seeds = (kv.get("onboardingSeeds") as? List<*>)?.filterIsInstance<String>() ?: emptyList()
+        val genres = (kv.get("onboardingGenres") as? List<*>)?.filterIsInstance<String>() ?: emptyList()
+        val seedTs = (kv.get("onboardingSeedTs") as? Number)?.toLong() ?: now
+        val built = buildProfile(
+            listens = listens,
+            events = events,
+            sessions = sessions,
+            opts = BuildOptions(
+                now = now,
+                onboardingSeeds = seeds,
+                onboardingGenres = genres,
+                onboardingSeedTs = seedTs,
+                corrections = t.profile.corrections,
+            ),
+        )
+        for (f in favorites.take(200)) {
+            val key = f.artist.trim().lowercase(Locale.ROOT)
+            if (key.isNotEmpty() && built.artists[key]?.source != AffinitySource.HEART) {
+                val existing = built.artists[key]
+                if (existing == null) {
+                    built.artists[key] = AffinityEntry(2.5, now, 1, AffinitySource.HEART)
+                } else {
+                    existing.w = maxOf(existing.w, 2.5)
+                    existing.source = AffinitySource.HEART
                 }
             }
-            t.updateProfile(built)
-            built
         }
+        return built
     }
 
     suspend fun rebuildProfile(): TasteProfile {
         init()
         val t = trust ?: return emptyProfile(clock())
-        return rebuildProfileFor(t)
+        val generation = t.profileGeneration()
+        val fallback = t.profile
+        return guard("facade.rebuild", fallback) {
+            val built = buildProfileFor(t)
+            if (t.applyProfileIfCurrent(built, generation)) built else t.profile
+        }
     }
 
     // ── Kill switch & data ownership ────────────────────────────────────
@@ -365,6 +380,12 @@ class Mindbeat(
 
     suspend fun resetProfile() {
         init()
+        // #148: cancel/invalidate pending rebuild work before the wipe so
+        // no deferred or debounced rebuild can resurrect the old profile.
+        rebuildJob?.cancel()
+        rebuildJob = null
+        pendingRebuild = false
+        deferredRebuildDone = null
         trust?.resetProfile(clock())
         recSkipStrikes = 0
         bandit.cancelPendingWrites()
@@ -499,10 +520,23 @@ class Mindbeat(
 
     @Volatile
     private var pendingRebuild = false
+    @Volatile
     private var rebuildJob: kotlinx.coroutines.Job? = null
+    private val backgroundJob = kotlinx.coroutines.SupervisorJob()
     private val backgroundScope = kotlinx.coroutines.CoroutineScope(
-        kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default,
+        backgroundJob + kotlinx.coroutines.Dispatchers.Default,
     )
+
+    /**
+     * #148: cancel debounced rebuilds and await their settlement before the
+     * runtime closes its ledger database.
+     */
+    suspend fun shutdown() {
+        rebuildJob?.cancel()
+        pendingRebuild = false
+        backgroundJob.cancel()
+        backgroundJob.join()
+    }
 
     /**
      * Player instrumentation: start a listen. TS `trackStarted` parity —

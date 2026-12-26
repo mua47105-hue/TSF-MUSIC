@@ -3,7 +3,11 @@ package com.tsf.music.core.mindbeat
 import com.tsf.music.core.model.EventType
 import com.tsf.music.core.model.ListenGrade
 import com.tsf.music.core.model.SourceSurface
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -293,6 +297,53 @@ class MindbeatTrustTest {
         assertEquals(1, notifications.size)
         assertEquals(trust.profile, notifications[0])
         assertTrue(failures.isEmpty(), "unexpected reset failures: $failures")
+    }
+
+    @Test
+    @DisplayName("#148: reset supersedes an in-flight deferred rebuild — wiped profile/snapshot never resurrect")
+    fun c48ResetSupersedesInFlightDeferredRebuild() = runBlocking {
+        val kv = MemoryTrustKV()
+        val store = MemoryLedgerStore().apply { appendListen(listen("old-track", now - 1_000L)) }
+        kv.put("profileSnapshot", populatedProfile(now - 5_000L))
+        val trust = MindbeatTrust(kv = kv, ledger = store, clock = { now })
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val handle = trust.coldStart(now) {
+            started.complete(Unit)
+            release.await()
+            populatedProfile(now)
+        }
+        val job = launch(Dispatchers.Default) { handle.deferredRebuild() }
+        withTimeout(5_000) { started.await() }
+        trust.resetProfile(now)
+        release.complete(Unit)
+        withTimeout(5_000) { job.join() }
+
+        assertTrue(trust.profile.artists.isEmpty())
+        assertEquals(0, trust.profile.sessionCount)
+        val snapshot = kv.get("profileSnapshot") as TasteProfile
+        assertTrue(snapshot.artists.isEmpty())
+        assertEquals(0, snapshot.sessionCount)
+        assertTrue(store.getListens().isEmpty())
+    }
+
+    @Test
+    @DisplayName("#149: exportedAt matches Instant.toString without java.time across millisecond shapes")
+    fun c48ExportedAtMatchesInstantWithoutJavaTime() {
+        val samples = listOf(
+            now, // .000 => no fraction
+            now + 1L, // .001
+            now + 123L, // .123
+            now + 120L, // .120 (trailing zero retained)
+            1_000_000_007L, // .007
+            -1L, // pre-epoch floor semantics
+        )
+        val empty = emptyProfile(now)
+        for (ms in samples) {
+            val root = Json.parseToJsonElement(exportProfileJson(empty, emptyList(), emptyList(), ms)).jsonObject
+            val actual = root["exportedAt"]!!.jsonPrimitive.content
+            assertEquals(Instant.ofEpochMilli(ms).toString(), actual, "exportedAt parity for $ms")
+        }
     }
 
     @Test

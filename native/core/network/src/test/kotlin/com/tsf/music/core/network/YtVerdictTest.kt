@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
+import java.time.Instant
 
 /**
  * YouTube supplemental locks (A22–A25, A28) against `src/api/youtube.ts`.
@@ -82,6 +83,30 @@ class YtVerdictTest {
     }
 
     // ── A22 ──────────────────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("#149: API-24-safe ISO-8601 UTC formatting matches Instant.toString across millisecond shapes")
+    fun a22IsoTimestampParityWithoutJavaTime() {
+        val samples = listOf(
+            0L, 1L, 120L, 123L, 999L,
+            1_750_000_000_000L, 1_750_000_000_123L, 1_750_000_000_120L, -1L,
+        )
+        for (ms in samples) {
+            assertEquals(Instant.ofEpochMilli(ms).toString(), isoUtcMillis(ms), "parity for $ms")
+        }
+    }
+
+    @Test
+    @DisplayName("#149: resolve trail header is stamped without java.time (works on API 24/25)")
+    fun a22ResolveTrailHeaderIsApi24Safe() = runBlocking {
+        val fixed = 1_750_000_000_123L
+        NetworkRuntime.now = { fixed }
+        NetworkRuntime.fetchImpl = playerRouter { _, _, _ ->
+            FetchResponse(200, ytPlayerBody("LOGIN_REQUIRED", reason = "sign in"))
+        }
+        val out = ytResolveStream("iso-ts")
+        assertEquals("resolve iso-ts @${Instant.ofEpochMilli(fixed)}", out.trail!![0])
+    }
 
     @Test
     @DisplayName("A22: video-only verdicts (OK-no-audio / UNPLAYABLE / ERROR) return no-audio and reset the streak")

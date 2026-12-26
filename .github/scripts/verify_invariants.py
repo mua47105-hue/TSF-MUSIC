@@ -113,6 +113,11 @@ def scan_kotlin_anti_cheat(native_dir: Path) -> list[dict]:
                 if re.search(r"\b(kotlin\.random\.Random|java\.util\.Random|ThreadLocalRandom)\b", code):
                     violations.append({"file": rel, "line": lineno, "rule": "DETERMINISM_NO_RANDOM", "snippet": raw_line.strip()[:120]})
 
+            # #149: minSdk 24 has no java.time.* before API 26 and core-library
+            # desugaring is not enabled; production sources must stay API-24-safe.
+            if re.search(r"\bimport\s+java\.time(?:\.|\b)", code) or re.search(r"\bjava\.time\.", code):
+                violations.append({"file": rel, "line": lineno, "rule": "NO_UNDESUGARED_JAVA_TIME", "snippet": raw_line.strip()[:120]})
+
         # Catch bodies containing only whitespace and/or comments are silent
         # failures, even though a regex for literally `{}` would pass them.
         for m in re.finditer(r"catch\s*\([^)]*\)\s*\{([^}]*)\}", text, re.S):

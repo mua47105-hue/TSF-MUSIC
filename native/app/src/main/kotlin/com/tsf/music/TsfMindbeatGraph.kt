@@ -286,7 +286,12 @@ class TsfMindbeatRuntime internal constructor(
     }
 
     override fun close() {
-        db.close()
+        try {
+            // #148: cancel + settle background rebuilds before closing SQLite.
+            kotlinx.coroutines.runBlocking { mindbeat.shutdown() }
+        } finally {
+            db.close()
+        }
     }
 }
 

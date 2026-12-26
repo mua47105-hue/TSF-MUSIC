@@ -84,6 +84,8 @@ mind.mkdir(parents=True, exist_ok=True)
 net = nd / "core" / "network" / "src" / "main" / "kotlin"
 net.mkdir(parents=True, exist_ok=True)
 (net / "RandomOk.kt").write_text("val r = java.util.Random\n")  # not mindbeat/audio: allowed
+(net / "JavaTime.kt").write_text("import java.time.Instant\nval i = Instant.now()\n")
+(net / "JavaTimeComment.kt").write_text("// java.time would need desugaring on API 24/25\nfun ok() {}\n")
 
 violations = vi.scan_kotlin_anti_cheat(nd)
 rules = {(v["file"].split("/")[-1], v["rule"]) for v in violations}
@@ -97,6 +99,8 @@ check("catch with real body NOT flagged", ("GoodCatch.kt", "NO_SILENT_CATCH") no
 check("TODO inside block comment NOT flagged", ("BlockComment.kt", "NO_TODO_STUB") not in rules)
 check("DETERMINISM_NO_RANDOM in mindbeat main", ("Random.kt", "DETERMINISM_NO_RANDOM") in rules)
 check("Random outside mindbeat/audio NOT flagged", ("RandomOk.kt", "DETERMINISM_NO_RANDOM") not in rules)
+check("NO_UNDESUGARED_JAVA_TIME flagged in main", ("JavaTime.kt", "NO_UNDESUGARED_JAVA_TIME") in rules)
+check("java.time in comment NOT flagged", ("JavaTimeComment.kt", "NO_UNDESUGARED_JAVA_TIME") not in rules)
 
 # ---------------- parse_junit_results ----------------
 print("== parse_junit_results ==")

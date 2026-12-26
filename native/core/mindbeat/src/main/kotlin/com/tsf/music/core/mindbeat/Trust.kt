@@ -14,7 +14,10 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
-import java.time.Instant
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 
 /**
  * L6 — TRUST & DATA OWNERSHIP, ported from the kill switch, resetProfile()
@@ -88,9 +91,22 @@ class MindbeatTrust(
 
     private val listeners = mutableListOf<(TasteProfile) -> Unit>()
 
+    /**
+     * #148: serializes profile mutations/snapshot writes against reset.
+     * A rebuild captures [profileGeneration] before reading the ledger and
+     * applies its result only if no reset landed in the meantime.
+     */
+    private val profileMutex = Mutex()
+
+    @Volatile
+    private var generationCounter: Long = 0L
+
     fun addListener(fn: (TasteProfile) -> Unit) {
         listeners.add(fn)
     }
+
+    /** Current reset epoch for profile rebuilds (#148). */
+    fun profileGeneration(): Long = generationCounter
 
     /**
      * Cold-start slice: synchronously load `intelligenceDisabled` + the
@@ -105,53 +121,73 @@ class MindbeatTrust(
         profile = if (snapshot != null && snapshot.builtAt > 0) snapshot else emptyProfile(now)
         brain = SessionBrain(now)
         val syncMs = (System.nanoTime() - t0) / 1_000_000.0
+        val generation = generationCounter
         return ColdStartHandle(
             syncMs = syncMs,
             usedSnapshot = usedSnapshot,
             deferredRebuild = {
                 val rebuilt = rebuild()
-                profile = rebuilt
-                kv.put(TRUST_KEY_SNAPSHOT, rebuilt)
-                listeners.forEach { it(rebuilt) }
-                rebuilt
+                if (applyProfileIfCurrent(rebuilt, generation)) rebuilt else profile
             },
         )
     }
 
     /** Persist a freshly rebuilt profile snapshot and notify listeners. */
     suspend fun updateProfile(value: TasteProfile) {
-        profile = value
-        kv.put(TRUST_KEY_SNAPSHOT, value)
-        listeners.forEach { it(value) }
+        profileMutex.withLock {
+            profile = value
+            kv.put(TRUST_KEY_SNAPSHOT, value)
+            listeners.forEach { it(value) }
+        }
     }
+
+    /**
+     * Persist [value] only when [generation] still matches the current reset
+     * epoch. Serialized with [resetProfile] so a rebuild that began before a
+     * reset can never resurrect the wiped profile or snapshot (#148).
+     */
+    suspend fun applyProfileIfCurrent(value: TasteProfile, generation: Long): Boolean =
+        profileMutex.withLock {
+            if (generation != generationCounter) return@withLock false
+            profile = value
+            kv.put(TRUST_KEY_SNAPSHOT, value)
+            listeners.forEach { it(value) }
+            true
+        }
 
     /** Taste DNA action (§6.6): boost an artist ×2 and persist corrections. */
     suspend fun boostArtist(artist: String) {
         val key = normalizeArtist(artist)
         if (key.isEmpty()) return
-        profile.corrections.boosts[key] = 2.0
-        persistCorrections()
+        profileMutex.withLock {
+            profile.corrections.boosts[key] = 2.0
+            persistCorrectionsLocked()
+        }
     }
 
     /** Taste DNA action (§6.6): mute an artist and persist corrections. */
     suspend fun muteArtist(artist: String) {
         val key = normalizeArtist(artist)
         if (key.isEmpty()) return
-        if (!profile.corrections.mutedArtists.contains(key)) {
-            profile.corrections.mutedArtists.add(key)
+        profileMutex.withLock {
+            if (!profile.corrections.mutedArtists.contains(key)) {
+                profile.corrections.mutedArtists.add(key)
+            }
+            persistCorrectionsLocked()
         }
-        persistCorrections()
     }
 
     /** Taste DNA action (§6.6): un-mute an artist and persist corrections. */
     suspend fun unmuteArtist(artist: String) {
         val key = normalizeArtist(artist)
         if (key.isEmpty()) return
-        profile.corrections.mutedArtists.removeAll { it == key }
-        persistCorrections()
+        profileMutex.withLock {
+            profile.corrections.mutedArtists.removeAll { it == key }
+            persistCorrectionsLocked()
+        }
     }
 
-    private suspend fun persistCorrections() {
+    private suspend fun persistCorrectionsLocked() {
         kv.put(TRUST_KEY_CORRECTIONS, profile.corrections)
         kv.put(TRUST_KEY_SNAPSHOT, profile)
         listeners.forEach { it(profile) }
@@ -175,37 +211,45 @@ class MindbeatTrust(
 
     /** Reset the whole taste model (one button, §6.6). */
     suspend fun resetProfile(now: Long = clock()) {
-        kv.put(TRUST_KEY_ONBOARDING_ARTISTS, emptyList<String>())
-        kv.put(TRUST_KEY_ONBOARDING_GENRES, emptyList<String>())
-        kv.put(TRUST_KEY_ONBOARDING_TS, now)
-        kv.put(TRUST_KEY_CORRECTIONS, Corrections())
-        profile = emptyProfile(now)
-        kv.put(TRUST_KEY_SNAPSHOT, profile)
-        try {
-            ledger?.deleteEventsBefore(now)
-            ledger?.deleteListensBefore(now)
-        } catch (c: CancellationException) {
-            throw c
-        } catch (t: Throwable) {
-            onFailure("trust.reset.ledger", t)
-        }
-        // Sessions + surface caches reset too — nothing pre-reset survives.
-        try {
-            val sessions = ledger?.getSessions() ?: emptyList()
-            for (s in sessions) {
-                ledger?.upsertSession(s.copy(trackCount = 0, totalListenMs = 0.0, endTs = s.startTs))
+        profileMutex.withLock {
+            try {
+                kv.put(TRUST_KEY_ONBOARDING_ARTISTS, emptyList<String>())
+                kv.put(TRUST_KEY_ONBOARDING_GENRES, emptyList<String>())
+                kv.put(TRUST_KEY_ONBOARDING_TS, now)
+                kv.put(TRUST_KEY_CORRECTIONS, Corrections())
+                profile = emptyProfile(now)
+                kv.put(TRUST_KEY_SNAPSHOT, profile)
+                try {
+                    ledger?.deleteEventsBefore(now)
+                    ledger?.deleteListensBefore(now)
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (t: Throwable) {
+                    onFailure("trust.reset.ledger", t)
+                }
+                // Sessions + surface caches reset too — nothing pre-reset survives.
+                try {
+                    val sessions = ledger?.getSessions() ?: emptyList()
+                    for (s in sessions) {
+                        ledger?.upsertSession(s.copy(trackCount = 0, totalListenMs = 0.0, endTs = s.startTs))
+                    }
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (t: Throwable) {
+                    onFailure("trust.reset.sessions", t)
+                }
+                mixesCache = null
+                nowSoundCache = null
+                riseCache = null
+                onCacheClear?.invoke()
+                brain = SessionBrain(now)
+            } finally {
+                // Bump last so every rebuild that captured an older epoch —
+                // including one racing the ledger wipe — is rejected (#148).
+                generationCounter += 1
             }
-        } catch (c: CancellationException) {
-            throw c
-        } catch (t: Throwable) {
-            onFailure("trust.reset.sessions", t)
+            listeners.forEach { it(profile) }
         }
-        mixesCache = null
-        nowSoundCache = null
-        riseCache = null
-        onCacheClear?.invoke()
-        brain = SessionBrain(now)
-        listeners.forEach { it(profile) }
     }
 
     /** Export: full profile + ledger as JSON (the user's data, literally). */
@@ -410,7 +454,21 @@ fun exportProfileJson(
         put("profile", profileJson(profile))
         putJsonArray("listens") { for (l in listens) add(listenJson(l)) }
         putJsonArray("sessions") { for (s in sessions) add(sessionJson(s)) }
-        put("exportedAt", Instant.ofEpochMilli(now).toString())
+        put("exportedAt", isoUtcMillis(now))
     }
     return Json { prettyPrint = true }.encodeToString(JsonObject.serializer(), root)
+}
+
+/**
+ * #149: API-24-safe reproduction of `Instant.ofEpochMilli(ms).toString()`
+ * (ISO-8601 UTC, 0 or 3 fractional millisecond digits) without java.time,
+ * which is unavailable before API 26 unless core library desugaring is on.
+ */
+internal fun isoUtcMillis(epochMs: Long): String {
+    val millis = ((epochMs % 1000L) + 1000L) % 1000L
+    val seconds = (epochMs - millis) / 1000L
+    val fmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US)
+    fmt.timeZone = TimeZone.getTimeZone("UTC")
+    val base = fmt.format(Date(seconds * 1000L))
+    return if (millis == 0L) "${base}Z" else "$base.${millis.toString().padStart(3, '0')}Z"
 }

@@ -22,8 +22,11 @@ import kotlinx.serialization.json.longOrNull
 import org.mozilla.javascript.Context
 import org.mozilla.javascript.Function
 import org.mozilla.javascript.Scriptable
-import java.time.Instant
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.LinkedHashMap
+import java.util.Locale
+import java.util.TimeZone
 
 /**
  * Supplemental YouTube source — exact port of `src/api/youtube.ts`.
@@ -963,7 +966,7 @@ suspend fun ytResolveStream(videoId: String, signal: AbortSignal? = null): Resol
     }
     if (hit != null) streamCache.delete(videoId)
     val trail = ArrayList<String>()
-    trail.add("resolve $videoId @${Instant.ofEpochMilli(now0)}")
+    trail.add("resolve $videoId @${isoUtcMillis(now0)}")
     lastTrail = trail
     val now = now0
     var wallCount = 0
@@ -1070,4 +1073,18 @@ fun clearYtCaches() {
     clientHealth.clear()
     decipherCache = null
     lastTrail = emptyList()
+}
+
+/**
+ * #149: API-24-safe reproduction of `Instant.ofEpochMilli(ms).toString()`
+ * (ISO-8601 UTC, 0 or 3 fractional millisecond digits) without java.time,
+ * which is unavailable before API 26 unless core library desugaring is on.
+ */
+internal fun isoUtcMillis(epochMs: Long): String {
+    val millis = ((epochMs % 1000L) + 1000L) % 1000L
+    val seconds = (epochMs - millis) / 1000L
+    val fmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US)
+    fmt.timeZone = TimeZone.getTimeZone("UTC")
+    val base = fmt.format(Date(seconds * 1000L))
+    return if (millis == 0L) "${base}Z" else "$base.${millis.toString().padStart(3, '0')}Z"
 }
