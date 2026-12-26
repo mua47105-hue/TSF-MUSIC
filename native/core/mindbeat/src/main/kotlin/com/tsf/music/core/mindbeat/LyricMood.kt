@@ -173,33 +173,38 @@ class LyricMoodCache(
     fun snapshot(): Map<String, Double> = synchronized(lock) { LinkedHashMap(entries) }
 
     suspend fun hydrate() {
-        val store = kv
-        val shouldLoad = synchronized(lock) {
-            if (hydrated) false else {
-                hydrated = true
-                store != null
-            }
-        }
-        if (!shouldLoad || store == null) return
+        val store = kv ?: return
         // Serialize with noteLyricsFetched's put+snapshot+persist so a note
         // written while the load is in flight is neither overwritten by a
         // stale stored value nor dropped from the next persisted snapshot.
         persistMutex.withLock {
-            try {
-                val stored = store.get(LYRIC_MOOD_KV_KEY)
-                if (stored != null) {
-                    synchronized(lock) {
-                        for ((key, value) in stored) {
-                            if (value.isFinite() && !entries.containsKey(key)) entries[key] = value
-                        }
-                        trimLocked()
+            if (hydrated) return@withLock
+            loadStoredLocked(store)
+        }
+    }
+
+    /**
+     * Load persisted entries once while [persistMutex] is held. Existing
+     * in-memory entries win over stored values, so a note written before
+     * hydration (or while hydrate waits for the lock) is never overwritten.
+     */
+    private suspend fun loadStoredLocked(store: LyricMoodKV) {
+        try {
+            val stored = store.get(LYRIC_MOOD_KV_KEY)
+            if (stored != null) {
+                synchronized(lock) {
+                    for ((key, value) in stored) {
+                        if (value.isFinite() && !entries.containsKey(key)) entries[key] = value
                     }
+                    trimLocked()
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                loadError = e
             }
+            hydrated = true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            loadError = e
+            hydrated = true
         }
     }
 
@@ -230,8 +235,11 @@ class LyricMoodCache(
         val delta = moodToValenceDelta(scoreLyrics(lyricsText)) ?: return null
         put(key, delta)
         // Persist a full rewrite of the capped map (≤1000 floats), rounded.
+        // Hydrate under the same lock first so a note that lands before the
+        // warm pass cannot overwrite the stored map with a partial snapshot.
         val store = kv ?: return delta
         persistMutex.withLock {
+            if (!hydrated) loadStoredLocked(store)
             val out = synchronized(lock) {
                 val snapshot = LinkedHashMap<String, Double>(entries.size)
                 for ((k, v) in entries) {

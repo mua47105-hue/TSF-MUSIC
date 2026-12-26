@@ -105,6 +105,34 @@ class LyricMoodConcurrencyTest {
     }
 
     @Test
+    @DisplayName("C33: a note written before hydrate never clobbers stored entries")
+    fun noteBeforeHydratePreservesStoredEntries() = runBlocking {
+        assertTrue(loadHindiLexicon())
+        val oldKey = "old song|old artist"
+        val kv = MemoryLyricMoodKV()
+        kv.set("lyricMoodCache", mapOf(oldKey to 0.2))
+        val cache = LyricMoodCache(kv)
+        val returned = cache.noteLyricsFetched(
+            "New Song",
+            "New Artist",
+            "love joy light beautiful wonderful happy sunshine smile",
+        )
+        assertNotNull(returned)
+        val newKey = recordingKeyOf("New Song", "New Artist")
+
+        val persisted = kv.get("lyricMoodCache")
+        assertNotNull(persisted)
+        assertEquals(0.2, persisted!![oldKey]!!, 0.0005)
+        assertTrue(persisted.containsKey(newKey), "persisted snapshot lost new key: ${persisted.keys}")
+        assertEquals(cache.snapshot()[newKey]!!, persisted[newKey]!!, 0.0005)
+
+        val reloaded = LyricMoodCache(kv)
+        reloaded.hydrate()
+        assertEquals(0.2, reloaded.get(oldKey)!!, 0.0005)
+        assertEquals(persisted[newKey]!!, reloaded.get(newKey)!!, 0.0)
+    }
+
+    @Test
     @DisplayName("C33: a note written during hydrate survives in the persisted union and after fresh hydrate")
     fun noteDuringHydrateIsNotDroppedFromPersistedSnapshot() = runBlocking {
         assertTrue(loadHindiLexicon())
