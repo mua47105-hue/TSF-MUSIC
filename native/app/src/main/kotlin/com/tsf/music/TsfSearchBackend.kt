@@ -155,6 +155,14 @@ class TsfSearchBackend(
     private val deps: EngineDeps = StoreEngineDeps(runtime)
     private val lock = Any()
 
+    /**
+     * Backend-owned, cancellable event scope (#144). A single confined lane
+     * serializes query/click ledger writes and fragment persistence, and
+     * [close] cancels pending work with the app shell instead of leaking
+     * detached per-event jobs.
+     */
+    private val eventScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+
     private var activeGen: Int = 0
     private var activeQuery: String? = null
     private var activeSource: SearchSource? = null
@@ -240,6 +248,12 @@ class TsfSearchBackend(
         // B23/#110: replaced/cancelled/YouTube searches never inherit a
         // stale catalog click correlation.
         activeCorrelation = null
+    }
+
+    /** Tears down the owned event scope when the shell is disposed. */
+    fun close() {
+        synchronized(lock) { abortActiveLocked() }
+        eventScope.cancel()
     }
 
     override suspend fun search(
@@ -520,7 +534,7 @@ class TsfSearchBackend(
     override fun noteResultClick(track: Track, rankInResults: Int) {
         // Fire-and-forget: the ledger write must never block the click.
         val ctx = synchronized(lock) { activeCorrelation }
-        CoroutineScope(Dispatchers.IO).launch {
+        eventScope.launch {
             try {
                 if (ctx != null) {
                     mindbeatFacade().searchClickedV2(
@@ -560,7 +574,7 @@ class TsfSearchBackend(
         val correlationId = result.correlationId
         val normalized = plan?.normalized ?: normalizeQuery(q)
         val corrections = plan?.corrections.orEmpty().map { QueryCorrection(from = it.from, to = it.to) }
-        CoroutineScope(Dispatchers.IO).launch {
+        eventScope.launch {
             try {
                 facade.searchQueriedV2(
                     query = q,

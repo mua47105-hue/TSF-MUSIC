@@ -215,6 +215,9 @@ fun TsfApp(
     }
     val reduceMotion = rememberSystemReduceMotion()
     val searchBackend = remember(runtime) { TsfSearchBackend(runtime) }
+    DisposableEffect(searchBackend) {
+        onDispose { searchBackend.close() }
+    }
     val pulseRepository = remember(runtime) {
         TsfPulseRepository(
             store = runtime.store,

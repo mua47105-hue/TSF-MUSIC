@@ -111,6 +111,20 @@ class TsfWave7Batch2LocksTest {
     }
 
     @Test
+    fun searchBackendCloseCancelsOwnedEventScope() = runBlocking {
+        // #144: close() tears down the backend-owned event scope, so clicks
+        // after teardown cannot spawn detached ledger writes.
+        val facade = runtime.mindbeat.mindbeat
+        facade.init()
+        facade.setDisabled(false)
+        val backend = TsfSearchBackend(runtime)
+        backend.close()
+        backend.noteResultClick(demoTrack("closed-s1"), 0)
+        Thread.sleep(300)
+        assertEquals(0, facade.eventsSince(0L).orEmpty().count { it.trackId == "closed-s1" })
+    }
+
+    @Test
     fun searchV2QueryEventUsesPlanNormalizedAndPlanCorrections() = runBlocking {
         // B23/#111: SEARCH_QUERY carries the engine's own normalized join key
         // and plan.corrections (never a trim+lowercase approximation).
