@@ -182,6 +182,47 @@ class StoreOperationsTest {
     }
 
     @Test
+    @DisplayName("E4: daily-mix cache day key follows local midnight, not UTC midnight")
+    fun e4DailyMixLocalDayKey() {
+        val previous = java.util.TimeZone.getDefault()
+        try {
+            java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("Asia/Kolkata"))
+            kv = MemoryKv()
+            store = TsfStore(kv, now = { clock })
+            val mix = com.tsf.music.core.model.DailyMix("m", "Daily", "sub", "art", listOf(track("m1")))
+            // 18:00 UTC is 23:30 IST on Dec 25.
+            clock = java.time.Instant.parse("2026-12-25T18:00:00Z").toEpochMilli()
+            store.setDailyMixCache(listOf(mix))
+            // 19:00 UTC is 00:30 IST on Dec 26: UTC day unchanged, local day changed.
+            clock = java.time.Instant.parse("2026-12-25T19:00:00Z").toEpochMilli()
+            assertNull(store.getDailyMixCache(), "local midnight must invalidate the daily mix cache")
+
+            // Store after local midnight, then read after UTC midnight while
+            // still on the same local calendar day.
+            store.setDailyMixCache(listOf(mix))
+            clock = java.time.Instant.parse("2026-12-26T00:00:00Z").toEpochMilli()
+            assertEquals(
+                listOf(mix),
+                store.getDailyMixCache(),
+                "UTC midnight must not invalidate a same-local-day cache",
+            )
+        } finally {
+            java.util.TimeZone.setDefault(previous)
+        }
+    }
+
+    @Test
+    @DisplayName("E4: weekly-crate cache treats an empty persisted edition as a miss")
+    fun e4WeeklyCrateEmptyIsMiss() {
+        setUp()
+        val crate = com.tsf.music.core.model.WeeklyCrate(
+            "w", "Crate", "sub", "art", emptyList(), "2026-W40",
+        )
+        store.setWeeklyCrateCache(WeeklyCrateCache("2026-W40", crate, listOf("w0")))
+        assertNull(store.getWeeklyCrateCache(), "empty persisted crate is not a valid current edition")
+    }
+
+    @Test
     @DisplayName("E4: settings defaults + haptic uniform/off round-trip (no 'on')")
     fun e4Settings() {
         setUp()

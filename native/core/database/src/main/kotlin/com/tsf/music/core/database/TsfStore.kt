@@ -305,19 +305,21 @@ class TsfStore(
 
     @Synchronized
     fun getWeeklyCrateCache(): WeeklyCrateCache? =
-        read(StoreKeys.WEEKLY_CRATE, null)
+        read<WeeklyCrateCache?>(StoreKeys.WEEKLY_CRATE, null)
+            ?.takeIf { it.crate.tracks.isNotEmpty() }
 
     @Synchronized
     fun setWeeklyCrateCache(cache: WeeklyCrateCache) = write(StoreKeys.WEEKLY_CRATE, cache)
 
-    /** Date key in UTC — `java.time` would need desugaring on API 24/25. */
+    /**
+     * Local calendar day key matching the TS `new Date().toDateString()`
+     * string (e.g. "Thu Dec 25 2026") — `java.time` would need desugaring
+     * on API 24/25, and a UTC key rolls over at the wrong local midnight.
+     */
     private fun todayKey(): String {
-        val cal = java.util.GregorianCalendar(java.util.TimeZone.getTimeZone("UTC"))
-        cal.timeInMillis = now()
-        fun two(n: Int) = n.toString().padStart(2, '0')
-        return "${cal.get(java.util.Calendar.YEAR)}-${two(cal.get(java.util.Calendar.MONTH) + 1)}-${
-            two(cal.get(java.util.Calendar.DAY_OF_MONTH))
-        }"
+        val format = java.text.SimpleDateFormat("EEE MMM dd yyyy", java.util.Locale.US)
+        format.timeZone = java.util.TimeZone.getDefault()
+        return format.format(java.util.Date(now()))
     }
 
     // ── Settings (raw nullable accessors; defaults owned by feature modules) ──
