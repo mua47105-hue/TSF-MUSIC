@@ -1,10 +1,10 @@
 # What's Not Built — TSF Music Native Android Port (`v6.0.0`)
 
 <!-- TELEMETRY:START -->
-### Live CI Telemetry (`2026-12-27 18:59 UTC`)
+### Live CI Telemetry (`2026-12-27 23:55 UTC`)
 - **Verified Invariants (from real JUnit XML):** `220 / 220` [████████████] 100%
 - **Slice Coverage:** `A:47/47` · `B:27/27` · `C:50/50` · `D:44/44` · `E:12/12` · `F:32/32` · `G:8/8`
-- **JUnit Suite:** `923 passed` / `923 total` (`0 failed`, `0 skipped` across 177 XML reports)
+- **JUnit Suite:** `925 passed` / `925 total` (`0 failed`, `0 skipped` across 177 XML reports)
 - **Anti-Cheat Gate:** `PASS (0 stubs, 0 forbidden RNG)`
 - **Latest Debug APK:** [nightly-kotlin-debug Release](https://github.com/mua47105-hue/TSF-MUSIC/releases/tag/nightly-kotlin-debug)
 <!-- TELEMETRY:END -->
@@ -31,6 +31,13 @@ Canonical docs: `docs/native-port/WAVE0-REPORT.md` · `docs/native-port/PORT_PLA
 - [x] **Wave 7 — Adversarial Red-Team Audit & Signed `v6.0.0` Release** (All 10 red-team failure classes + **8 cross-cutting laws: G1–G8**, signed release APK verified with `apksigner`; Wave 7 `:app` wiring #17 shipped in `TsfApp`/`TsfAudioGraph`/`TsfPlayerController`; #22 cancellation propagation fixed with 13 regression tests (615-test gate), **#24 F8 tab bar closed (619-test gate)**; D43 audio rescue wiring integrated (`04438bd`); #26 parallel search probes, #27 cold-init defaults + shared concurrent init, #29 A33 dead-page cache guard, #25 verifier A33 restoration, **#28 F18 shipped-index search wiring + #35 prewarm rescue routing closed (692-test gate, 209/220, `F:27/32`, `REVERTED_IDS=set()`)**; **#41 Focus Mode production wiring closed (`0c5d1a9`, 694-test gate)**; **#32 production MINDBEAT graph wiring closed (`2a7f6b3`, 695-test gate)**; **Wave 7 integration audit fixes #52/#53 (`9474054`), #55/#58/#59 (`cc031c9`), #63/#64 (`ae56772`), #65/#66 (`39c7957`) verified at 750/750 tests (209/220, 138 XML reports)**; **final audit fixes:** G1–G6 locked at `0aa0f47`; #34/#37/#76 closed (`99c8741`, `e88ec82`); signed release path verified in CI (`0118542`: assembleRelease + apksigner verify with ANDROID_KEYSTORE_* secrets); #80 lane hygiene + worker rebase guard (`e381d90`), #81 FGS-timeout regression + #82 G5 single-owner wiring (`af976e7`), #84 native Maestro E2E lab + [TSF-PERF] marks (`c3cad90`), #83 release-build F30 gate + #85 strict verifier exit codes (`ede729c`), #86 shelf-card testID applied to rendered cards (`9a44550`); real API-36 emulator androidTest suite (`b5005b8`) and native Compose E2E lab (android-kotlin-e2e.yml) wired**)
 
 ---
+
+### Wave 7 integration partial fix #126 milestone (`2026-12-27 23:55 UTC`, 925 green tests, code HEAD `092692a`)
+
+Verified on exact code tree (code HEAD `092692a76d87de0bc036c62b908defdcef3b114b`, commit `092692a`): `cd native && ./gradlew testDebugUnitTest assembleDebug --no-daemon` → BUILD SUCCESSFUL, **925 passed / 925 total** (0 failed, 0 skipped across 177 XML reports), and `python3 .github/scripts/verify_invariants.py` → exit 0 / PASS (0 stubs, 0 forbidden RNG), with `REVERTED_IDS=set()`. Telemetry is **220 / 220** (`A:47/47` · `B:27/27` · `C:50/50` · `D:44/44` · `E:12/12` · `F:32/32` · `G:8/8`); debug APK `native/app/build/outputs/apk/debug/app-debug.apk` 24,917,312 bytes (23:55Z). No `.github/workflows/*`, `main/`, lane source, or RN edits.
+
+- **#126 app-side prewarm data-saver gate (`092692a`):** `TsfAudioGraph` previously passed `val dataSaver = { store.getDataSaver() }` to `PrewarmManager`/`ImagePrewarmManager`, which invoke that gate synchronously on the caller/Main thread during `primePrewarm`/`primeImagePrewarm` (`PlaybackController.primeWave1` et al.). It now reads process-wide `NetworkRuntime.dataSaverActive`, hydrated off-Main from the persisted store during `TsfContainer.init` and kept in sync after persisted toggle, eliminating the synchronous app-side store read from the prewarm gate. Locked by new Robolectric `MainThreadIoTest.audioGraphPrewarmGateReadsCachedDataSaverNotStoreOnMainLooper` (class 6/6: seeded persisted data-saver state -> real container boot hydration; cellular provider + forced refresh; real audio graph; deterministic stub resolver; `primeWave1` on a network track blocked / allowed / blocked again as the cached flag toggles, with zero main-looper KV events) and `TsfAudioPrewarmWiringTest.shippedPrewarmDataSaverGateUsesCachedRuntimeFlag` (class 3/3 source lock: cached flag present, `store.getDataSaver()` absent in `TsfAudioGraph.kt`).
+- **Remaining open #126 scope:** `TsfPulseRepository.snapshot()` store reads + `PulseApp` composition/CRUD sync seam (lane-owned `native/feature/core`); audio graph/queue residual boot store reads/callbacks and `PlaybackService` non-SQLite Main logic (lane-owned `native/core/audio`; its prewarm data-saver gates still read `prefs.tsfBooleanValue` directly). Lane-owned P1s #155/#152/#147 (`lane:audio`) and #116/#119/#120/#124 (`lane:ui-core`) plus lane P2s remain with their lanes; no open `lane:contract-request`. #126 stays OPEN (partial).
 
 ### Wave 7 integration fixes #154/#156 milestone (`2026-12-27 18:56 UTC`, 923 green tests, code HEAD `903ba98`)
 
