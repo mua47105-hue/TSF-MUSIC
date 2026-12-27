@@ -49,6 +49,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Shipped prewarm ladder (#35/D43): SAAVN prewarm must route through
@@ -337,10 +338,15 @@ class TsfAudioGraph(
             PlaybackEngineGraph.addHandler(appEvents)
             startPlaybackService(app)
 
-            launchLogged("app.mindbeat.boot") { mindbeatRuntime.init() }
             launchLogged("app.player.settings.smartVolume") { smartVolume.init() }
             launchLogged("app.player.settings.rate") { rate.initPlaybackRate() }
-            launchLogged("app.player.boot") { audio.boot() }
+            launchLogged("app.player.boot") {
+                // #126: complete the off-Main ledger init before the controller
+                // boot calls PlaybackMindbeat.init from the Main scope; ordering
+                // prevents a Main-dispatched waiter pinning the core init mutex.
+                withContext(Dispatchers.IO) { mindbeatRuntime.init() }
+                audio.boot()
+            }
             launchLogged("app.player.active") { audio.onAppStateChanged("active") }
             scope.launch {
                 while (isActive) {

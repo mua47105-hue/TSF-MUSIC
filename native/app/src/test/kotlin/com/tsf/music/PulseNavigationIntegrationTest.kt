@@ -56,11 +56,24 @@ class PulseNavigationIntegrationTest {
         compose.waitForIdle()
     }
 
+    private fun awaitCondition(timeoutMs: Long = 15_000, condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (!condition() && System.currentTimeMillis() < deadline) {
+            compose.mainClock.advanceTimeBy(100L)
+            compose.waitForIdle()
+            Thread.sleep(10L)
+        }
+        assertTrue("condition not met within ${timeoutMs}ms", condition())
+    }
+
     @Test
     fun homeAvatarAndLibraryStatsOpenRealStatsAndBackReturnsToPulse() {
         render()
         compose.onNodeWithTag(PulseTestTags.HOME_AVATAR).performClick()
         compose.waitForIdle()
+        awaitCondition {
+            runCatching { compose.onNodeWithTag("stats-audit-box").assertExists() }.isSuccess
+        }
         compose.onNodeWithTag("stats-audit-box").assertExists()
         compose.onNodeWithTag("app-nav").assertExists()
         compose.onNodeWithTag("stats-back").performClick()
@@ -74,6 +87,9 @@ class PulseNavigationIntegrationTest {
         compose.onNodeWithTag("library-list").performScrollToNode(hasTestTag("library-item-stats"))
         compose.onNodeWithTag("library-item-stats").performClick()
         compose.waitForIdle()
+        awaitCondition {
+            runCatching { compose.onNodeWithTag("stats-audit-box").assertExists() }.isSuccess
+        }
         compose.onNodeWithTag("stats-audit-box").assertExists()
     }
 
@@ -100,6 +116,9 @@ class PulseNavigationIntegrationTest {
         compose.waitForIdle()
         compose.onNodeWithTag("premium-audit").performClick()
         compose.waitForIdle()
+        awaitCondition {
+            runCatching { compose.onNodeWithTag("stats-audit-box").assertExists() }.isSuccess
+        }
         compose.onNodeWithTag("stats-audit-box").assertExists()
         assertTrue(
             "premium audit must not open the player overlay",

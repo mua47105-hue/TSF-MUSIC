@@ -19,6 +19,8 @@ import com.tsf.music.feature.ai.StatsMerge
 import com.tsf.music.feature.ai.StatsUiState
 import com.tsf.music.feature.ai.TimeMachineUi
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 /**
@@ -27,7 +29,7 @@ import kotlin.math.roundToInt
  * fall back to the persisted `TsfStore` legacy play stats. Never fabricates
  * numbers — a cold ledger produces the honest zero-stream warming state.
  */
-internal suspend fun loadWireSound(runtime: TsfContainer.Runtime): SoundAuditUi {
+internal suspend fun loadWireSound(runtime: TsfContainer.Runtime): SoundAuditUi = withContext(Dispatchers.IO) {
     val mindbeat = runtime.mindbeat.mindbeat
     mindbeat.ready()
     val ledger = try {
@@ -52,7 +54,7 @@ internal suspend fun loadWireSound(runtime: TsfContainer.Runtime): SoundAuditUi 
     } else {
         legacy?.topArtists?.firstOrNull()?.let { it.artist to it.plays }
     }
-    return SoundAuditUi(
+    SoundAuditUi(
         minutes = usable?.minutes ?: legacy?.minutesEstimate?.roundToInt() ?: 0,
         streakDays = usable?.streakDays,
         skipRate = usable?.skipRate,
@@ -71,7 +73,7 @@ internal suspend fun loadWireSound(runtime: TsfContainer.Runtime): SoundAuditUi 
 internal suspend fun loadStatsUiState(
     runtime: TsfContainer.Runtime,
     now: Long = System.currentTimeMillis(),
-): StatsUiState {
+): StatsUiState = withContext(Dispatchers.IO) {
     val mindbeat = runtime.mindbeat.mindbeat
     mindbeat.ready()
     val legacy = runtime.store.getStats()
@@ -167,7 +169,7 @@ internal suspend fun loadStatsUiState(
         },
         legacy = legacy,
     )
-    return StatsUiState(
+    return@withContext StatsUiState(
         stats = merged.listeningStats(),
         rewind = rewind,
         radar = radar,

@@ -30,6 +30,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.withContext
 
 /** Real Android KV backend — SharedPreferences, not a test double. */
 class AndroidKeyValueStore(context: Context) : KeyValueStore {
@@ -162,10 +163,15 @@ object TsfContainer {
         audioGraph?.onAppState(newState)
     }
 
-    /** A47 — real boot refresh with force=true (player setup seam). */
+    /**
+     * A47 — real boot refresh with force=true (player setup seam).
+     * #126: ledger recovery/init and the connectivity probe run off Main.
+     */
     suspend fun refreshAtBoot() {
-        get().mindbeat.init()
-        refreshNetworkKind(force = true)
+        withContext(Dispatchers.IO) {
+            get().mindbeat.init()
+            refreshNetworkKind(force = true)
+        }
     }
 
     private fun installNetworkCallback(manager: ConnectivityManager) {

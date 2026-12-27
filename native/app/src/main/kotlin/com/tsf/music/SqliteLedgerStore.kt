@@ -22,8 +22,11 @@ import com.tsf.music.core.model.EventType
 import com.tsf.music.core.model.ListenGrade
 import com.tsf.music.core.model.ReasonCode
 import com.tsf.music.core.model.SourceSurface
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -47,12 +50,22 @@ import kotlinx.serialization.json.putJsonObject
 class SqliteLedgerStore(
     private val db: MindbeatDb,
     private val onFailure: (String, Throwable) -> Unit = { _, _ -> },
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : HistoricalLedgerStore {
     private val mutex = Mutex()
     private var closed = false
     private val connection get() = db.connection
 
-    override suspend fun appendEvents(events: List<LedgerEvent>) = mutex.withLock {
+    /**
+     * #126: every SQLite call runs on [ioDispatcher] while holding the
+     * single-connection [mutex]. The coroutine-friendly lock stays held across
+     * the dispatcher switch so connection access is strictly serialized and a
+     * cancelled caller releases the lock without corrupting the write chain.
+     */
+    private suspend fun <T> lockedIo(block: suspend () -> T): T =
+        mutex.withLock { withContext(ioDispatcher) { block() } }
+
+    override suspend fun appendEvents(events: List<LedgerEvent>) = lockedIo {
         for (e in events) {
             connection.exec(
                 "INSERT OR IGNORE INTO events (id, ts, type, sessionId, trackId, artistId, surface, payload) VALUES (?,?,?,?,?,?,?,?)",
@@ -68,7 +81,7 @@ class SqliteLedgerStore(
         }
     }
 
-    override suspend fun getEvents(sinceTs: Long?): List<LedgerEvent> = mutex.withLock {
+    override suspend fun getEvents(sinceTs: Long?): List<LedgerEvent> = lockedIo {
         val sql = buildString {
             append("SELECT id, ts, type, sessionId, trackId, artistId, surface, payload FROM events")
             if (sinceTs != null) append(" WHERE ts >= ?")
@@ -82,11 +95,11 @@ class SqliteLedgerStore(
         rows
     }
 
-    override suspend fun countEvents(): Int = mutex.withLock {
+    override suspend fun countEvents(): Int = lockedIo {
         connection.queryOne("SELECT COUNT(*) AS n FROM events") { it.getLong(1) }?.toInt() ?: 0
     }
 
-    override suspend fun deleteEventsBefore(cutoffTs: Long): Int = mutex.withLock {
+    override suspend fun deleteEventsBefore(cutoffTs: Long): Int = lockedIo {
         val count = connection.queryOne("SELECT COUNT(*) AS n FROM events WHERE ts < ?", cutoffTs) {
             it.getLong(1)
         }?.toInt() ?: 0
@@ -94,7 +107,7 @@ class SqliteLedgerStore(
         count
     }
 
-    override suspend fun appendListen(record: ListenRecord) = mutex.withLock {
+    override suspend fun appendListen(record: ListenRecord) = lockedIo {
         connection.exec(
             "INSERT INTO listens (trackId, artistId, artist, title, language, genre, energy, valence, " +
                 "sessionId, surface, startedTs, listenedMs, durationMs, completionRatio, grade, " +
@@ -121,7 +134,7 @@ class SqliteLedgerStore(
         )
     }
 
-    override suspend fun getListens(sinceTs: Long?): List<ListenRecord> = mutex.withLock {
+    override suspend fun getListens(sinceTs: Long?): List<ListenRecord> = lockedIo {
         val sql = buildString {
             append(
                 "SELECT trackId, artistId, artist, title, language, genre, energy, valence, sessionId, " +
@@ -138,7 +151,7 @@ class SqliteLedgerStore(
         }
     }
 
-    override suspend fun deleteListensBefore(cutoffTs: Long): Int = mutex.withLock {
+    override suspend fun deleteListensBefore(cutoffTs: Long): Int = lockedIo {
         val count = connection.queryOne("SELECT COUNT(*) AS n FROM listens WHERE startedTs < ?", cutoffTs) {
             it.getLong(1)
         }?.toInt() ?: 0
@@ -146,7 +159,7 @@ class SqliteLedgerStore(
         count
     }
 
-    override suspend fun upsertSession(session: SessionRecord) = mutex.withLock {
+    override suspend fun upsertSession(session: SessionRecord) = lockedIo {
         connection.exec(
             "INSERT OR REPLACE INTO sessions (id, startTs, endTs, daypart, dayKind, trackCount, totalListenMs) VALUES (?,?,?,?,?,?,?)",
             session.id,
@@ -159,7 +172,7 @@ class SqliteLedgerStore(
         )
     }
 
-    override suspend fun getSessions(sinceTs: Long?): List<SessionRecord> = mutex.withLock {
+    override suspend fun getSessions(sinceTs: Long?): List<SessionRecord> = lockedIo {
         val sql = buildString {
             append("SELECT id, startTs, endTs, daypart, dayKind, trackCount, totalListenMs FROM sessions")
             if (sinceTs != null) append(" WHERE startTs >= ?")
@@ -173,9 +186,9 @@ class SqliteLedgerStore(
     }
 
     @Suppress("UNCHECKED_CAST")
-    override suspend fun <T> getKV(key: String): T? = mutex.withLock {
+    override suspend fun <T> getKV(key: String): T? = lockedIo {
         val raw = connection.queryOne("SELECT value FROM kv WHERE key = ?", key) { it.getString(1) }
-            ?: return@withLock null
+            ?: return@lockedIo null
         try {
             jsonToAny(Json.parseToJsonElement(raw)) as? T
         } catch (t: Throwable) {
@@ -184,7 +197,7 @@ class SqliteLedgerStore(
         }
     }
 
-    override suspend fun <T> setKV(key: String, value: T) = mutex.withLock {
+    override suspend fun <T> setKV(key: String, value: T) = lockedIo {
         connection.exec(
             "INSERT OR REPLACE INTO kv (key, value) VALUES (?, ?)",
             key,
@@ -192,7 +205,7 @@ class SqliteLedgerStore(
         )
     }
 
-    override suspend fun upsertHistoricalDay(day: HistoricalDay) = mutex.withLock {
+    override suspend fun upsertHistoricalDay(day: HistoricalDay) = lockedIo {
         val tracks = buildJsonArray {
             for (t in day.topTracks) {
                 add(
@@ -226,7 +239,7 @@ class SqliteLedgerStore(
         )
     }
 
-    override suspend fun getHistoricalDays(sinceTs: Long?): List<HistoricalDay> = mutex.withLock {
+    override suspend fun getHistoricalDays(sinceTs: Long?): List<HistoricalDay> = lockedIo {
         val sql = buildString {
             append("SELECT dayKey, dayStartTs, minutes, streams, topTracks, topArtists FROM historical_summary")
             if (sinceTs != null) append(" WHERE dayStartTs >= ?")
@@ -240,7 +253,7 @@ class SqliteLedgerStore(
         rows
     }
 
-    override suspend fun deleteHistoricalDaysBefore(cutoffTs: Long): Int = mutex.withLock {
+    override suspend fun deleteHistoricalDaysBefore(cutoffTs: Long): Int = lockedIo {
         val count = connection.queryOne(
             "SELECT COUNT(*) AS n FROM historical_summary WHERE dayStartTs < ?",
             cutoffTs,
@@ -249,7 +262,7 @@ class SqliteLedgerStore(
         count
     }
 
-    override suspend fun close() = mutex.withLock {
+    override suspend fun close() = lockedIo {
         if (!closed) {
             closed = true
             db.close()

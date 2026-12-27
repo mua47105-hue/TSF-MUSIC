@@ -33,8 +33,10 @@ import com.tsf.music.core.network.getCharts
 import com.tsf.music.core.network.getCollectionTracks
 import com.tsf.music.core.network.searchSaavn
 import java.io.File
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -280,9 +282,14 @@ class TsfMindbeatRuntime internal constructor(
     val mindbeat: Mindbeat,
     val playback: PlaybackMindbeat,
 ) : AutoCloseable {
-    /** Boot/playback initialization: opens the ledger + cold-start snapshot. */
+    /**
+     * Boot/playback initialization: opens the ledger + cold-start snapshot.
+     * #126: the whole init (including its init mutex hold) runs on IO so a
+     * Main.immediate boot launch cannot pin the ledger lock across a Main
+     * resume.
+     */
     suspend fun init() {
-        playback.init()
+        withContext(Dispatchers.IO) { playback.init() }
     }
 
     override fun close() {

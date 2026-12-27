@@ -63,12 +63,25 @@ class TsfSystemBackRoutingTest {
         compose.waitForIdle()
     }
 
+    private fun awaitCondition(timeoutMs: Long = 15_000, condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (!condition() && System.currentTimeMillis() < deadline) {
+            compose.mainClock.advanceTimeBy(100L)
+            compose.waitForIdle()
+            Thread.sleep(10L)
+        }
+        assertTrue("condition not met within ${timeoutMs}ms", condition())
+    }
+
     @Test
     fun systemBackFromStatsReturnsToThePulseShellNotExit() {
         compose.waitForIdle()
         // Route to Stats via the real Home avatar shortcut.
         compose.onNodeWithTag(PulseTestTags.HOME_AVATAR).performClick()
         compose.waitForIdle()
+        awaitCondition {
+            runCatching { compose.onNodeWithTag("stats-audit-box").assertExists() }.isSuccess
+        }
         compose.onNodeWithTag("stats-audit-box").assertExists()
 
         // System BACK: routed back to the shell — the activity must survive.

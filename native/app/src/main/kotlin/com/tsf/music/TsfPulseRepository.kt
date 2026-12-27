@@ -36,6 +36,8 @@ import com.tsf.music.feature.core.PulseAppRepository
 import com.tsf.music.feature.core.PulseShellSnapshot
 import com.tsf.music.feature.core.SongMemory
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.min
 
@@ -189,7 +191,7 @@ class TsfPulseRepository(
      */
     override suspend fun refreshCrates(): List<LibraryCrate>? {
         val result = try {
-            shelves.smartFolders()
+            withContext(Dispatchers.IO) { shelves.smartFolders() }
         } catch (c: CancellationException) {
             throw c
         } catch (t: Throwable) {
@@ -214,13 +216,13 @@ class TsfPulseRepository(
      * [TsfStore.setHomeFeedCache], then hydrate the MINDBEAT daily mixes,
      * weekly crate, on-the-rise and "Because You Listened" rails.
      */
-    override suspend fun hydrateHome(force: Boolean): HomeData? {
+    override suspend fun hydrateHome(force: Boolean): HomeData? = withContext(Dispatchers.IO) {
         refreshHomeFeedCache()
         refreshChartsCache()
         val mixes = hydrateDailyMixes()
         val crate = hydrateWeeklyCrate(force)
         val rise = hydrateOnTheRise()
-        return snapshot().home.copy(
+        snapshot().home.copy(
             dailyMixes = mixes,
             weeklyCrate = crate,
             onTheRise = rise,
@@ -440,21 +442,22 @@ class TsfPulseRepository(
         }
     }
 
-    override suspend fun loadCollectionTracks(collection: Collection): List<Track>? {
-        return try {
-            when (collection.kind) {
-                CollectionKind.ALBUM -> getAlbumTracks(collection.id, collection.title)
-                CollectionKind.CHART -> getCollectionTracks(collection.id)
-                CollectionKind.ARTIST -> loadArtistCollection(collection)
-                else -> null
+    override suspend fun loadCollectionTracks(collection: Collection): List<Track>? =
+        withContext(Dispatchers.IO) {
+            try {
+                when (collection.kind) {
+                    CollectionKind.ALBUM -> getAlbumTracks(collection.id, collection.title)
+                    CollectionKind.CHART -> getCollectionTracks(collection.id)
+                    CollectionKind.ARTIST -> loadArtistCollection(collection)
+                    else -> null
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                NetworkRuntime.bestEffortFailure("pulse.repository.collection", t)
+                null
             }
-        } catch (c: CancellationException) {
-            throw c
-        } catch (t: Throwable) {
-            NetworkRuntime.bestEffortFailure("pulse.repository.collection", t)
-            null
         }
-    }
 
     /**
      * F20 — real artist catalog first (`getArtistCatalog` credit-aware topSongs
@@ -749,15 +752,19 @@ class TsfPulseRepository(
         return ok
     }
 
-    override suspend fun paletteFor(seed: String, artworkUrl: String?): DynamicPalette {
-        if (artworkUrl.isNullOrBlank()) return PaletteEngine.fallbackPalette(seed)
-        return try {
-            paletteExtractor.extract(artworkUrl, seed)
-        } catch (c: CancellationException) {
-            throw c
-        } catch (t: Throwable) {
-            NetworkRuntime.bestEffortFailure("pulse.repository.palette", t)
-            PaletteEngine.fallbackPalette(seed)
+    override suspend fun paletteFor(seed: String, artworkUrl: String?): DynamicPalette =
+        withContext(Dispatchers.IO) {
+            if (artworkUrl.isNullOrBlank()) {
+                PaletteEngine.fallbackPalette(seed)
+            } else {
+                try {
+                    paletteExtractor.extract(artworkUrl, seed)
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (t: Throwable) {
+                    NetworkRuntime.bestEffortFailure("pulse.repository.palette", t)
+                    PaletteEngine.fallbackPalette(seed)
+                }
+            }
         }
-    }
 }

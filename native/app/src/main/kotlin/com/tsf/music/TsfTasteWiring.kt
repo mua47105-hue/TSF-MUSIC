@@ -29,6 +29,8 @@ import java.util.Locale
 import kotlin.math.pow
 import kotlin.math.sqrt
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * #33 production Taste hydration: builds the screen's UI model strictly from
@@ -112,13 +114,13 @@ internal suspend fun loadTasteUiState(
     runtime: TsfContainer.Runtime,
     dataSaver: Boolean,
     now: Long = System.currentTimeMillis(),
-): TasteUiState {
+): TasteUiState = withContext(Dispatchers.IO) {
     val mindbeat = runtime.mindbeat.mindbeat
     mindbeat.ready()
     val ledger = mindbeat.ledger
     val listens = ledger?.getListens(180) ?: emptyList()
     val sessions = ledger?.getSessions(180) ?: emptyList()
-    return buildTasteUiState(
+    buildTasteUiState(
         coreProfile = mindbeat.profile,
         listens = listens,
         sessions = sessions,
@@ -146,7 +148,7 @@ internal suspend fun saveTasteBlendPlaylist(
         searchSaavn("$name songs", limit = limit)
     },
     now: () -> Long = { System.currentTimeMillis() },
-): TasteBlendSaveOutcome {
+): TasteBlendSaveOutcome = withContext(Dispatchers.IO) {
     val artists = (blend.shared.map { it.name } + blend.bridge.map { it.name }).distinct()
     val out = ArrayList<Track>()
     val seen = HashSet<String>()
@@ -176,8 +178,8 @@ internal suspend fun saveTasteBlendPlaylist(
             if (out.size >= MindbeatTasteDna.BLEND_TRACKS) break
         }
     }
-    if (out.isEmpty()) return TasteBlendSaveOutcome.NothingResolved
-    return try {
+    if (out.isEmpty()) return@withContext TasteBlendSaveOutcome.NothingResolved
+    return@withContext try {
         val edition = SimpleDateFormat("MMM d", Locale.US).format(Date(now()))
         store.createPlaylist("Taste DNA Blend · $edition", out)
         TasteBlendSaveOutcome.Saved(added = out.size, shared = blend.shared.size, partial = partial)

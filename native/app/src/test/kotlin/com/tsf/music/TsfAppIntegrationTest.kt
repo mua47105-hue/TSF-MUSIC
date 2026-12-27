@@ -41,6 +41,16 @@ class TsfAppIntegrationTest {
         NetworkRuntime.resetForTests()
     }
 
+    private fun awaitCondition(timeoutMs: Long = 15_000, condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (!condition() && System.currentTimeMillis() < deadline) {
+            compose.mainClock.advanceTimeBy(100L)
+            compose.waitForIdle()
+            Thread.sleep(10L)
+        }
+        assertTrue("condition not met within ${timeoutMs}ms", condition())
+    }
+
     @Test
     fun wiredShellMountsRealPulseAppAudioControllerAndAiScreens() {
         val app = RuntimeEnvironment.getApplication()
@@ -81,6 +91,9 @@ class TsfAppIntegrationTest {
 
         // Real :feature:ai Stats surface.
         compose.onNodeWithTag("app-nav-stats").performClick()
+        awaitCondition {
+            runCatching { compose.onNodeWithTag("stats-audit-box").assertExists() }.isSuccess
+        }
         compose.onNodeWithTag("stats-audit-box").assertExists()
 
         // Real :feature:ai Taste DNA surface.

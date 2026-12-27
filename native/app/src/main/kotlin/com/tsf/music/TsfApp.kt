@@ -32,13 +32,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tsf.music.core.designsystem.MonoText
 import com.tsf.music.core.designsystem.PulseColors
+import com.tsf.music.core.database.MetaOverride
 import com.tsf.music.core.database.MetaOverrides
+import com.tsf.music.core.database.TsfStore
 import com.tsf.music.core.mindbeat.CatalogApi
 import com.tsf.music.core.audio.HapticAction
 import com.tsf.music.core.mindbeat.GenerateOptions
 import com.tsf.music.core.mindbeat.MoodPoint
 import com.tsf.music.core.mindbeat.generatePlaylistV2
 import com.tsf.music.core.model.DailyMix
+import com.tsf.music.core.model.ListeningStats
 import com.tsf.music.core.model.SourceSurface
 import com.tsf.music.core.model.Track
 import com.tsf.music.core.model.recordingKey
@@ -62,6 +65,7 @@ import com.tsf.music.feature.ai.StatsScreen
 import com.tsf.music.feature.ai.StatsUiState
 import com.tsf.music.feature.ai.TasteDnaActions
 import com.tsf.music.feature.ai.TasteScreen
+import com.tsf.music.feature.ai.TasteSpec
 import com.tsf.music.feature.ai.TasteUiState
 import com.tsf.music.feature.ai.WireJourneyHost
 import com.tsf.music.feature.ai.WireSpec
@@ -77,7 +81,10 @@ import com.tsf.music.feature.core.PlayerMetaEditResult
 import com.tsf.music.feature.core.PulseApp
 import com.tsf.music.feature.core.SharedPreferencesOverlayStorage
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -164,6 +171,14 @@ fun TsfApp(
     val context = LocalContext.current
     val runtime = TsfContainer.get()
     val store = runtime.store
+    // #126: metadata-override persistence writes SharedPreferences; a
+    // single-flight FIFO scope keeps edits/removals ordered off Main.
+    val metaPersistScope = remember(runtime) {
+        CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+    }
+    DisposableEffect(metaPersistScope) {
+        onDispose { metaPersistScope.cancel() }
+    }
     var metaOverrides by remember(runtime) { mutableStateOf(MetaOverrides.getSync()) }
     DisposableEffect(runtime) {
         val unsubscribe = MetaOverrides.subscribe { updated -> metaOverrides = updated }
@@ -173,21 +188,33 @@ fun TsfApp(
         { track -> MetaOverrides.apply(track, metaOverrides) }
     }
     val onSaveMetaOverride: (Track, String, String, String, String) -> PlayerMetaEditResult =
-        remember(runtime, store) {
+        remember(runtime, store, metaPersistScope) {
             { track, title, artist, album, artwork ->
                 val key = recordingKey(track)
                 try {
                     val clean = MetaOverrides.sanitizeFields(title, artist, album, artwork)
                     if (clean == null) {
                         if (MetaOverrides.getSync().containsKey(key)) {
-                            MetaOverrides.remove(key) { store.saveMetaOverrides(it) }
+                            MetaOverrides.remove(key) { overrides ->
+                                persistMetaOverrides(
+                                    metaPersistScope,
+                                    store,
+                                    overrides,
+                                    "app.player.metaOverride.save",
+                                )
+                            }
                             PlayerMetaEditResult.RESTORED
                         } else {
                             PlayerMetaEditResult.NOTHING_TO_CHANGE
                         }
                     } else {
-                        MetaOverrides.save(key, clean, System.currentTimeMillis()) {
-                            store.saveMetaOverrides(it)
+                        MetaOverrides.save(key, clean, System.currentTimeMillis()) { overrides ->
+                            persistMetaOverrides(
+                                metaPersistScope,
+                                store,
+                                overrides,
+                                "app.player.metaOverride.save",
+                            )
                         }
                         PlayerMetaEditResult.SAVED
                     }
@@ -197,14 +224,21 @@ fun TsfApp(
                 }
             }
         }
-    val onResetMetaOverride: (Track) -> PlayerMetaEditResult = remember(store) {
+    val onResetMetaOverride: (Track) -> PlayerMetaEditResult = remember(store, metaPersistScope) {
         { track ->
             val key = recordingKey(track)
             if (!MetaOverrides.getSync().containsKey(key)) {
                 PlayerMetaEditResult.NOTHING_TO_CHANGE
             } else {
                 try {
-                    MetaOverrides.remove(key) { store.saveMetaOverrides(it) }
+                    MetaOverrides.remove(key) { overrides ->
+                        persistMetaOverrides(
+                            metaPersistScope,
+                            store,
+                            overrides,
+                            "app.player.metaOverride.reset",
+                        )
+                    }
                     PlayerMetaEditResult.RESTORED
                 } catch (t: Throwable) {
                     NetworkRuntime.bestEffortFailure("app.player.metaOverride.reset", t)
@@ -247,7 +281,6 @@ fun TsfApp(
             },
         )
     }
-    val initialDataSaver = remember { store.getDataSaver() }
     val overlayStorage = remember(context.applicationContext) {
         SharedPreferencesOverlayStorage(context.applicationContext, "tsf.store.v1")
     }
@@ -257,7 +290,7 @@ fun TsfApp(
     val overlayLedger = remember(runtime) { StoreOverlayLedger(store) }
     val overlayArtists = remember { OnboardingSpec.ARTIST_SEEDS }
     val mindbeatReady: suspend () -> Unit = remember(runtime) {
-        { runtime.mindbeat.mindbeat.ready() }
+        { withContext(Dispatchers.IO) { runtime.mindbeat.mindbeat.ready() } }
     }
     val playerUiState by controller.state.collectAsState()
     var syncedLyricsByTrack by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
@@ -279,9 +312,11 @@ fun TsfApp(
     var homeShelfOrder by remember { mutableStateOf<List<String>?>(null) }
     LaunchedEffect(runtime) {
         val facade = runtime.mindbeat.mindbeat
-        facade.init()
         val present = listOf("crate", "mixes", "onTheRise", "because")
-        val ranked = facade.rankHomeShelves(present)
+        val ranked = withContext(Dispatchers.IO) {
+            facade.init()
+            facade.rankHomeShelves(present)
+        }
         // TS HomeScreen parity: only a REAL bandit reordering changes the
         // layout (cold arms return input order ⇒ keep null = legacy layout).
         if (ranked != present) homeShelfOrder = ranked
@@ -290,7 +325,9 @@ fun TsfApp(
         { shelfId ->
             scope.launch {
                 try {
-                    runtime.mindbeat.mindbeat.noteShelfEngagement(shelfId)
+                    withContext(Dispatchers.IO) {
+                        runtime.mindbeat.mindbeat.noteShelfEngagement(shelfId)
+                    }
                 } catch (c: CancellationException) {
                     throw c
                 } catch (t: Throwable) {
@@ -305,14 +342,21 @@ fun TsfApp(
     var tasteReturnScreen by remember { mutableStateOf(TsfScreen.WIRE) }
     var wireState by remember { mutableStateOf(WireUiState()) }
     var pulseRefreshTick by remember { mutableIntStateOf(0) }
-    var dataSaver by remember { mutableStateOf(initialDataSaver) }
-    var tasteState by remember { mutableStateOf(TasteUiState(profile = null, dataSaver = initialDataSaver)) }
+    var dataSaver by remember { mutableStateOf(false) }
+    var tasteState by remember { mutableStateOf(TasteUiState(profile = null, dataSaver = false)) }
     var statsState by remember {
         mutableStateOf(
             StatsUiState(
-                stats = store.getStats(),
+                stats = ListeningStats(
+                    totalPlays = 0,
+                    distinctTracks = 0,
+                    topArtists = emptyList(),
+                    topTracks = emptyList(),
+                    minutesEstimate = 0.0,
+                ),
                 rewind = RewindUiState.Unavailable,
                 radar = null,
+                loading = true,
             ),
         )
     }
@@ -351,13 +395,15 @@ fun TsfApp(
     val wireJourneyHost = remember(runtime, playResolved) {
         object : WireJourneyHost {
             override suspend fun isBrainDisabled(): Boolean =
-                runtime.mindbeat.mindbeat.isDisabled()
+                withContext(Dispatchers.IO) { runtime.mindbeat.mindbeat.isDisabled() }
 
             override suspend fun moodJourney(journey: MoodJourneySpec): MoodJourneyMix {
-                val result = runtime.mindbeat.mindbeat.moodJourney(
-                    from = MoodPoint(journey.fromEnergy, journey.fromValence),
-                    to = MoodPoint(journey.toEnergy, journey.toValence),
-                )
+                val result = withContext(Dispatchers.IO) {
+                    runtime.mindbeat.mindbeat.moodJourney(
+                        from = MoodPoint(journey.fromEnergy, journey.fromValence),
+                        to = MoodPoint(journey.toEnergy, journey.toValence),
+                    )
+                }
                 return MoodJourneyMix(
                     tracks = result.tracks,
                     skippedSlots = result.skippedSlots.size,
@@ -371,16 +417,20 @@ fun TsfApp(
     val statsPlaybackHost = remember(runtime, playResolved) {
         object : StatsPlaybackHost {
             override suspend fun resumeSession(sessionId: String): List<Track>? =
-                runtime.mindbeat.mindbeat.resumeSession(sessionId)
+                withContext(Dispatchers.IO) {
+                    runtime.mindbeat.mindbeat.resumeSession(sessionId)
+                }
 
             override suspend fun playQueue(tracks: List<Track>, startIndex: Int): Int =
                 playResolved(tracks, startIndex)
 
             override suspend fun isBrainDisabled(): Boolean =
-                runtime.mindbeat.mindbeat.isDisabled()
+                withContext(Dispatchers.IO) { runtime.mindbeat.mindbeat.isDisabled() }
 
             override suspend fun decadeRadio(year: Int): DecadeRadioMix {
-                val result = runtime.mindbeat.mindbeat.decadeRadio(year)
+                val result = withContext(Dispatchers.IO) {
+                    runtime.mindbeat.mindbeat.decadeRadio(year)
+                }
                 return DecadeRadioMix(
                     decadeStart = result.ladder.decadeStart,
                     exact = result.ladder.exact,
@@ -453,13 +503,29 @@ fun TsfApp(
                 throw c
             } catch (t: Throwable) {
                 NetworkRuntime.bestEffortFailure("app.stats.hydrate", t)
+                statsState = statsState.copy(loading = false)
             }
         }
     }
 
     LaunchedEffect(Unit) {
+        // #126: hydrate persisted settings off Main before the first loads so
+        // composition never performs SharedPreferences disk reads.
+        val savedDataSaver = try {
+            withContext(Dispatchers.IO) { store.getDataSaver() }
+        } catch (c: CancellationException) {
+            throw c
+        } catch (t: Throwable) {
+            NetworkRuntime.bestEffortFailure("app.dataSaver.load", t)
+            null
+        }
+        if (savedDataSaver != null && savedDataSaver != dataSaver) {
+            dataSaver = savedDataSaver
+            tasteState = tasteState.copy(dataSaver = savedDataSaver)
+        }
         refreshTaste()
         refreshWireSound()
+        if (initialScreen == TsfScreen.STATS) openStats(returnTo = TsfScreen.CORE)
     }
 
     val activeTrack = playerUiState.active ?: playerUiState.optimistic
@@ -556,12 +622,23 @@ fun TsfApp(
                 if (result == null || result.tracks.isEmpty()) {
                     toast = "NOTHING TO SAVE YET — RUN A PROMPT FIRST"
                 } else {
-                    val saved = pulseRepository.createPlaylist(result.name, result.tracks)
-                    if (saved == null) {
-                        toast = WireSpec.SAVE_FAILED
-                    } else {
-                        pulseRefreshTick += 1
-                        toast = "SAVED TO CRATES — ${result.tracks.size} TRACKS"
+                    scope.launch {
+                        val saved = try {
+                            withContext(Dispatchers.IO) {
+                                pulseRepository.createPlaylist(result.name, result.tracks)
+                            }
+                        } catch (c: CancellationException) {
+                            throw c
+                        } catch (t: Throwable) {
+                            NetworkRuntime.bestEffortFailure("app.wire.save", t)
+                            null
+                        }
+                        if (saved == null) {
+                            toast = WireSpec.SAVE_FAILED
+                        } else {
+                            pulseRefreshTick += 1
+                            toast = "SAVED TO CRATES — ${result.tracks.size} TRACKS"
+                        }
                     }
                 }
             },
@@ -657,10 +734,12 @@ fun TsfApp(
                 onOnboardingDone = { result ->
                     scope.launch {
                         try {
-                            val mindbeat = runtime.mindbeat.mindbeat
-                            mindbeat.setOnboardingSeeds(result.picked, result.genres)
-                            if (result.name.isNotBlank()) {
-                                runtime.mindbeat.trustKV.put("userName", result.name)
+                            withContext(Dispatchers.IO) {
+                                val mindbeat = runtime.mindbeat.mindbeat
+                                mindbeat.setOnboardingSeeds(result.picked, result.genres)
+                                if (result.name.isNotBlank()) {
+                                    runtime.mindbeat.trustKV.put("userName", result.name)
+                                }
                             }
                             refreshTasteNow()
                             refreshWireSoundNow()
@@ -678,7 +757,9 @@ fun TsfApp(
                 onNotForMe = { track ->
                     scope.launch {
                         try {
-                            runtime.mindbeat.mindbeat.notForMe(track, SourceSurface.USER_QUEUE)
+                            withContext(Dispatchers.IO) {
+                                runtime.mindbeat.mindbeat.notForMe(track, SourceSurface.USER_QUEUE)
+                            }
                             toast = "NOTED — FEWER LIKE ${track.title.uppercase()}"
                             refreshTasteNow()
                         } catch (c: CancellationException) {
@@ -761,7 +842,9 @@ fun TsfApp(
                 onBoostArtist = { artist ->
                     scope.launch {
                         try {
-                            runtime.mindbeat.mindbeat.boostArtist(artist)
+                            withContext(Dispatchers.IO) {
+                                runtime.mindbeat.mindbeat.boostArtist(artist)
+                            }
                             refreshTasteNow()
                         } catch (c: CancellationException) {
                             throw c
@@ -774,10 +857,12 @@ fun TsfApp(
                 onToggleMute = { artist, wasMuted ->
                     scope.launch {
                         try {
-                            if (wasMuted) {
-                                runtime.mindbeat.mindbeat.unmuteArtist(artist)
-                            } else {
-                                runtime.mindbeat.mindbeat.muteArtist(artist)
+                            withContext(Dispatchers.IO) {
+                                if (wasMuted) {
+                                    runtime.mindbeat.mindbeat.unmuteArtist(artist)
+                                } else {
+                                    runtime.mindbeat.mindbeat.muteArtist(artist)
+                                }
                             }
                             refreshTasteNow()
                         } catch (c: CancellationException) {
@@ -793,7 +878,9 @@ fun TsfApp(
                     wireState = wireState.copy(disabled = disabled, recsOff = disabled)
                     scope.launch {
                         try {
-                            runtime.mindbeat.mindbeat.setDisabled(disabled)
+                            withContext(Dispatchers.IO) {
+                                runtime.mindbeat.mindbeat.setDisabled(disabled)
+                            }
                         } catch (c: CancellationException) {
                             throw c
                         } catch (t: Throwable) {
@@ -806,12 +893,45 @@ fun TsfApp(
                 onToggleDataSaver = { enabled ->
                     dataSaver = enabled
                     tasteState = tasteState.copy(dataSaver = enabled)
-                    store.setDataSaver(enabled)
-                    NetworkRuntime.dataSaverActive = enabled
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) { store.setDataSaver(enabled) }
+                            NetworkRuntime.dataSaverActive = enabled
+                        } catch (c: CancellationException) {
+                            throw c
+                        } catch (t: Throwable) {
+                            NetworkRuntime.bestEffortFailure("app.taste.dataSaver", t)
+                        }
+                    }
                 },
                 onExportJson = { json ->
-                    File(context.filesDir, "tsf-taste-profile.json").writeText(json)
-                    shareText(context, json)
+                    scope.launch {
+                        val written = try {
+                            withContext(Dispatchers.IO) {
+                                // #126: write off Main; temp+rename keeps the
+                                // exported file atomic (never a partial read).
+                                val target = File(context.filesDir, "tsf-taste-profile.json")
+                                val tmp = File(context.filesDir, "tsf-taste-profile.json.tmp")
+                                tmp.writeText(json)
+                                if (!tmp.renameTo(target)) {
+                                    tmp.delete()
+                                    false
+                                } else {
+                                    true
+                                }
+                            }
+                        } catch (c: CancellationException) {
+                            throw c
+                        } catch (t: Throwable) {
+                            NetworkRuntime.bestEffortFailure("app.taste.export", t)
+                            false
+                        }
+                        if (written) {
+                            shareText(context, json)
+                        } else {
+                            toast = TasteSpec.EXPORT_FAIL_MSG
+                        }
+                    }
                 },
                 onReset = {
                     scope.launch {
@@ -923,6 +1043,28 @@ private fun TsfNavDock(
                     color = if (selected) PulseColors.orangeDeep else PulseColors.ink,
                 )
             }
+        }
+    }
+}
+
+/**
+ * #126: enqueue a metadata-override snapshot onto the single-flight
+ * background writer. `TsfStore.saveMetaOverrides` touches SharedPreferences,
+ * so it must never run on the main thread; failures stay observable.
+ */
+private fun persistMetaOverrides(
+    scope: CoroutineScope,
+    store: TsfStore,
+    overrides: Map<String, MetaOverride>,
+    stage: String,
+) {
+    scope.launch {
+        try {
+            store.saveMetaOverrides(overrides)
+        } catch (c: CancellationException) {
+            throw c
+        } catch (t: Throwable) {
+            NetworkRuntime.bestEffortFailure(stage, t)
         }
     }
 }
