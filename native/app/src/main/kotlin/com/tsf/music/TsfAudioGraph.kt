@@ -223,14 +223,15 @@ class TsfAudioGraph(
             val bus = VolumeBus { volume -> engine.applyBusVolume(volume) }
             val smartVolume = SmartVolumeController(
                 bus = bus,
-                getPersisted = { store.getSmartVolume() },
-                persist = { on -> store.setSmartVolume(on) },
+                getPersisted = { withContext(Dispatchers.IO) { store.getSmartVolume() } },
+                persist = { on -> withContext(Dispatchers.IO) { store.setSmartVolume(on) } },
             )
             val crossfade = CrossfadeEngine(
                 bus = bus,
-                persist = { seconds -> store.setCrossfadeSeconds(seconds) },
+                persist = { seconds ->
+                    withContext(Dispatchers.IO) { store.setCrossfadeSeconds(seconds) }
+                },
             )
-            crossfade.loadPersisted(store.getCrossfadeSeconds())
             val rate = PlaybackRateController(
                 store = rawKv,
                 applyRate = { r -> engine.setRate(r) },
@@ -343,10 +344,13 @@ class TsfAudioGraph(
             launchLogged("app.player.settings.smartVolume") { smartVolume.init() }
             launchLogged("app.player.settings.rate") { rate.initPlaybackRate() }
             val bootJob = launchLogged("app.player.boot") {
-                // #126: complete the off-Main ledger init before the controller
-                // boot calls PlaybackMindbeat.init from the Main scope; ordering
-                // prevents a Main-dispatched waiter pinning the core init mutex.
+                // #126: complete the off-Main ledger init and persisted
+                // settings reads before the controller boot calls
+                // PlaybackMindbeat.init from the Main scope; ordering prevents
+                // a Main-dispatched waiter pinning the core init mutex.
                 withContext(Dispatchers.IO) { mindbeatRuntime.init() }
+                val persistedCrossfade = withContext(Dispatchers.IO) { store.getCrossfadeSeconds() }
+                crossfade.loadPersisted(persistedCrossfade)
                 audio.boot()
             }
             launchLogged("app.player.active") { audio.onAppStateChanged("active") }

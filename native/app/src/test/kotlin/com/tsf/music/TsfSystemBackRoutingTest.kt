@@ -75,7 +75,9 @@ class TsfSystemBackRoutingTest {
 
     @Test
     fun systemBackFromStatsReturnsToThePulseShellNotExit() {
-        compose.waitForIdle()
+        awaitCondition {
+            runCatching { compose.onNodeWithTag("pulse-tab-bar").assertExists() }.isSuccess
+        }
         // Route to Stats via the real Home avatar shortcut.
         compose.onNodeWithTag(PulseTestTags.HOME_AVATAR).performClick()
         compose.waitForIdle()
@@ -93,7 +95,9 @@ class TsfSystemBackRoutingTest {
 
     @Test
     fun systemBackFromGenreExplorerReturnsToThePulseShellNotExit() {
-        compose.waitForIdle()
+        awaitCondition {
+            runCatching { compose.onNodeWithTag("pulse-tab-bar").assertExists() }.isSuccess
+        }
         compose.onNodeWithTag("tab-library").performClick()
         compose.waitForIdle()
         compose.onNodeWithTag(PulseTestTags.GENRE_MAP_BTN).performClick()

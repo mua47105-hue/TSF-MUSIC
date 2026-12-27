@@ -34,10 +34,16 @@ import java.net.URL
 
 /** SharedPreferences-backed raw KV for the audio service. */
 class PrefsRawKeyValueStore(private val prefs: SharedPreferences) : RawKeyValueStore {
-    override suspend fun getRaw(key: String): String? = prefs.tsfStringValue(key)
+    // #126: SharedPreferences first access and disk reads run off Main so the
+    // service/graph boot and queue persistence never block the main looper.
+    override suspend fun getRaw(key: String): String? = withContext(Dispatchers.IO) {
+        prefs.tsfStringValue(key)
+    }
 
     override suspend fun setRaw(key: String, value: String) {
-        prefs.edit().putString(key, value).apply()
+        withContext(Dispatchers.IO) {
+            prefs.edit().putString(key, value).apply()
+        }
     }
 }
 
@@ -138,8 +144,9 @@ class PrefsDownloadIndex(private val prefs: SharedPreferences) : DownloadIndex {
         }
     }
 
-    override suspend fun localUriFor(id: String): String? =
+    override suspend fun localUriFor(id: String): String? = withContext(Dispatchers.IO) {
         decode().firstOrNull { it.id == id }?.localUri?.takeIf { it.isNotBlank() }
+    }
 }
 
 /** Real image prefetch: opens the artwork URI and closes it without buffering a body. */
@@ -281,7 +288,9 @@ class PlaybackService : MediaSessionService() {
         bus = VolumeBus { volume -> engine.applyBusVolume(volume) }
         val smartVolume = SmartVolumeController(
             bus = bus,
-            getPersisted = { prefs.tsfBooleanValue("tsf.smartVolume.v1", true) },
+            getPersisted = {
+                rawKv.getRaw("tsf.smartVolume.v1")?.let { parseStoredBoolean(it, true) }
+            },
             persist = { on -> rawKv.setRaw("tsf.smartVolume.v1", on.toString()) },
         )
         val crossfade = CrossfadeEngine(

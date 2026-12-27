@@ -106,7 +106,7 @@ class TsfHapticsIntegrationTest {
 
     private fun memoryStore(): TsfStore = TsfStore(
         object : KeyValueStore {
-            private val map = HashMap<String, String>()
+            private val map = java.util.concurrent.ConcurrentHashMap<String, String>()
             override fun get(key: String): String? = map[key]
             override fun set(key: String, value: String) {
                 map[key] = value
@@ -116,6 +116,16 @@ class TsfHapticsIntegrationTest {
             }
         },
     )
+
+    /** #126: haptics writes are persisted on a single-flight IO scope. */
+    private fun awaitValue(timeoutMs: Long = 3_000L, condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (!condition() && System.currentTimeMillis() < deadline) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(5L)
+        }
+        assertTrue("condition not met within ${timeoutMs}ms", condition())
+    }
 
     private fun awaitSpecs(sink: RecordingSink, count: Int) {
         val deadline = System.currentTimeMillis() + 3_000L
@@ -146,8 +156,9 @@ class TsfHapticsIntegrationTest {
 
         first.haptics.setReducedHaptics(true)
         assertEquals(HapticGenreMode.UNIFORM, first.haptics.cycleGenreMode())
-        assertTrue(first.store.getReducedHaptics())
-        assertEquals("uniform", first.store.getHapticGenreMode())
+        awaitValue {
+            first.store.getReducedHaptics() && first.store.getHapticGenreMode() == "uniform"
+        }
 
         // Simulated process death: a fresh container must hydrate the persisted
         // settings before opening the gate.
@@ -164,15 +175,15 @@ class TsfHapticsIntegrationTest {
         assertTrue("reduced haptics must silence every event", sink.specs.isEmpty())
 
         second.haptics.setReducedHaptics(false)
-        assertFalse(second.store.getReducedHaptics())
+        awaitValue { !second.store.getReducedHaptics() }
         second.haptics.fire(HapticAction.HEART_TAP, track)
         awaitSpecs(sink, 1)
         assertEquals(HapticSpec("impact", "medium"), sink.specs.single())
 
         assertEquals(HapticGenreMode.OFF, second.haptics.cycleGenreMode())
-        assertEquals("off", second.store.getHapticGenreMode())
+        awaitValue { second.store.getHapticGenreMode() == "off" }
         assertEquals(HapticGenreMode.AUTO, second.haptics.cycleGenreMode())
-        assertEquals("auto", second.store.getHapticGenreMode())
+        awaitValue { second.store.getHapticGenreMode() == "auto" }
     }
 
     @Test
@@ -256,7 +267,7 @@ class TsfHapticsIntegrationTest {
         assertEquals(7, sink.specs.size)
         assertEquals(HapticSpec("impact", "light"), sink.specs.last())
         assertEquals(HapticGenreMode.OFF, host.cycleGenreMode())
-        assertEquals("off", store.getHapticGenreMode())
+        awaitValue { store.getHapticGenreMode() == "off" }
         host.resetBeatMemory(pop.id)
         host.fire(HapticAction.BEAT_TICK, pop, 700.0)
         assertEquals(7, sink.specs.size)

@@ -1,6 +1,12 @@
 package com.tsf.music
 
+import android.content.Context
+import android.content.SharedPreferences
 import android.os.Looper
+import com.tsf.music.core.audio.HapticGenreMode
+import com.tsf.music.core.audio.HapticSink
+import com.tsf.music.core.audio.HapticSpec
+import com.tsf.music.core.audio.PrefsRawKeyValueStore
 import com.tsf.music.core.database.KeyValueStore
 import com.tsf.music.core.database.SqliteTrace
 import com.tsf.music.core.database.TsfStore
@@ -14,8 +20,13 @@ import com.tsf.music.core.network.FetchFn
 import com.tsf.music.core.network.FetchResponse
 import com.tsf.music.core.network.NetworkRuntime
 import java.io.File
+import java.lang.reflect.Proxy
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -224,5 +235,91 @@ class MainThreadIoTest {
         assertNotNull(home)
         assertTrue("expected store I/O during hydrateHome", kv.threads.isNotEmpty())
         assertOffMain("hydrateHome store KV", kv.threads, kv.keys)
+    }
+
+    @Test
+    fun hapticsSettersPersistOffMainLooper() {
+        val app = RuntimeEnvironment.getApplication()
+        val kv = RecordingKV(AndroidKeyValueStore(app))
+        val store = TsfStore(kv)
+        val sink = object : HapticSink {
+            override suspend fun fire(spec: HapticSpec) = Unit
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val host = TsfHapticsRuntime(store, sink, scope)
+        try {
+            host.hydrate()
+            kv.threads.clear()
+            kv.keys.clear()
+            host.setReducedHaptics(true)
+            assertEquals(HapticGenreMode.UNIFORM, host.cycleGenreMode())
+            val observer = TsfStore(AndroidKeyValueStore(app))
+            val deadline = System.currentTimeMillis() + 3_000L
+            while (
+                !(observer.getReducedHaptics() && observer.getHapticGenreMode() == "uniform") &&
+                System.currentTimeMillis() < deadline
+            ) {
+                Thread.sleep(5L)
+            }
+            assertTrue(observer.getReducedHaptics())
+            assertEquals("uniform", observer.getHapticGenreMode())
+            assertTrue("expected persisted haptic KV writes", kv.keys.isNotEmpty())
+            assertOffMain("haptics persistence KV", kv.threads.toList(), kv.keys.toList())
+            observer.setReducedHaptics(false)
+            observer.setHapticGenreMode("auto")
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun audioPrefsStoreRunsReadsAndWritesOffMainLooper() {
+        val app = RuntimeEnvironment.getApplication()
+        val prefs = app.getSharedPreferences("audio-io-prefs", Context.MODE_PRIVATE)
+        val threads = CopyOnWriteArrayList<Thread>()
+        val raw = PrefsRawKeyValueStore(recordingPreferences(prefs, threads))
+        runBlocking {
+            raw.setRaw("audio-io-key", "audio-io-value")
+            assertEquals("audio-io-value", raw.getRaw("audio-io-key"))
+        }
+        assertTrue("expected SharedPreferences access to be traced", threads.size >= 2)
+        val main = Looper.getMainLooper().thread
+        val onMain = threads.count { it === main }
+        assertEquals("SharedPreferences I/O ran $onMain times on the main looper thread", 0, onMain)
+    }
+
+    private fun recordingPreferences(
+        delegate: SharedPreferences,
+        threads: MutableList<Thread>,
+    ): SharedPreferences {
+        val handler = java.lang.reflect.InvocationHandler { proxy, method, args ->
+            if (method.declaringClass == Any::class.java) {
+                method.invoke(proxy, *(args ?: emptyArray<Any?>()))
+            } else {
+                threads.add(Thread.currentThread())
+                if (method.name == "edit") {
+                    val editor = delegate.edit()
+                    Proxy.newProxyInstance(
+                        SharedPreferences.Editor::class.java.classLoader,
+                        arrayOf(SharedPreferences.Editor::class.java),
+                    ) { editorProxy, editorMethod, editorArgs ->
+                        if (editorMethod.declaringClass == Any::class.java) {
+                            editorMethod.invoke(editorProxy, *(editorArgs ?: emptyArray<Any?>()))
+                        } else {
+                            threads.add(Thread.currentThread())
+                            val result = editorMethod.invoke(editor, *(editorArgs ?: emptyArray<Any?>()))
+                            if (result === editor) editorProxy else result
+                        }
+                    }
+                } else {
+                    method.invoke(delegate, *(args ?: emptyArray<Any?>()))
+                }
+            }
+        }
+        return Proxy.newProxyInstance(
+            SharedPreferences::class.java.classLoader,
+            arrayOf(SharedPreferences::class.java),
+            handler,
+        ) as SharedPreferences
     }
 }

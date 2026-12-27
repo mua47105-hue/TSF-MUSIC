@@ -15,8 +15,11 @@ import com.tsf.music.core.audio.TempoClass
 import com.tsf.music.core.audio.hapticEvent
 import com.tsf.music.core.database.TsfStore
 import com.tsf.music.core.model.Track
+import com.tsf.music.core.network.NetworkRuntime
 import com.tsf.music.feature.core.PulseHapticsHost
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -92,10 +95,26 @@ class TsfHapticsRuntime(
     private val _genreMode = MutableStateFlow(HapticGenreMode.AUTO)
     override val reducedHaptics: StateFlow<Boolean> = _reducedHaptics
     override val genreMode: StateFlow<HapticGenreMode> = _genreMode
+    // #126: settings writes are SharedPreferences-backed. A single-flight IO
+    // child scope keeps them ordered and off the Main thread while the UI
+    // state updates synchronously for immediate pill feedback.
+    private val persistScope = CoroutineScope(scope.coroutineContext + Dispatchers.IO.limitedParallelism(1))
 
     @Volatile private var hydrated = false
     private var beatTrackId: String? = null
     private var lastBeatIndex: Int = -1
+
+    private fun persist(stage: String, block: () -> Unit) {
+        persistScope.launch {
+            try {
+                block()
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                NetworkRuntime.bestEffortFailure(stage, t)
+            }
+        }
+    }
 
     /** Reads both persisted settings, then opens the hydration gate. */
     @Synchronized
@@ -108,8 +127,8 @@ class TsfHapticsRuntime(
 
     @Synchronized
     override fun setReducedHaptics(reduced: Boolean) {
-        store.setReducedHaptics(reduced)
         _reducedHaptics.value = reduced
+        persist("app.haptics.persist.reduced") { store.setReducedHaptics(reduced) }
     }
 
     @Synchronized
@@ -119,8 +138,8 @@ class TsfHapticsRuntime(
             HapticGenreMode.UNIFORM -> HapticGenreMode.OFF
             HapticGenreMode.OFF -> HapticGenreMode.AUTO
         }
-        store.setHapticGenreMode(next.wire)
         _genreMode.value = next
+        persist("app.haptics.persist.genreMode") { store.setHapticGenreMode(next.wire) }
         return next
     }
 

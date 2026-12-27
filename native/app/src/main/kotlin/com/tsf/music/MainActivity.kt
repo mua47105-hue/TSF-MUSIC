@@ -10,14 +10,22 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.tsf.music.core.audio.PlaybackService
+import com.tsf.music.core.designsystem.PulseColors
 import com.tsf.music.core.designsystem.PulseTheme
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * #37 — real foreground MediaSessionService lifecycle for the shipped app.
@@ -33,30 +41,48 @@ import kotlinx.coroutines.launch
  */
 class MainActivity : ComponentActivity() {
     private var sessionController: DeferredHandle<MediaController>? = null
+    private val containerReady = mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // P0 #3 / A47: install the real network+persistence graph and fetch the
         // true network kind exactly once at setup (TS PlayerProvider.tsx:260).
-        TsfContainer.init(applicationContext)
+        // #126: database open + persisted store hydration run off Main; the
+        // shell waits for the boot gate instead of composing against a
+        // half-built graph or stalling the main looper on disk I/O.
         TsfContainer.postNotificationsRequester = {
             requestPostNotificationsOnce()
         }
-        // #37/#81 — the service + its session exist before the first note.
-        // Plain startService (foreground-app context): Media3 promotes the
-        // service to the foreground itself once playback starts and the
-        // media notification must show — a startForegroundService here would
-        // arm the FGS start timeout that an idle player never discharges.
-        startPlaybackService(applicationContext)
-        lifecycleScope.launch { TsfContainer.refreshAtBoot() }
-        bindSessionController()
+        containerReady.value = TsfContainer.isInitialized()
+        lifecycleScope.launch {
+            if (!TsfContainer.isInitialized()) {
+                withContext(Dispatchers.IO) {
+                    TsfContainer.init(applicationContext)
+                }
+            }
+            // #37/#81 — the service + its session exist before the first note.
+            // Plain startService (foreground-app context): Media3 promotes the
+            // service to the foreground itself once playback starts and the
+            // media notification must show — a startForegroundService here would
+            // arm the FGS start timeout that an idle player never discharges.
+            // Started only after the graph exists so the service adopts the
+            // same MINDBEAT runtime instead of opening SQLite on Main.
+            startPlaybackService(applicationContext)
+            bindSessionController()
+            TsfContainer.refreshAtBoot()
+            containerReady.value = true
+        }
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
         )
         setContent {
             PulseTheme {
-                TsfApp()
+                if (containerReady.value || TsfContainer.isInitialized()) {
+                    TsfApp()
+                } else {
+                    Box(Modifier.fillMaxSize().background(PulseColors.paper))
+                }
             }
         }
     }

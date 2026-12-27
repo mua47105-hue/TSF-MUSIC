@@ -88,12 +88,15 @@ object TsfContainer {
     @Volatile private var networkCallback: ConnectivityManager.NetworkCallback? = null
     @Volatile private var networkCallbackManager: ConnectivityManager? = null
 
+    /** #126 test seam: observes KV thread affinity during real container boot. */
+    @Volatile internal var keyValueStoreFactory: ((Context) -> KeyValueStore)? = null
+
     @Synchronized
     fun init(context: Context, hapticSink: HapticSink? = null): Runtime {
         instance?.let { return it } // idempotent: never leak a second DB graph
         AndroidSqliteDriver.install()
         val app = context.applicationContext
-        val kv = AndroidKeyValueStore(app)
+        val kv = keyValueStoreFactory?.invoke(app) ?: AndroidKeyValueStore(app)
         val store = TsfStore(kv)
         // #118 E4/E10 — hydrate the local metadata-override cache at boot.
         MetaOverrides.init { store.getMetaOverrides() }
@@ -142,6 +145,9 @@ object TsfContainer {
     }
 
     fun get(): Runtime = instance ?: error("TsfContainer.init() must be called first")
+
+    /** True once the process-wide graph is installed (used by the async boot gate). */
+    fun isInitialized(): Boolean = instance != null
 
     /**
      * Wave 7 (#17): the real audio graph built once over `:core:audio`
@@ -222,6 +228,7 @@ object TsfContainer {
         instance = null
         HapticsRuntime.resetHapticsHydrationForTests()
         postNotificationsRequester = null
+        keyValueStoreFactory = null
         MetaOverrides.resetForTests()
         PlaybackEngineGraph.resetForTests()
         TsfMindbeat.resetForTests()

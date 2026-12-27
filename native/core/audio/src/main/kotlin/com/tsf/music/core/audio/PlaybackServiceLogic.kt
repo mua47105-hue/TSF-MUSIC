@@ -2,6 +2,8 @@ package com.tsf.music.core.audio
 
 import com.tsf.music.core.model.Track
 import com.tsf.music.core.model.TrackSource
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.math.max
 import kotlin.math.min
 
@@ -51,8 +53,12 @@ class PlaybackServiceLogic(
         headlessInitDone = true
         headlessInitCalls += 1
         try {
-            mindbeat.init()
-            mindbeat.warmHeavyTables()
+            // #126: ledger/KV hydrate work must not block the service's Main
+            // HandlerDispatcher during headless boot.
+            withContext(Dispatchers.IO) {
+                mindbeat.init()
+                mindbeat.warmHeavyTables()
+            }
         } catch (t: Throwable) {
             rethrowCancellation(t)
             Unit
