@@ -10,6 +10,8 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import com.tsf.music.core.database.DownloadHttp
 import com.tsf.music.core.database.DownloadManager
+import com.tsf.music.core.model.Collection
+import com.tsf.music.core.model.CollectionKind
 import com.tsf.music.core.model.Track
 import com.tsf.music.core.model.TrackSource
 import com.tsf.music.core.network.FetchFn
@@ -35,6 +37,10 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * #34 app integration: the shipped `TsfApp` injects a repository over the real
@@ -217,6 +223,133 @@ class TsfPulseRepositoryTest {
         val restored = second.snapshot().playlists.single { it.id == created.id }
         assertEquals("Wire Dispatch", restored.name)
         assertEquals(listOf("wire-saved-1"), restored.tracks.map { it.id })
+    }
+
+    @Test
+    fun refreshCatalogIndexWaitsOnTheSharedRepositoryLock() {
+        val runtime = TsfContainer.get()
+        val track = hostTrack("lock-track")
+        runtime.store.toggleFavorite(track)
+        val repo = repository(runtime = runtime)
+        assertTrue(repo.snapshot().catalogTracks.any { it.id == track.id })
+        val lockField = TsfPulseRepository::class.java.getDeclaredField("lock").apply { isAccessible = true }
+        val knownField = TsfPulseRepository::class.java.getDeclaredField("knownTracks").apply { isAccessible = true }
+        val lock = lockField.get(repo)!!
+        val started = CountDownLatch(1)
+        val finished = CountDownLatch(1)
+        val failure = AtomicReference<Throwable?>(null)
+        val worker = Thread({
+            started.countDown()
+            try {
+                repo.createPlaylist("Lock Discipline")
+            } catch (t: Throwable) {
+                failure.set(t)
+            } finally {
+                finished.countDown()
+            }
+        }, "pulse-refresh-lock-probe")
+        try {
+            synchronized(lock) {
+                val iterator = (knownField.get(repo) as Map<*, *>).keys.iterator()
+                assertTrue(iterator.hasNext())
+                worker.start()
+                assertTrue(started.await(2, TimeUnit.SECONDS))
+                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+                while (
+                    System.nanoTime() < deadline &&
+                    finished.count > 0 &&
+                    worker.state != Thread.State.BLOCKED
+                ) {
+                    Thread.sleep(5)
+                }
+                // The old @Synchronized(this) refresh completed while `lock`
+                // was held; the fixed refresh must block on the shared lock.
+                assertEquals("refreshCatalogIndex must wait for the shared repository lock", 1L, finished.count)
+                assertEquals(Thread.State.BLOCKED, worker.state)
+                // Iterating the catalog while the lock is held stays safe.
+                assertNotNull(iterator.next())
+            }
+            assertTrue(finished.await(5, TimeUnit.SECONDS))
+            worker.join(5_000)
+            assertFalse(worker.isAlive)
+            assertTrue("createPlaylist failed: ${failure.get()}", failure.get() == null)
+            assertTrue(repo.snapshot().playlists.any { it.name == "Lock Discipline" })
+        } finally {
+            if (worker.isAlive) worker.join(5_000)
+        }
+    }
+
+    @Test
+    fun concurrentSnapshotFavoriteAndCollectionMutationsNeverThrowOrDropCatalogRows() {
+        val runtime = TsfContainer.get()
+        val seeded = (0 until 12).map { hostTrack("race-$it") }
+        seeded.forEach { runtime.store.toggleFavorite(it) }
+        val repo = repository(runtime = runtime)
+        val failures = ConcurrentLinkedQueue<Throwable>()
+        val start = CountDownLatch(1)
+        val done = CountDownLatch(4)
+        val collection = Collection(
+            id = "artist-race",
+            title = "Race Artist",
+            artwork = "",
+            kind = CollectionKind.ARTIST,
+        )
+        val extra = hostTrack("race-extra")
+        val workers = listOf(
+            Thread {
+                try {
+                    start.await()
+                    repeat(80) { i ->
+                        val snap = repo.snapshot()
+                        assertTrue(snap.catalogTracks.isNotEmpty())
+                        assertTrue(snap.catalogTracks.any { it.id == "race-${i % 12}" })
+                    }
+                } catch (t: Throwable) {
+                    failures.add(t)
+                } finally {
+                    done.countDown()
+                }
+            },
+            Thread {
+                try {
+                    start.await()
+                    repeat(120) { repo.favoriteTracks(seeded.map { it.id }.toSet()) }
+                } catch (t: Throwable) {
+                    failures.add(t)
+                } finally {
+                    done.countDown()
+                }
+            },
+            Thread {
+                try {
+                    start.await()
+                    repeat(120) { i ->
+                        repo.cacheCollectionTracks(collection, listOf(extra.copy(id = "race-cache-$i")))
+                    }
+                } catch (t: Throwable) {
+                    failures.add(t)
+                } finally {
+                    done.countDown()
+                }
+            },
+            Thread {
+                try {
+                    start.await()
+                    repeat(80) { repo.snapshot() }
+                } catch (t: Throwable) {
+                    failures.add(t)
+                } finally {
+                    done.countDown()
+                }
+            },
+        )
+        workers.forEach { it.start() }
+        start.countDown()
+        assertTrue(done.await(30, TimeUnit.SECONDS))
+        workers.forEach { it.join(5_000) }
+        assertTrue("concurrent repository access failed: ${failures.peek()}", failures.isEmpty())
+        val finalIds = repo.snapshot().catalogTracks.map { it.id }.toSet()
+        assertTrue(finalIds.containsAll(seeded.map { it.id }))
     }
 
     @Test

@@ -86,16 +86,16 @@ class TsfPulseRepository(
     private var cachedCrates: List<LibraryCrate>? = null
     private var hydratedRise: List<Track> = emptyList()
 
-    init {
-        refreshCatalogIndex()
-    }
-
     private fun record(track: Track) {
         synchronized(lock) { knownTracks.putIfAbsent(track.id, track) }
     }
 
-    @Synchronized
     private fun refreshCatalogIndex() {
+        // #154: read the persisted store outside the lock, then publish the
+        // rebuilt index under the single shared monitor. Preserve entries
+        // added by concurrent `record()`/collection mutations while the
+        // store snapshot was being read so a refresh never drops them.
+        val existingBeforeRead = synchronized(lock) { knownTracks.toMap() }
         val favs = store.getFavorites()
         val recents = store.getRecents()
         val playlists = store.getPlaylists()
@@ -108,19 +108,28 @@ class TsfPulseRepository(
         allTracks.addAll(downloaded)
         for (playlist in playlists) allTracks.addAll(playlist.tracks)
         for (shelf in shelves) allTracks.addAll(shelf.tracks)
-        knownTracks.clear()
-        chartTracks.clear()
+        val newKnown = LinkedHashMap<String, Track>()
         for (track in allTracks) {
-            if (!knownTracks.containsKey(track.id)) knownTracks[track.id] = track
+            if (!newKnown.containsKey(track.id)) newKnown[track.id] = track
         }
-        for (shelf in shelves) chartTracks[shelf.collection.id] = shelf.tracks
+        val newCharts = LinkedHashMap<String, List<Track>>()
+        for (shelf in shelves) newCharts[shelf.collection.id] = shelf.tracks
         val feedNewAlbums: List<Collection> = feed?.newAlbums ?: emptyList()
         val feedFeatured: List<Collection> = feed?.featured ?: emptyList()
         for (album in feedNewAlbums + feedFeatured) {
             // #78: only record chart entries that actually carry rows — an
             // empty entry would shadow the kind-based fallback forever.
-            val current: List<Track> = chartTracks[album.id] ?: emptyList()
-            if (current.isNotEmpty()) chartTracks[album.id] = current
+            val current: List<Track> = newCharts[album.id] ?: emptyList()
+            if (current.isNotEmpty()) newCharts[album.id] = current
+        }
+        synchronized(lock) {
+            for ((id, track) in knownTracks) {
+                if (!existingBeforeRead.containsKey(id)) newKnown.putIfAbsent(id, track)
+            }
+            knownTracks.clear()
+            knownTracks.putAll(newKnown)
+            chartTracks.clear()
+            chartTracks.putAll(newCharts)
         }
     }
 
@@ -136,7 +145,6 @@ class TsfPulseRepository(
     }
 
     override fun snapshot(): PulseShellSnapshot {
-        refreshCatalogIndex()
         val favorites = store.getFavorites()
         val recents = store.getRecents()
         val playlists = store.getPlaylists()
