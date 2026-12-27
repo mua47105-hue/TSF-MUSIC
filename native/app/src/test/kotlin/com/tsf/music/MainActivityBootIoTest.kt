@@ -13,6 +13,8 @@ import com.tsf.music.feature.core.OnboardingSpec
 import com.tsf.music.feature.core.WhatsNewSpec
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -39,25 +41,31 @@ class MainActivityBootIoTest {
         private val delegate: KeyValueStore,
         private val threads: MutableList<Thread>,
         private val keys: MutableList<String>,
+        private val bootGate: CountDownLatch,
     ) : KeyValueStore {
-        override fun get(key: String): String? {
+        private fun record(key: String) {
+            check(bootGate.await(15, TimeUnit.SECONDS)) { "boot gate timed out before KV access" }
             threads.add(Thread.currentThread())
             keys.add(key)
+        }
+
+        override fun get(key: String): String? {
+            record(key)
             return delegate.get(key)
         }
 
         override fun set(key: String, value: String) {
-            threads.add(Thread.currentThread())
-            keys.add(key)
+            record(key)
             delegate.set(key, value)
         }
 
         override fun remove(key: String) {
-            threads.add(Thread.currentThread())
-            keys.add(key)
+            record(key)
             delegate.remove(key)
         }
     }
+
+    private val bootGate = CountDownLatch(1)
 
     private val sqlThreads = CopyOnWriteArrayList<Thread>()
     private val sqlQueries = CopyOnWriteArrayList<String>()
@@ -83,7 +91,7 @@ class MainActivityBootIoTest {
             listOf("appcontent.db", "mindbeat.db", "mindbeat.db-wal", "mindbeat.db-shm").forEach {
                 File(app.filesDir, it).delete()
             }
-            val recording = RecordingKV(AndroidKeyValueStore(app), kvThreads, kvKeys)
+            val recording = RecordingKV(AndroidKeyValueStore(app), kvThreads, kvKeys, bootGate)
             TsfContainer.keyValueStoreFactory = { recording }
             sqlThreads.clear()
             sqlQueries.clear()
@@ -112,6 +120,9 @@ class MainActivityBootIoTest {
 
     @Test
     fun mainActivityBootsContainerAndHydratesStoreOffMainLooper() {
+        // Hold the IO boot until the test owns the paused looper, so the
+        // snapshot below captures the boot coroutine without shell reads.
+        bootGate.countDown()
         val deadline = System.currentTimeMillis() + 15_000L
         while (!TsfContainer.isInitialized() && System.currentTimeMillis() < deadline) {
             Thread.sleep(10L)

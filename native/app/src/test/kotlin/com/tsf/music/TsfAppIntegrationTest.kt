@@ -1,5 +1,6 @@
 package com.tsf.music
 
+import android.os.Looper
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -16,6 +17,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 
 /**
@@ -44,6 +46,7 @@ class TsfAppIntegrationTest {
     private fun awaitCondition(timeoutMs: Long = 15_000, condition: () -> Boolean) {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (!condition() && System.currentTimeMillis() < deadline) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
             compose.mainClock.advanceTimeBy(100L)
             compose.waitForIdle()
             Thread.sleep(10L)
@@ -136,15 +139,25 @@ class TsfAppIntegrationTest {
         val store = TsfContainer.get().store
         try {
             controller.setSmartVolume(false)
+            // #126: persistence is intentionally off Main, so the store lands
+            // asynchronously while the live controller state updates at once.
+            awaitCondition { !store.getSmartVolume() }
             assertEquals(false, store.getSmartVolume())
             controller.setCrossfadeSeconds(4)
+            awaitCondition { store.getCrossfadeSeconds() == 4 }
             assertEquals(4, store.getCrossfadeSeconds())
             controller.setPlaybackRate(1.25)
+            awaitCondition { kotlin.math.abs(store.getPlaybackRate() - 1.25) < 0.0001 }
             assertEquals(1.25, store.getPlaybackRate(), 0.0001)
         } finally {
             controller.setSmartVolume(true)
             controller.setCrossfadeSeconds(0)
             controller.setPlaybackRate(1.0)
+            awaitCondition {
+                store.getSmartVolume() &&
+                    store.getCrossfadeSeconds() == 0 &&
+                    kotlin.math.abs(store.getPlaybackRate() - 1.0) < 0.0001
+            }
         }
     }
 }
