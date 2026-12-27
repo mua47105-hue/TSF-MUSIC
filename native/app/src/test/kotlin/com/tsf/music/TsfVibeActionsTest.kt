@@ -1,5 +1,6 @@
 package com.tsf.music
 
+import android.os.Looper
 import com.tsf.music.core.model.Track
 import com.tsf.music.core.model.TrackSource
 import kotlinx.coroutines.runBlocking
@@ -13,6 +14,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 
 /**
@@ -37,6 +39,35 @@ class TsfVibeActionsTest {
     @After
     fun tearDown() {
         TsfContainer.resetForTests()
+    }
+
+    /**
+     * #126: audio boot hydrates the ledger off Main then resumes controller
+     * boot on Main; pump the paused Robolectric main looper until it finishes.
+     */
+    private fun awaitBoot(graph: TsfAudioGraph, timeoutMs: Long = 15_000) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (graph.bootJob.isActive && System.currentTimeMillis() < deadline) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(10L)
+        }
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        assertTrue("audio boot did not complete within ${timeoutMs}ms", graph.bootJob.isCompleted)
+    }
+
+    /**
+     * #126: controller actions dispatch on Main and real ledger writes suspend
+     * to IO before resuming on Main; pump the paused main looper until the
+     * requested state is observed.
+     */
+    private fun awaitMain(timeoutMs: Long = 15_000, condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (!condition() && System.currentTimeMillis() < deadline) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(5L)
+        }
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        assertTrue("condition not met within ${timeoutMs}ms", condition())
     }
 
     private fun queueTrack(id: String) = Track(
@@ -81,6 +112,7 @@ class TsfVibeActionsTest {
         val picks = listOf(queueTrack("p1"), queueTrack("p2"))
         val fake = FakeVibe(picks, surprise = null)
         val graph = TsfAudioGraph.build(app, TsfContainer.get().store, vibeActions = fake)
+        awaitBoot(graph)
         val controller = graph.player
         runBlocking {
             graph.engine.setQueue(listOf(queueTrack("a"), queueTrack("b")), 0)
@@ -89,6 +121,9 @@ class TsfVibeActionsTest {
         }
 
         controller.vibeShiftQueue()
+        awaitMain {
+            graph.audio.state.value.queue.map { it.id } == listOf("a", "p1", "p2", "b")
+        }
 
         assertEquals(1, fake.shiftSeeds.size)
         assertEquals("a", fake.shiftSeeds.single()?.id)
@@ -103,6 +138,7 @@ class TsfVibeActionsTest {
         val surprise = queueTrack("s1")
         val fake = FakeVibe(emptyList(), surprise = surprise)
         val graph = TsfAudioGraph.build(app, TsfContainer.get().store, vibeActions = fake)
+        awaitBoot(graph)
         val controller = graph.player
         runBlocking {
             graph.engine.setQueue(listOf(queueTrack("a"), queueTrack("b"), queueTrack("c")), 0)
@@ -110,6 +146,7 @@ class TsfVibeActionsTest {
         }
 
         controller.surpriseMe()
+        awaitMain { graph.audio.state.value.active?.id == "s1" }
 
         assertEquals(listOf("a", "b", "c"), fake.surpriseExcludes.single())
         assertEquals("s1", graph.audio.state.value.active?.id)
@@ -119,6 +156,7 @@ class TsfVibeActionsTest {
     fun optimizeQueueByVibeRunsTheRealQueueEngineAndKeepsEveryRow() {
         val fake = FakeVibe(emptyList(), surprise = null)
         val graph = TsfAudioGraph.build(app, TsfContainer.get().store, vibeActions = fake)
+        awaitBoot(graph)
         val controller = graph.player
         val tracks = (0 until 5).map { queueTrack("q$it") }
         runBlocking {
@@ -127,6 +165,9 @@ class TsfVibeActionsTest {
         }
 
         controller.optimizeQueueByVibe()
+        awaitMain {
+            graph.audio.state.value.queue.map { it.id }.toSet() == tracks.map { it.id }.toSet()
+        }
 
         val queueIds = graph.audio.state.value.queue.map { it.id }.toSet()
         // The optimizer removes and re-adds every upcoming row; no row may
@@ -138,6 +179,7 @@ class TsfVibeActionsTest {
     fun energyForResolvesThroughTheVibeSeamPerTrack() {
         val fake = FakeVibe(emptyList(), surprise = null)
         val graph = TsfAudioGraph.build(app, TsfContainer.get().store, vibeActions = fake)
+        awaitBoot(graph)
         val controller = graph.player
         val track = queueTrack("a")
 

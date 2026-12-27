@@ -45,6 +45,7 @@ import com.tsf.music.feature.core.PlayerController
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -157,6 +158,8 @@ class TsfAudioGraph(
     val scope: CoroutineScope,
     val player: PlayerController,
     val mindbeatRuntime: TsfMindbeatRuntime,
+    /** Shipped off-Main boot chain; exposed for deterministic integration awaits. */
+    internal val bootJob: Job,
 ) {
     fun onAppState(newState: String) {
         // #82 — foreground/background is written to the ONE process-wide
@@ -298,7 +301,7 @@ class TsfAudioGraph(
                 vibeActions = vibeActions ?: mindbeatRuntime.mindbeat?.let { TsfMindbeatVibeActions(it) },
             )
 
-            fun launchLogged(stage: String, block: suspend () -> Unit) {
+            fun launchLogged(stage: String, block: suspend () -> Unit): Job =
                 scope.launch {
                     try {
                         block()
@@ -308,7 +311,6 @@ class TsfAudioGraph(
                         NetworkRuntime.bestEffortFailure(stage, t)
                     }
                 }
-            }
 
             // #37 — the app graph joins the shared event hub (the service's
             // logic handlers join the same hub from the service side) and
@@ -340,7 +342,7 @@ class TsfAudioGraph(
 
             launchLogged("app.player.settings.smartVolume") { smartVolume.init() }
             launchLogged("app.player.settings.rate") { rate.initPlaybackRate() }
-            launchLogged("app.player.boot") {
+            val bootJob = launchLogged("app.player.boot") {
                 // #126: complete the off-Main ledger init before the controller
                 // boot calls PlaybackMindbeat.init from the Main scope; ordering
                 // prevents a Main-dispatched waiter pinning the core init mutex.
@@ -365,7 +367,7 @@ class TsfAudioGraph(
                     }
                 }
             }
-            return TsfAudioGraph(engine, audio, sleep, focus, bus, scope, player, mindbeatRuntime)
+            return TsfAudioGraph(engine, audio, sleep, focus, bus, scope, player, mindbeatRuntime, bootJob)
         }
     }
 }
