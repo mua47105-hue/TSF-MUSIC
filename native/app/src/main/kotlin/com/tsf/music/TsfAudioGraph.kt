@@ -196,7 +196,11 @@ class TsfAudioGraph(
             val library = KvPlaybackLibraryStore(rawKv)
             val downloadIndex = PrefsDownloadIndex(prefs)
 
-            val dataSaver = { store.getDataSaver() }
+            // #126: PrewarmManager/ImagePrewarmManager invoke this gate
+            // synchronously on the caller (Main) thread. Read the process-wide
+            // cache hydrated off-Main at boot and kept in sync on toggle
+            // instead of touching the SharedPreferences-backed store here.
+            val dataSaver = { NetworkRuntime.dataSaverActive }
             // A47/F3: every gate reads a fresh, throttled probe of the
             // installed network-state provider (never a boot-time snapshot).
             val networkKind = { freshNetworkKind() }

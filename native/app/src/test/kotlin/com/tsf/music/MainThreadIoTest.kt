@@ -6,7 +6,10 @@ import android.os.Looper
 import com.tsf.music.core.audio.HapticGenreMode
 import com.tsf.music.core.audio.HapticSink
 import com.tsf.music.core.audio.HapticSpec
+import com.tsf.music.core.audio.PlaybackController
 import com.tsf.music.core.audio.PrefsRawKeyValueStore
+import com.tsf.music.core.audio.PrewarmManager
+import com.tsf.music.core.audio.PrewarmResolver
 import com.tsf.music.core.database.KeyValueStore
 import com.tsf.music.core.database.SqliteTrace
 import com.tsf.music.core.database.TsfStore
@@ -16,9 +19,15 @@ import com.tsf.music.core.mindbeat.ListenRecord
 import com.tsf.music.core.mindbeat.SessionRecord
 import com.tsf.music.core.model.ListenGrade
 import com.tsf.music.core.model.SourceSurface
+import com.tsf.music.core.model.Track
+import com.tsf.music.core.model.TrackSource
 import com.tsf.music.core.network.FetchFn
 import com.tsf.music.core.network.FetchResponse
 import com.tsf.music.core.network.NetworkRuntime
+import com.tsf.music.core.network.NetworkState
+import com.tsf.music.core.network.networkStateProvider
+import com.tsf.music.core.network.refreshNetworkKindNow
+import com.tsf.music.core.network.resetImagePrewarmForTests
 import java.io.File
 import java.lang.reflect.Proxy
 import java.util.concurrent.CopyOnWriteArrayList
@@ -52,9 +61,12 @@ class MainThreadIoTest {
     private class RecordingKV(private val delegate: KeyValueStore) : KeyValueStore {
         val threads = CopyOnWriteArrayList<Thread>()
         val keys = CopyOnWriteArrayList<String>()
+        val events = CopyOnWriteArrayList<Pair<Thread, String>>()
 
         private fun record(key: String) {
-            threads.add(Thread.currentThread())
+            val thread = Thread.currentThread()
+            events.add(thread to key)
+            threads.add(thread)
             keys.add(key)
         }
 
@@ -269,6 +281,99 @@ class MainThreadIoTest {
             observer.setHapticGenreMode("auto")
         } finally {
             scope.cancel()
+        }
+    }
+
+    @Test
+    fun audioGraphPrewarmGateReadsCachedDataSaverNotStoreOnMainLooper() {
+        val app = RuntimeEnvironment.getApplication()
+        val delegate = AndroidKeyValueStore(app)
+        // Seed persistence and prove the real container boot hydrates the cache.
+        TsfStore(delegate).setDataSaver(true)
+        val kv = RecordingKV(delegate)
+        TsfContainer.keyValueStoreFactory = { kv }
+        try {
+            TsfContainer.init(app)
+            assertTrue("container boot must hydrate the data saver cache", NetworkRuntime.dataSaverActive)
+
+            networkStateProvider = { NetworkState("CELLULAR") }
+            refreshNetworkKindNow(force = true)
+
+            val graph = TsfContainer.audioGraph()
+            val prewarm = PlaybackController::class.java
+                .getDeclaredField("prewarm")
+                .apply { isAccessible = true }
+                .get(graph.audio) as PrewarmManager
+            // Deterministic stub resolver: proves gate entry without real network work.
+            prewarm.setPrewarmResolver(PrewarmResolver { null })
+
+            val queue = listOf(
+                Track(
+                    id = "gate-active",
+                    title = "Gate Active",
+                    artist = "Artist",
+                    artwork = "",
+                    duration = 30.0,
+                    source = TrackSource.SAAVN,
+                    streamUrl = "https://example.test/active.m4a",
+                ),
+                Track(
+                    id = "gate-next",
+                    title = "Gate Next",
+                    artist = "Artist",
+                    artwork = "",
+                    duration = 30.0,
+                    source = TrackSource.YOUTUBE,
+                    streamUrl = "https://example.test/next.m4a",
+                ),
+            )
+            runBlocking {
+                graph.engine.setQueue(queue, 0)
+            }
+
+            // Exercise only the synchronous Main-thread graph prewarm path.
+            val controller = graph.audio
+            kv.events.clear()
+            runBlocking {
+                assertTrue(NetworkRuntime.dataSaverActive)
+                controller.primeWave1("gate-active")
+                assertEquals(
+                    "data-saver on cellular must block ahead prewarm",
+                    0,
+                    prewarm.prewarmSize(),
+                )
+
+                NetworkRuntime.dataSaverActive = false
+                prewarm.resetPrewarm()
+                controller.primeWave1("gate-active")
+                assertEquals(
+                    "clearing the cached flag must open the cellular prewarm gate",
+                    1,
+                    prewarm.prewarmSize(),
+                )
+
+                NetworkRuntime.dataSaverActive = true
+                prewarm.resetPrewarm()
+                controller.primeWave1("gate-active")
+                assertEquals(
+                    "restoring the cached flag must close the gate again",
+                    0,
+                    prewarm.prewarmSize(),
+                )
+
+                val main = Looper.getMainLooper().thread
+                val mainKeys = kv.events
+                    .filter { it.first === main }
+                    .map { it.second }
+                assertTrue(
+                    "audio prewarm data-saver gate accessed KV on the main looper: $mainKeys",
+                    mainKeys.isEmpty(),
+                )
+            }
+        } finally {
+            networkStateProvider = null
+            resetImagePrewarmForTests()
+            TsfStore(delegate).setDataSaver(false)
         }
     }
 

@@ -127,6 +127,23 @@ class TsfAudioPrewarmWiringTest {
     }
 
     @Test
+    @DisplayName("#126: shipped prewarm gates read the cached data-saver flag instead of the store")
+    fun shippedPrewarmDataSaverGateUsesCachedRuntimeFlag() {
+        val source = File(
+            System.getProperty("tsf.app.dir") ?: ".",
+            "src/main/kotlin/com/tsf/music/TsfAudioGraph.kt",
+        ).readText()
+        assertTrue(
+            source.contains("val dataSaver = { NetworkRuntime.dataSaverActive }"),
+            "TsfAudioGraph prewarm gate must read NetworkRuntime.dataSaverActive",
+        )
+        assertFalse(
+            source.contains("store.getDataSaver()"),
+            "TsfAudioGraph must not read the store from synchronous prewarm gates",
+        )
+    }
+
+    @Test
     @DisplayName("#132: shipped audio graph + playback service pass explicit off-main scopes to both prewarm managers")
     fun shippedPrewarmManagersUseExplicitOffMainScopes() {
         val root = File(System.getProperty("tsf.app.dir") ?: ".")
