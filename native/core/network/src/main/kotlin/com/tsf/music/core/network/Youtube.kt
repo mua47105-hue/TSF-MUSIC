@@ -27,6 +27,7 @@ import java.util.Date
 import java.util.LinkedHashMap
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Supplemental YouTube source — exact port of `src/api/youtube.ts`.
@@ -765,7 +766,7 @@ data class ResolveOutcome(
 
 private const val CLIENT_COOLDOWN_MS = 10L * 60L * 1000L
 private data class ClientHealth(val cooldownUntil: Long, val lastStatus: String)
-private val clientHealth = HashMap<String, ClientHealth>()
+private val clientHealth = ConcurrentHashMap<String, ClientHealth>()
 @Volatile private var lastTrail: List<String> = emptyList()
 
 fun ytLastDiagnostics(): List<String> = lastTrail

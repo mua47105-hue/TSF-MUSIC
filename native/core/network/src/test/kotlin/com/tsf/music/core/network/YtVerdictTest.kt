@@ -3,6 +3,11 @@ package com.tsf.music.core.network
 import com.tsf.music.core.model.Track
 import com.tsf.music.core.model.TrackSource
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.AfterEach
@@ -259,6 +264,34 @@ class YtVerdictTest {
         assertTrue(third.ok)
         assertEquals(listOf("VISIONOS", "WEB_REMIX", "ANDROID_VR"), attempts.map { it.first })
         assertTrue(third.trail!!.none { it.contains("SKIP") })
+    }
+
+    @Test
+    @DisplayName("A23: concurrent cooldown reads/writes and cache clears are thread-safe")
+    fun a23ConcurrentCooldownAndCacheAccess() = runBlocking {
+        NetworkRuntime.fetchImpl = playerRouter { client, videoId, _ ->
+            if (client == "VISIONOS") {
+                FetchResponse(200, ytPlayerBody("LOGIN_REQUIRED", reason = "wall"))
+            } else {
+                FetchResponse(200, ytPlayerBody("OK", audioUrl = "https://media.example/$videoId.m4a"))
+            }
+        }
+        resetYtKillSwitch()
+        clearYtCaches()
+        coroutineScope {
+            val resolvers = (0 until 4).map { worker ->
+                async(Dispatchers.Default) {
+                    repeat(15) { round ->
+                        ytResolveStream("health-$worker-$round")
+                    }
+                }
+            }
+            val clearer = launch(Dispatchers.Default) {
+                repeat(200) { clearYtCaches() }
+            }
+            resolvers.awaitAll()
+            clearer.join()
+        }
     }
 
     // ── A24 ──────────────────────────────────────────────────────────────

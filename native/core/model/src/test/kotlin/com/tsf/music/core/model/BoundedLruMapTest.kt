@@ -91,4 +91,47 @@ class BoundedLruMapTest {
         assertTrue(m.has("a"))
         assertFalse(m.has("b"))
     }
+
+    @DisplayName("G7: concurrent set/get/delete/has never throws or exceeds cap")
+    @Test
+    fun concurrentAccessIsThreadSafe() {
+        val m = BoundedLruMap<Int, Int>(8)
+        val failures = java.util.concurrent.ConcurrentLinkedQueue<Throwable>()
+        val rounds = 8
+        val workersPerRound = 4
+        repeat(rounds) { round ->
+            val start = java.util.concurrent.CountDownLatch(1)
+            val done = java.util.concurrent.CountDownLatch(workersPerRound)
+            val workers = (0 until workersPerRound).map { workerIndex ->
+                Thread {
+                    try {
+                        start.await()
+                        val random = java.util.Random(round * 31L + workerIndex)
+                        repeat(5_000) { op ->
+                            val key = random.nextInt(24)
+                            when (op % 7) {
+                                0 -> m.set(key, op)
+                                1 -> m.get(key)
+                                2 -> m.delete(key)
+                                3 -> m.has(key)
+                                4 -> assertTrue(m.size <= 8, "size ${m.size} exceeds cap 8")
+                                5 -> m.set(key, op)
+                                else -> m.get(key)
+                            }
+                        }
+                    } catch (t: Throwable) {
+                        failures.add(t)
+                    } finally {
+                        done.countDown()
+                    }
+                }
+            }
+            workers.forEach { it.start() }
+            start.countDown()
+            assertTrue(done.await(30, java.util.concurrent.TimeUnit.SECONDS))
+            workers.forEach { it.join(5_000) }
+            assertTrue(m.size <= 8, "size ${m.size} exceeds cap 8 after round $round")
+        }
+        assertTrue(failures.isEmpty(), "concurrent BoundedLruMap access failed: ${failures.peek()}")
+    }
 }
