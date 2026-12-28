@@ -7,9 +7,11 @@ import com.tsf.music.core.audio.HapticGenreMode
 import com.tsf.music.core.audio.HapticSink
 import com.tsf.music.core.audio.HapticSpec
 import com.tsf.music.core.audio.PlaybackController
+import com.tsf.music.core.audio.PlaybackLibraryStore
 import com.tsf.music.core.audio.PrefsRawKeyValueStore
 import com.tsf.music.core.audio.PrewarmManager
 import com.tsf.music.core.audio.PrewarmResolver
+import com.tsf.music.core.database.ChartShelf
 import com.tsf.music.core.database.KeyValueStore
 import com.tsf.music.core.database.SqliteTrace
 import com.tsf.music.core.database.TsfStore
@@ -17,10 +19,13 @@ import com.tsf.music.core.mindbeat.BlockName
 import com.tsf.music.core.mindbeat.DayKind
 import com.tsf.music.core.mindbeat.ListenRecord
 import com.tsf.music.core.mindbeat.SessionRecord
+import com.tsf.music.core.model.Collection
+import com.tsf.music.core.model.CollectionKind
 import com.tsf.music.core.model.ListenGrade
 import com.tsf.music.core.model.SourceSurface
 import com.tsf.music.core.model.Track
 import com.tsf.music.core.model.TrackSource
+import com.tsf.music.core.model.WeeklyCrate
 import com.tsf.music.core.network.FetchFn
 import com.tsf.music.core.network.FetchResponse
 import com.tsf.music.core.network.NetworkRuntime
@@ -62,6 +67,12 @@ class MainThreadIoTest {
         val threads = CopyOnWriteArrayList<Thread>()
         val keys = CopyOnWriteArrayList<String>()
         val events = CopyOnWriteArrayList<Pair<Thread, String>>()
+
+        fun clear() {
+            threads.clear()
+            keys.clear()
+            events.clear()
+        }
 
         private fun record(key: String) {
             val thread = Thread.currentThread()
@@ -106,6 +117,34 @@ class MainThreadIoTest {
         File("${path.path}-wal").delete()
         File("${path.path}-shm").delete()
     }
+
+    private fun resetStoreFiles(app: android.app.Application) {
+        app.getSharedPreferences("tsf.store.v1", Context.MODE_PRIVATE).edit().clear().commit()
+        listOf("appcontent.db", "mindbeat.db", "mindbeat.db-wal", "mindbeat.db-shm").forEach {
+            File(app.filesDir, it).delete()
+        }
+    }
+
+    private fun warmContainerWithRecordingKv(
+        app: android.app.Application,
+    ): Pair<RecordingKV, TsfContainer.Runtime> {
+        resetStoreFiles(app)
+        NetworkRuntime.fetchImpl = FetchFn { _, _, _ -> FetchResponse(200, "{}") }
+        val kv = RecordingKV(AndroidKeyValueStore(app))
+        TsfContainer.keyValueStoreFactory = { kv }
+        val runtime = TsfContainer.init(app)
+        return kv to runtime
+    }
+
+    private fun warmedTrack(id: String = "warm-track-1"): Track = Track(
+        id = id,
+        title = "Warm Song $id",
+        artist = "Warm Artist",
+        artwork = "",
+        duration = 200.0,
+        source = TrackSource.SAAVN,
+        album = "Warm Album",
+    )
 
     private suspend fun seedStore(store: SqliteLedgerStore) {
         val now = System.currentTimeMillis()
@@ -247,6 +286,168 @@ class MainThreadIoTest {
         assertNotNull(home)
         assertTrue("expected store I/O during hydrateHome", kv.threads.isNotEmpty())
         assertOffMain("hydrateHome store KV", kv.threads, kv.keys)
+    }
+
+    @Test
+    fun warmedPulseRepositoryReadPathsRunWithoutMainLooperStoreOrSqliteIo() {
+        val app = RuntimeEnvironment.getApplication()
+        val (kv, runtime) = warmContainerWithRecordingKv(app)
+        val track = warmedTrack()
+        runtime.store.toggleFavorite(track)
+        runtime.store.pushRecent(track)
+        runtime.store.incrementPlayCount(track)
+        val playlist = runtime.store.createPlaylist("Offline Crate", listOf(track))
+        val downloaded = track.copy(localUri = "/tmp/${track.id}.m4a")
+        runtime.store.setDownloadIndex(listOf(downloaded))
+        val chartCollection = Collection(
+            id = "warm-chart",
+            title = "Warm Chart",
+            artwork = "",
+            kind = CollectionKind.CHART,
+        )
+        val chartTrack = track.copy(id = "warm-chart-track", title = "Chart Track")
+        runtime.store.setChartsCache(listOf(ChartShelf(chartCollection, listOf(chartTrack))))
+
+        runBlocking { TsfContainer.refreshAtBoot() }
+        val repository = TsfContainer.pulseRepository()
+        assertTrue("boot must warm the cached store snapshot", repository.hasWarmedCacheForTests())
+
+        val main = Looper.getMainLooper().thread
+        val sqlThreads = CopyOnWriteArrayList<Thread>()
+        SqliteTrace.onQuery = { sqlThreads.add(Thread.currentThread()) }
+        try {
+            kv.clear()
+
+            val snapshot = repository.snapshot()
+            assertEquals(listOf(track.id), snapshot.favorites.map { it.id })
+            assertEquals(listOf(track.id), snapshot.recents.map { it.id })
+            assertEquals(listOf(playlist.id), snapshot.playlists.map { it.id })
+            assertEquals(listOf(downloaded.id), snapshot.downloads.map { it.id })
+            assertEquals(downloaded.localUri, snapshot.downloads.single().localUri)
+            assertTrue(snapshot.home.popularArtists.any { it.artist == track.artist })
+            assertEquals(
+                listOf(track.id),
+                repository.favoriteTracks(setOf(track.id)).map { it.id },
+            )
+            assertEquals(
+                listOf(track.id),
+                repository.tracksForCollection(
+                    Collection(
+                        id = playlist.id,
+                        title = playlist.name,
+                        artwork = "",
+                        kind = CollectionKind.ALBUM,
+                    ),
+                ).map { it.id },
+            )
+            assertEquals(
+                listOf(chartTrack.id),
+                repository.tracksForCollection(chartCollection).map { it.id },
+            )
+            // A second read proves no path falls back to read-through.
+            repository.snapshot()
+
+            val mainKeys = kv.events.filter { it.first === main }.map { it.second }
+            assertTrue("warmed repository reads touched KV on main: $mainKeys", mainKeys.isEmpty())
+            assertEquals(
+                "warmed repository reads ran SQLite on main",
+                0,
+                sqlThreads.count { it === main },
+            )
+        } finally {
+            SqliteTrace.reset()
+        }
+    }
+
+    @Test
+    fun warmedPulseRepositoryMutationsKeepCacheCoherentWithStore() {
+        val app = RuntimeEnvironment.getApplication()
+        val (kv, runtime) = warmContainerWithRecordingKv(app)
+        runBlocking { TsfContainer.refreshAtBoot() }
+        val repository = TsfContainer.pulseRepository()
+        assertTrue(repository.hasWarmedCacheForTests())
+        val track = warmedTrack("mutation-track")
+
+        val first = repository.createPlaylist("Drive")!!
+        assertTrue(repository.renamePlaylist(first.id, "Night Drive"))
+        val withTracks = repository.createPlaylist("Crate", listOf(track))!!
+        assertTrue(repository.setPlaylistPinned(withTracks.id, true))
+        assertTrue(repository.removeTrackFromPlaylist(withTracks.id, track.id))
+        assertTrue(repository.deletePlaylist(first.id))
+
+        val cached = repository.snapshot().playlists
+        val persisted = runtime.store.getPlaylists()
+        assertEquals(persisted, cached)
+        assertEquals(listOf(withTracks.id), cached.map { it.id })
+        assertNotNull(cached.single().pinnedAt)
+        assertTrue(cached.single().tracks.isEmpty())
+
+        val main = Looper.getMainLooper().thread
+        kv.clear()
+        repository.snapshot()
+        val mainKeys = kv.events.filter { it.first === main }.map { it.second }
+        assertTrue("cached snapshot after mutations touched KV on main: $mainKeys", mainKeys.isEmpty())
+    }
+
+    @Test
+    fun warmedPulseRepositoryFollowsAudioLibraryAndMindbeatExternalWrites() {
+        val app = RuntimeEnvironment.getApplication()
+        val (kv, runtime) = warmContainerWithRecordingKv(app)
+        val seeded = warmedTrack("seeded-favorite")
+        runtime.store.toggleFavorite(seeded)
+        runBlocking { TsfContainer.refreshAtBoot() }
+        val repository = TsfContainer.pulseRepository()
+        assertTrue(repository.hasWarmedCacheForTests())
+
+        val graph = TsfContainer.audioGraph()
+        val libraryField = PlaybackController::class.java
+            .getDeclaredField("library")
+            .apply { isAccessible = true }
+        val library = libraryField.get(graph.audio) as PlaybackLibraryStore
+
+        val audioTrack = warmedTrack("audio-track")
+        val main = Looper.getMainLooper().thread
+        kv.clear()
+        runBlocking {
+            library.toggleFavorite(audioTrack)
+            library.pushRecent(audioTrack)
+            library.incrementPlayCount(audioTrack)
+        }
+        val mainKeys = kv.events.filter { it.first === main }.map { it.second }
+        assertTrue("audio writes refreshed container KV on main: $mainKeys", mainKeys.isEmpty())
+
+        val afterAudio = repository.snapshot()
+        assertEquals(listOf(audioTrack.id, seeded.id), afterAudio.favorites.map { it.id })
+        assertEquals(audioTrack.id, afterAudio.recents.first().id)
+        assertTrue(afterAudio.home.popularArtists.any { it.artist == audioTrack.artist })
+
+        // Mindbeat lazy favorite-genre backfill writes TsfStore directly.
+        runtime.mindbeat.mindbeat.onFavoriteGenreBackfill?.invoke(audioTrack.id, "pop")
+        kv.clear()
+        val afterGenre = repository.snapshot()
+        assertEquals("pop", afterGenre.favorites.first { it.id == audioTrack.id }.genre)
+        assertTrue(kv.events.none { it.first === main })
+
+        // Mindbeat weekly crate cache writes flow through the runtime observer.
+        val crate = WeeklyCrate(
+            id = "weekly-warm",
+            title = "The Weekly Crate",
+            subtitle = "3 songs picked for your week",
+            artwork = "",
+            tracks = listOf(audioTrack),
+            weekKey = "2026-W52",
+        )
+        runtime.mindbeat.onWeeklyCratePersisted?.invoke(crate)
+        kv.clear()
+        val afterCrate = repository.snapshot()
+        assertEquals(crate, afterCrate.home.weeklyCrate)
+        assertTrue(kv.events.none { it.first === main })
+
+        // Onboarding/reset name mirrors update the warmed snapshot immediately.
+        repository.updateCachedUserName("Meera")
+        assertEquals("Meera", repository.snapshot().home.userName)
+        repository.updateCachedUserName(null)
+        assertEquals("Reader", repository.snapshot().home.userName)
     }
 
     @Test

@@ -133,6 +133,23 @@ internal fun startPlaybackService(app: Context) {
 }
 
 /**
+ * #126: notifies the app cache after a SharedPreferences-backed library write
+ * (favorites / recents / play counts) so the warmed repository snapshot stays
+ * coherent without any main-thread store read.
+ */
+private class NotifyingRawKeyValueStore(
+    private val delegate: RawKeyValueStore,
+    private val onWrite: suspend (String) -> Unit,
+) : RawKeyValueStore {
+    override suspend fun getRaw(key: String): String? = delegate.getRaw(key)
+
+    override suspend fun setRaw(key: String, value: String) {
+        delegate.setRaw(key, value)
+        onWrite(key)
+    }
+}
+
+/**
  * Wave 7 (#17) real audio graph constructed from `:core:audio` production
  * components (mirrors `PlaybackService.onCreate`): Media3 dual-ExoPlayer
  * engine, network stream resolver, SharedPreferences-backed library/queue
@@ -183,6 +200,7 @@ class TsfAudioGraph(
             app: Context,
             store: TsfStore,
             vibeActions: TsfVibeActions? = null,
+            onLibraryWrite: suspend (String) -> Unit = {},
         ): TsfAudioGraph {
             val prefs = app.getSharedPreferences("tsf.store.v1", Context.MODE_PRIVATE)
             val rawKv: RawKeyValueStore = PrefsRawKeyValueStore(prefs)
@@ -193,7 +211,7 @@ class TsfAudioGraph(
             // #37 — one engine per process, shared with the MediaSessionService.
             val engine = PlaybackEngineGraph.acquireEngine(app)
             val resolver = NetworkPlaybackResolver()
-            val library = KvPlaybackLibraryStore(rawKv)
+            val library = KvPlaybackLibraryStore(NotifyingRawKeyValueStore(rawKv, onLibraryWrite))
             val downloadIndex = PrefsDownloadIndex(prefs)
 
             // #126: PrewarmManager/ImagePrewarmManager invoke this gate

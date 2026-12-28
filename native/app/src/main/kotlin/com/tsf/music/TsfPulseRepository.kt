@@ -1,6 +1,7 @@
 package com.tsf.music
 
 import com.tsf.music.core.database.ChartShelf
+import com.tsf.music.core.database.ChartsCache
 import com.tsf.music.core.database.ContentStore
 import com.tsf.music.core.database.DownloadManager
 import com.tsf.music.core.database.HomeFeed
@@ -10,6 +11,8 @@ import com.tsf.music.core.mindbeat.SmartFoldersResult
 import com.tsf.music.core.model.Collection
 import com.tsf.music.core.model.CollectionKind
 import com.tsf.music.core.model.DailyMix
+import com.tsf.music.core.model.ListeningStats
+import com.tsf.music.core.model.PlayCountEntry
 import com.tsf.music.core.model.Playlist
 import com.tsf.music.core.model.SafetyFilter
 import com.tsf.music.core.model.Track
@@ -35,6 +38,10 @@ import com.tsf.music.feature.core.PaletteExtractor
 import com.tsf.music.feature.core.PulseAppRepository
 import com.tsf.music.feature.core.PulseShellSnapshot
 import com.tsf.music.feature.core.SongMemory
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -72,6 +79,8 @@ class TsfPulseRepository(
     private val downloads: DownloadManager,
     private val userName: () -> String? = { null },
     private val now: () -> Long = System::currentTimeMillis,
+    /** #126: offline row path for cache-coherent download updates. */
+    private val downloadLocalPath: (String) -> String? = { null },
     private val paletteExtractor: PaletteExtractor = PaletteExtractor(HttpArtworkPixelSource()),
     private val shelves: MindbeatShelves = MindbeatShelves(),
     /** D42: fires when a FORCE home refresh actually rebuilt the weekly crate. */
@@ -86,6 +95,159 @@ class TsfPulseRepository(
     private var cachedCrates: List<LibraryCrate>? = null
     private var hydratedRise: List<Track> = emptyList()
 
+    /**
+     * #126: store data warmed off-Main by [warmCache] during app boot
+     * (`TsfContainer.refreshAtBoot`). Composition callbacks like `snapshot()`
+     * and `favoriteTracks()` then run without synchronous SharedPreferences
+     * reads on the main looper. Un-warmed instances (unit tests, previews)
+     * keep the previous read-through behavior, and external store mutations
+     * are re-read/merged on demand.
+     */
+    private data class StoreCache(
+        val favorites: List<Track>,
+        val recents: List<Track>,
+        val playlists: List<Playlist>,
+        val downloads: List<Track>,
+        val chartsCache: ChartsCache?,
+        val feedCache: HomeFeed?,
+        val dailyMixes: List<DailyMix>,
+        val dailyMixesDay: String,
+        val weeklyCrate: WeeklyCrate?,
+        val stats: ListeningStats,
+        val playCounts: Map<String, PlayCountEntry>,
+        val userName: String?,
+    )
+
+    private val cacheLock = Any()
+    private var cacheVersion = 0L
+    @Volatile private var storeCache: StoreCache? = null
+
+    private fun todayKey(): String {
+        val format = SimpleDateFormat("EEE MMM dd yyyy", Locale.US)
+        format.timeZone = TimeZone.getDefault()
+        return format.format(Date(now()))
+    }
+
+    private fun readStoreCache(): StoreCache = StoreCache(
+        favorites = store.getFavorites(),
+        recents = store.getRecents(),
+        playlists = store.getPlaylists(),
+        downloads = store.getDownloadIndex(),
+        chartsCache = store.getChartsCache(allowStale = true),
+        feedCache = store.getHomeFeedCache(allowStale = true),
+        dailyMixes = store.getDailyMixCache().orEmpty(),
+        dailyMixesDay = todayKey(),
+        weeklyCrate = store.getWeeklyCrateCache()?.crate,
+        stats = store.getStats(),
+        playCounts = store.getPlayCounts(),
+        userName = userName(),
+    )
+
+    private fun currentStoreCache(): StoreCache = storeCache ?: readStoreCache()
+
+    private inline fun updateCache(transform: (StoreCache) -> StoreCache) {
+        synchronized(cacheLock) {
+            cacheVersion++
+            val current = storeCache
+            if (current != null) storeCache = transform(current)
+        }
+    }
+
+    /**
+     * #126: keep a store write and its cache reflection atomic against an
+     * in-flight [refreshCacheIfWarm]/[warmCache] publication, so a concurrent
+     * external refresh can never duplicate or clobber a repository mutation.
+     */
+    private inline fun <T> mutateCachedStore(
+        block: () -> T,
+        update: (StoreCache, T) -> StoreCache,
+    ): T = synchronized(cacheLock) {
+        val result = block()
+        cacheVersion++
+        storeCache = storeCache?.let { update(it, result) }
+        result
+    }
+
+    /** #126: hydrate the in-memory store snapshot on an IO thread at boot. */
+    internal suspend fun warmCache() = withContext(Dispatchers.IO) {
+        while (true) {
+            val versionBefore = synchronized(cacheLock) { cacheVersion }
+            val data = readStoreCache()
+            val published = synchronized(cacheLock) {
+                if (cacheVersion == versionBefore) {
+                    storeCache = data
+                    cacheVersion++
+                    true
+                } else {
+                    false
+                }
+            }
+            if (published) return@withContext
+        }
+    }
+
+    /**
+     * #126: refresh a warmed cache after store writes that bypass repository
+     * mutations (home hydration, Taste blend/reset, audio library writes).
+     * No-op when boot never warmed this instance, but still bumps the
+     * version so an in-flight [warmCache] re-reads after the write. Retries
+     * until published against the latest version so newer mutations are
+     * never clobbered.
+     */
+    internal suspend fun refreshCacheIfWarm() = withContext(Dispatchers.IO) {
+        val warmed = synchronized(cacheLock) {
+            cacheVersion++
+            storeCache != null
+        }
+        if (!warmed) return@withContext
+        while (true) {
+            val versionBefore = synchronized(cacheLock) { cacheVersion }
+            val data = readStoreCache()
+            val published = synchronized(cacheLock) {
+                if (storeCache != null && cacheVersion == versionBefore) {
+                    storeCache = data
+                    cacheVersion++
+                    true
+                } else {
+                    false
+                }
+            }
+            if (published) return@withContext
+        }
+    }
+
+    /** #126: mirror onboarding/reset name updates into the warmed cache. */
+    internal fun updateCachedUserName(name: String?) {
+        updateCache { it.copy(userName = name) }
+    }
+
+    /** #126: mirror Mindbeat's favorite-genre backfill into cached favorites. */
+    internal fun onFavoriteGenreBackfilled(trackId: String, genre: String) {
+        if (genre.isEmpty()) return
+        updateCache { cache ->
+            var changed = false
+            val favorites = cache.favorites.map { track ->
+                if (track.id == trackId && track.genre.isNullOrEmpty()) {
+                    changed = true
+                    track.copy(genre = genre)
+                } else {
+                    track
+                }
+            }
+            if (changed) cache.copy(favorites = favorites) else cache
+        }
+    }
+
+    /** #126: mirror Mindbeat's persisted weekly-crate cache writes. */
+    internal fun onWeeklyCratePersisted(crate: WeeklyCrate) {
+        updateCache { cache ->
+            cache.copy(weeklyCrate = crate.takeIf { it.tracks.isNotEmpty() })
+        }
+    }
+
+    /** #126: true when boot hydration populated the main-thread read cache. */
+    internal fun hasWarmedCacheForTests(): Boolean = storeCache != null
+
     private fun record(track: Track) {
         synchronized(lock) { knownTracks.putIfAbsent(track.id, track) }
     }
@@ -96,12 +258,13 @@ class TsfPulseRepository(
         // added by concurrent `record()`/collection mutations while the
         // store snapshot was being read so a refresh never drops them.
         val existingBeforeRead = synchronized(lock) { knownTracks.toMap() }
-        val favs = store.getFavorites()
-        val recents = store.getRecents()
-        val playlists = store.getPlaylists()
-        val downloaded = store.getDownloadIndex()
-        val shelves = store.getChartsCache(allowStale = true)?.shelves ?: emptyList()
-        val feed = store.getHomeFeedCache(allowStale = true)
+        val data = currentStoreCache()
+        val favs = data.favorites
+        val recents = data.recents
+        val playlists = data.playlists
+        val downloaded = data.downloads
+        val shelves = data.chartsCache?.shelves ?: emptyList()
+        val feed = data.feedCache
         val allTracks = ArrayList<Track>()
         allTracks.addAll(favs)
         allTracks.addAll(recents)
@@ -145,12 +308,13 @@ class TsfPulseRepository(
     }
 
     override fun snapshot(): PulseShellSnapshot {
-        val favorites = store.getFavorites()
-        val recents = store.getRecents()
-        val playlists = store.getPlaylists()
-        val downloaded = store.getDownloadIndex()
-        val chartsCache = store.getChartsCache(allowStale = true)
-        val feedCache = store.getHomeFeedCache(allowStale = true)
+        val data = currentStoreCache()
+        val favorites = data.favorites
+        val recents = data.recents
+        val playlists = data.playlists
+        val downloaded = data.downloads
+        val chartsCache = data.chartsCache
+        val feedCache = data.feedCache
         val realCollections = (
             chartsCache?.shelves?.map { it.collection }.orEmpty() +
                 feedCache?.newAlbums.orEmpty() +
@@ -163,18 +327,18 @@ class TsfPulseRepository(
         // (written by hydrateHome), onTheRise from the hydrated MINDBEAT
         // shelf, and because from the real recents/favorites/play-count mix.
         val home = HomeData(
-            userName = userName()?.takeIf { it.isNotBlank() } ?: "Reader",
-            dailyMixes = store.getDailyMixCache().orEmpty(),
-            weeklyCrate = store.getWeeklyCrateCache()?.crate,
+            userName = data.userName?.takeIf { it.isNotBlank() } ?: "Reader",
+            dailyMixes = if (data.dailyMixesDay == todayKey()) data.dailyMixes else emptyList(),
+            weeklyCrate = data.weeklyCrate,
             onTheRise = synchronized(lock) { hydratedRise },
-            because = becauseEntries(),
+            because = becauseEntries(data),
             trending = chartsCache?.shelves?.flatMap { it.tracks }
                 ?.distinctBy { it.id }
                 ?.takeIf { it.isNotEmpty() }
                 ?: emptyList(),
             recents = recents,
             favorites = favorites,
-            popularArtists = store.getStats().topArtists,
+            popularArtists = data.stats.topArtists,
             charts = realCollections,
         )
         return PulseShellSnapshot(
@@ -252,7 +416,12 @@ class TsfPulseRepository(
         // TS parity: only replace the persisted feed when at least one rail
         // came back non-empty; an offline/failed fetch keeps the old cache.
         if (newAlbums.isNotEmpty() || featured.isNotEmpty()) {
-            store.setHomeFeedCache(HomeFeed(newAlbums = newAlbums, featured = featured))
+            mutateCachedStore(
+                block = {
+                    HomeFeed(newAlbums = newAlbums, featured = featured).also(store::setHomeFeedCache)
+                },
+                update = { cache, feed -> cache.copy(feedCache = feed) },
+            )
         }
     }
 
@@ -277,7 +446,13 @@ class TsfPulseRepository(
             }
             ChartShelf(chart, tracks)
         }
-        store.setChartsCache(shelves)
+        mutateCachedStore(
+            block = {
+                store.setChartsCache(shelves)
+                store.getChartsCache(allowStale = true) ?: ChartsCache(now(), shelves)
+            },
+            update = { cache, written -> cache.copy(chartsCache = written) },
+        )
     }
 
     private suspend fun hydrateDailyMixes(): List<DailyMix> {
@@ -290,10 +465,20 @@ class TsfPulseRepository(
             emptyList()
         }
         if (fromMindbeat.isNotEmpty()) {
-            store.setDailyMixCache(fromMindbeat)
+            val day = todayKey()
+            mutateCachedStore(
+                block = {
+                    store.setDailyMixCache(fromMindbeat)
+                    fromMindbeat
+                },
+                update = { cache, mixes -> cache.copy(dailyMixes = mixes, dailyMixesDay = day) },
+            )
             return fromMindbeat
         }
-        store.getDailyMixCache()?.takeIf { it.isNotEmpty() }?.let { return it }
+        store.getDailyMixCache()?.takeIf { it.isNotEmpty() }?.let { cached ->
+            updateCache { it.copy(dailyMixes = cached, dailyMixesDay = todayKey()) }
+            return cached
+        }
         val artists = topArtistNames(3).filter { it.length > 1 }
         if (artists.isEmpty()) return emptyList()
         val pools = artists.map { artist ->
@@ -325,7 +510,18 @@ class TsfPulseRepository(
                 tracks = tracks,
             )
         }.filter { it.tracks.size >= 3 }
-        if (mixes.isNotEmpty()) store.setDailyMixCache(mixes)
+        val day = todayKey()
+        if (mixes.isNotEmpty()) {
+            mutateCachedStore(
+                block = {
+                    store.setDailyMixCache(mixes)
+                    mixes
+                },
+                update = { cache, written -> cache.copy(dailyMixes = written, dailyMixesDay = day) },
+            )
+        } else {
+            updateCache { it.copy(dailyMixes = emptyList(), dailyMixesDay = day) }
+        }
         return mixes
     }
 
@@ -339,19 +535,29 @@ class TsfPulseRepository(
             null
         }
         if (crate != null) {
-            store.setWeeklyCrateCache(
-                WeeklyCrateCache(
-                    weekKey = crate.weekKey,
-                    crate = crate,
-                    prevIds = crate.tracks.map { it.id },
-                ),
+            mutateCachedStore(
+                block = {
+                    store.setWeeklyCrateCache(
+                        WeeklyCrateCache(
+                            weekKey = crate.weekKey,
+                            crate = crate,
+                            prevIds = crate.tracks.map { it.id },
+                        ),
+                    )
+                    crate
+                },
+                update = { cache, written ->
+                    cache.copy(weeklyCrate = written.takeIf { c -> c.tracks.isNotEmpty() })
+                },
             )
             // D42: only a fresh force refresh that rebuilt a crate fires;
             // silent hydrated cache loads never do.
             if (force) onCrateGenerated()
             return crate
         }
-        return store.getWeeklyCrateCache()?.crate
+        val cached = store.getWeeklyCrateCache()?.crate
+        updateCache { it.copy(weeklyCrate = cached) }
+        return cached
     }
 
     private suspend fun hydrateOnTheRise(): List<Track> {
@@ -368,25 +574,25 @@ class TsfPulseRepository(
     }
 
     /** TS `getTopArtists`: recents + favorites + play counts weighted. */
-    private fun topArtistNames(limit: Int): List<String> {
+    private fun topArtistNames(limit: Int, data: StoreCache = currentStoreCache()): List<String> {
         val weight = LinkedHashMap<String, Int>()
         fun bump(artist: String?, by: Int) {
             val clean = artist?.trim().orEmpty()
             if (clean.isEmpty() || clean == "Unknown artist") return
             weight[clean] = (weight[clean] ?: 0) + by
         }
-        store.getRecents().forEachIndexed { i, track -> bump(track.artist, 8 - min(i, 6)) }
-        store.getFavorites().forEach { bump(it.artist, 5) }
-        store.getPlayCounts().values.forEach { bump(it.track.artist, it.count * 2) }
+        data.recents.forEachIndexed { i, track -> bump(track.artist, 8 - min(i, 6)) }
+        data.favorites.forEach { bump(it.artist, 5) }
+        data.playCounts.values.forEach { bump(it.track.artist, it.count * 2) }
         return weight.entries
             .sortedByDescending { it.value }
             .take(limit)
             .map { it.key }
     }
 
-    private fun becauseEntries(): List<HomeBecause> {
-        val recents = store.getRecents()
-        return topArtistNames(2)
+    private fun becauseEntries(data: StoreCache = currentStoreCache()): List<HomeBecause> {
+        val recents = data.recents
+        return topArtistNames(2, data)
             .filter { it.isNotEmpty() }
             .map { artist ->
                 HomeBecause(
@@ -430,10 +636,11 @@ class TsfPulseRepository(
 
     override fun tracksForCollection(collection: Collection): List<Track> {
         synchronized(lock) { loadedCollections[collection.id] }?.let { return it }
-        store.getPlaylists().firstOrNull { it.id == collection.id }?.let { return it.tracks }
-        val charts = store.getChartsCache(allowStale = true)?.shelves.orEmpty()
+        val data = currentStoreCache()
+        data.playlists.firstOrNull { it.id == collection.id }?.let { return it.tracks }
+        val charts = data.chartsCache?.shelves.orEmpty()
         charts.firstOrNull { it.collection.id == collection.id }?.let { return it.tracks }
-        val feed = store.getHomeFeedCache(allowStale = true)
+        val feed = data.feedCache
         // #78: feed-cache albums (newAlbums/featured) resolve through the
         // persisted shelf rows when present, then the kind-based catalog.
         if (feed != null && (feed.newAlbums + feed.featured).any { it.id == collection.id }) {
@@ -534,7 +741,7 @@ class TsfPulseRepository(
 
     override fun favoriteTracks(favoriteIds: Set<String>): List<Track> {
         if (favoriteIds.isEmpty()) return emptyList()
-        val saved = store.getFavorites()
+        val saved = currentStoreCache().favorites
         saved.forEach { record(it) }
         val resolved = ArrayList<Track>(favoriteIds.size)
         val seen = HashSet<String>()
@@ -547,10 +754,20 @@ class TsfPulseRepository(
         return resolved
     }
 
+    private fun knownPlaylists(): List<Playlist> =
+        synchronized(cacheLock) { storeCache?.playlists } ?: store.getPlaylists()
+
     override fun createPlaylist(name: String): Playlist? {
         val clean = name.trim()
         if (clean.isEmpty()) return null
-        val created = store.createPlaylist(clean)
+        val created = mutateCachedStore(
+            block = { store.createPlaylist(clean) },
+            update = { cache, playlist ->
+                cache.copy(
+                    playlists = listOf(playlist) + cache.playlists.filterNot { it.id == playlist.id },
+                )
+            },
+        )
         refreshCatalogIndex()
         return created
     }
@@ -558,7 +775,14 @@ class TsfPulseRepository(
     override fun createPlaylist(name: String, tracks: List<Track>): Playlist? {
         val clean = name.trim()
         if (clean.isEmpty()) return null
-        val created = store.createPlaylist(clean, tracks)
+        val created = mutateCachedStore(
+            block = { store.createPlaylist(clean, tracks) },
+            update = { cache, playlist ->
+                cache.copy(
+                    playlists = listOf(playlist) + cache.playlists.filterNot { it.id == playlist.id },
+                )
+            },
+        )
         synchronized(lock) {
             for (track in tracks) knownTracks.putIfAbsent(track.id, track)
             loadedCollections[created.id] = created.tracks
@@ -569,31 +793,66 @@ class TsfPulseRepository(
 
     override fun renamePlaylist(playlistId: String, name: String): Boolean {
         val clean = name.trim()
-        if (clean.isEmpty() || store.getPlaylists().none { it.id == playlistId }) return false
-        store.renamePlaylist(playlistId, clean)
+        if (clean.isEmpty() || knownPlaylists().none { it.id == playlistId }) return false
+        mutateCachedStore(
+            block = { store.renamePlaylist(playlistId, clean) },
+            update = { cache, _ ->
+                cache.copy(
+                    playlists = cache.playlists.map { playlist ->
+                        if (playlist.id == playlistId) playlist.copy(name = clean) else playlist
+                    },
+                )
+            },
+        )
         return true
     }
 
     override fun deletePlaylist(playlistId: String): Boolean {
-        if (store.getPlaylists().none { it.id == playlistId }) return false
-        store.deletePlaylist(playlistId)
+        if (knownPlaylists().none { it.id == playlistId }) return false
+        mutateCachedStore(
+            block = { store.deletePlaylist(playlistId) },
+            update = { cache, _ ->
+                cache.copy(playlists = cache.playlists.filterNot { it.id == playlistId })
+            },
+        )
         refreshCatalogIndex()
         return true
     }
 
     override fun removeTrackFromPlaylist(playlistId: String, trackId: String): Boolean {
-        val playlist = store.getPlaylists().firstOrNull { it.id == playlistId } ?: return false
+        val playlist = knownPlaylists().firstOrNull { it.id == playlistId } ?: return false
         if (playlist.tracks.none { it.id == trackId }) return false
-        store.removeTrackFromPlaylist(playlistId, trackId)
+        mutateCachedStore(
+            block = { store.removeTrackFromPlaylist(playlistId, trackId) },
+            update = { cache, _ ->
+                cache.copy(
+                    playlists = cache.playlists.map { row ->
+                        if (row.id == playlistId) {
+                            row.copy(tracks = row.tracks.filterNot { it.id == trackId })
+                        } else {
+                            row
+                        }
+                    },
+                )
+            },
+        )
         refreshCatalogIndex()
         return true
     }
 
-    override fun setPlaylistPinned(playlistId: String, pinned: Boolean): Boolean {
-        if (store.getPlaylists().none { it.id == playlistId }) return false
-        store.setPlaylistPinned(playlistId, pinned)
-        return true
-    }
+    override fun setPlaylistPinned(playlistId: String, pinned: Boolean): Boolean =
+        synchronized(cacheLock) {
+            val current = storeCache?.playlists ?: store.getPlaylists()
+            if (current.none { it.id == playlistId }) return@synchronized false
+            val stamp = if (pinned) now() else null
+            val next = current.map { playlist ->
+                if (playlist.id == playlistId) playlist.copy(pinnedAt = stamp) else playlist
+            }
+            store.savePlaylists(next)
+            cacheVersion++
+            storeCache = storeCache?.copy(playlists = next)
+            true
+        }
 
     private fun keyFor(trackId: String): String? = trackById(trackId)?.let { recordingKey(it) }
 
@@ -756,7 +1015,17 @@ class TsfPulseRepository(
 
     override fun downloadTrack(track: Track): Boolean {
         val ok = downloads.downloadTrack(track)
-        if (ok) refreshCatalogIndex()
+        if (ok) {
+            val stored = downloadLocalPath(track.id)?.let { target -> track.copy(localUri = target) }
+                ?: store.getDownloadIndex().firstOrNull { it.id == track.id }
+                ?: track.copy(localUri = track.localUri)
+            updateCache { cache ->
+                cache.copy(
+                    downloads = listOf(stored) + cache.downloads.filterNot { it.id == track.id },
+                )
+            }
+            refreshCatalogIndex()
+        }
         return ok
     }
 

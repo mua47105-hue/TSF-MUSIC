@@ -25,6 +25,7 @@ import com.tsf.music.core.mindbeat.tasteProfileFromJson
 import com.tsf.music.core.mindbeat.tasteProfileToJson
 import com.tsf.music.core.model.PlayCountEntry
 import com.tsf.music.core.model.Track
+import com.tsf.music.core.model.WeeklyCrate
 import com.tsf.music.core.network.FetchFn
 import com.tsf.music.core.network.FetchInit
 import com.tsf.music.core.network.FetchResponse
@@ -33,6 +34,7 @@ import com.tsf.music.core.network.getCharts
 import com.tsf.music.core.network.getCollectionTracks
 import com.tsf.music.core.network.searchSaavn
 import java.io.File
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -208,7 +210,10 @@ class StoreLocalLibrary(private val store: TsfStore) : LocalLibrary {
 }
 
 /** TsfStore-backed weekly crate cache seam for MINDBEAT (#32). */
-class StoreWeeklyCrateCacheStore(private val store: TsfStore) : WeeklyCrateCacheStore {
+class StoreWeeklyCrateCacheStore(
+    private val store: TsfStore,
+    private val onPut: ((WeeklyCrateCacheEntry) -> Unit)? = null,
+) : WeeklyCrateCacheStore {
     override suspend fun get(): WeeklyCrateCacheEntry? {
         val cache = store.getWeeklyCrateCache() ?: return null
         return WeeklyCrateCacheEntry(cache.weekKey, cache.crate, cache.prevIds)
@@ -216,6 +221,7 @@ class StoreWeeklyCrateCacheStore(private val store: TsfStore) : WeeklyCrateCache
 
     override suspend fun put(entry: WeeklyCrateCacheEntry) {
         store.setWeeklyCrateCache(WeeklyCrateCache(entry.weekKey, entry.crate, entry.prevIds))
+        onPut?.invoke(entry)
     }
 }
 
@@ -282,6 +288,10 @@ class TsfMindbeatRuntime internal constructor(
     val mindbeat: Mindbeat,
     val playback: PlaybackMindbeat,
 ) : AutoCloseable {
+    /** #126: observes direct store mutations that feed the warmed UI cache. */
+    @Volatile internal var onFavoriteGenreBackfilled: ((String, String) -> Unit)? = null
+    @Volatile internal var onWeeklyCratePersisted: ((WeeklyCrate) -> Unit)? = null
+
     /**
      * Boot/playback initialization: opens the ledger + cold-start snapshot.
      * #126: the whole init (including its init mutex hold) runs on IO so a
@@ -318,13 +328,17 @@ fun buildTsfMindbeatRuntime(
     val sessionStore = StoreSessionSnapshotsStore(store, onFailure = { stage, t -> onFailure(stage, t) })
     // C33: the lyric-mood cache persists under the same TsfStore KV prefix.
     val lyricMoodKv = StoreLyricMoodKV(store, onFailure = { stage, t -> onFailure(stage, t) })
+    val runtimeRef = AtomicReference<TsfMindbeatRuntime?>(null)
+    val weeklyCacheStore = StoreWeeklyCrateCacheStore(store) { entry ->
+        runtimeRef.get()?.onWeeklyCratePersisted?.invoke(entry.crate)
+    }
     val mindbeat = Mindbeat(
         catalog = catalog,
         ledgerStore = ledgerStore,
         kv = trustKV,
         localLibrary = StoreLocalLibrary(store),
         sessionSnapshotsStore = sessionStore,
-        weeklyCacheStore = StoreWeeklyCrateCacheStore(store),
+        weeklyCacheStore = weeklyCacheStore,
         lyricMoodKv = lyricMoodKv,
         clock = clock,
         onFailure = { stage, t -> onFailure(stage, t) },
@@ -332,7 +346,9 @@ fun buildTsfMindbeatRuntime(
     // Phase 1 lazy backfill: a genre on play writes into the favorite row.
     mindbeat.onFavoriteGenreBackfill = { trackId, genre ->
         try {
-            store.backfillFavoriteGenre(trackId, genre)
+            if (store.backfillFavoriteGenre(trackId, genre)) {
+                runtimeRef.get()?.onFavoriteGenreBackfilled?.invoke(trackId, genre)
+            }
         } catch (t: Throwable) {
             if (t is kotlinx.coroutines.CancellationException) throw t
             onFailure("mindbeat.backfillFavoriteGenre", t)
@@ -343,6 +359,7 @@ fun buildTsfMindbeatRuntime(
         onFailure = { stage, t -> onFailure(stage, t) },
     )
     return TsfMindbeatRuntime(dbPath, db, ledgerStore, trustKV, sessionStore, mindbeat, playback)
+        .also { runtimeRef.set(it) }
 }
 
 object TsfMindbeat {

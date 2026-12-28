@@ -4,8 +4,10 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import com.tsf.music.core.audio.HapticAction
 import com.tsf.music.core.audio.HapticSink
 import com.tsf.music.core.audio.HapticsRuntime
+import com.tsf.music.core.audio.LibraryKeys
 import com.tsf.music.core.audio.PlaybackEngineGraph
 import com.tsf.music.core.audio.TempoClass
 import com.tsf.music.core.database.AndroidSqliteDriver
@@ -14,16 +16,19 @@ import com.tsf.music.core.database.ContentStore
 import com.tsf.music.core.database.ContentStoreImpl
 import com.tsf.music.core.database.DownloadHttp
 import com.tsf.music.core.database.DownloadManager
+import com.tsf.music.core.database.Downloads
 import com.tsf.music.core.database.KeyValueStore
 import com.tsf.music.core.database.MetaOverrides
 import com.tsf.music.core.database.OkHttpDownloadHttp
 import com.tsf.music.core.database.TsfStore
+import com.tsf.music.core.model.DailyMix
 import com.tsf.music.core.network.NetworkRuntime
 import com.tsf.music.core.network.NetworkState
 import com.tsf.music.core.network.networkStateProvider
 import com.tsf.music.core.network.refreshNetworkKind
 import com.tsf.music.core.network.refreshNetworkKindNow
 import com.tsf.music.core.network.resolveStreamUrl
+import com.tsf.music.feature.core.OnboardingSpec
 import com.tsf.music.feature.core.PlayerController
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
@@ -84,6 +89,7 @@ object TsfContainer {
     )
 
     @Volatile private var instance: Runtime? = null
+    @Volatile private var pulseRepository: TsfPulseRepository? = null
     @Volatile private var audioGraph: TsfAudioGraph? = null
     @Volatile private var networkCallback: ConnectivityManager.NetworkCallback? = null
     @Volatile private var networkCallbackManager: ConnectivityManager? = null
@@ -157,9 +163,68 @@ object TsfContainer {
     @Synchronized
     fun audioGraph(): TsfAudioGraph {
         audioGraph?.let { return it }
-        val graph = TsfAudioGraph.build(get().appContext, get().store)
+        val graph = TsfAudioGraph.build(
+            app = get().appContext,
+            store = get().store,
+            onLibraryWrite = { key ->
+                // #126: audio favorites/recents/play counts are raw prefs
+                // writes; reconcile the warmed UI cache off-Main afterward.
+                if (
+                    key == LibraryKeys.FAVORITES ||
+                    key == LibraryKeys.RECENTS ||
+                    key == LibraryKeys.PLAY_COUNTS
+                ) {
+                    pulseRepository?.refreshCacheIfWarm()
+                }
+            },
+        )
         audioGraph = graph
         return graph
+    }
+
+    /**
+     * #126: the one app-owned [TsfPulseRepository]. [refreshAtBoot] warms its
+     * store cache off-Main before the shell composes; direct tests that never
+     * run the boot gate keep the repository's read-through behavior.
+     */
+    @Synchronized
+    fun pulseRepository(): TsfPulseRepository {
+        pulseRepository?.let { return it }
+        val runtime = get()
+        val repository = TsfPulseRepository(
+            store = runtime.store,
+            content = runtime.content,
+            downloads = runtime.downloads,
+            userName = { runtime.store.getRaw(OnboardingSpec.USER_NAME_KEY) },
+            downloadLocalPath = { id ->
+                Downloads.localPathFor(runtime.appContext.filesDir.absolutePath, id)
+            },
+            shelves = MindbeatShelves(
+                dailyMixes = {
+                    runtime.mindbeat.mindbeat.dailyMixes().map { mix ->
+                        DailyMix(
+                            id = mix.id,
+                            title = mix.title,
+                            subtitle = mix.subtitle,
+                            artwork = mix.artwork,
+                            tracks = mix.tracks,
+                        )
+                    }
+                },
+                weeklyCrate = { force -> runtime.mindbeat.mindbeat.weeklyCrate(force) },
+                onTheRise = {
+                    runtime.mindbeat.mindbeat.onTheRise()?.tracks?.map { pick -> pick.track }.orEmpty()
+                },
+                smartFolders = { runtime.mindbeat.mindbeat.smartFolders() },
+            ),
+            onCrateGenerated = {
+                runtime.haptics.fire(HapticAction.CRATE_GENERATE, null)
+            },
+        )
+        runtime.mindbeat.onFavoriteGenreBackfilled = repository::onFavoriteGenreBackfilled
+        runtime.mindbeat.onWeeklyCratePersisted = repository::onWeeklyCratePersisted
+        pulseRepository = repository
+        return repository
     }
 
     fun playerController(): PlayerController = audioGraph().player
@@ -176,6 +241,7 @@ object TsfContainer {
     suspend fun refreshAtBoot() {
         withContext(Dispatchers.IO) {
             get().mindbeat.init()
+            pulseRepository().warmCache()
             refreshNetworkKind(force = true)
         }
     }
@@ -224,6 +290,9 @@ object TsfContainer {
         unregisterNetworkCallback()
         audioGraph?.scope?.cancel()
         audioGraph = null
+        instance?.mindbeat?.onFavoriteGenreBackfilled = null
+        instance?.mindbeat?.onWeeklyCratePersisted = null
+        pulseRepository = null
         instance?.haptics?.close()
         instance = null
         HapticsRuntime.resetHapticsHydrationForTests()

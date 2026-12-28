@@ -333,6 +333,10 @@ class TsfWiringIntegrationTest {
     fun shippedFreshInstallShowsWhatsNewAndCompletesOnboardingThroughRealStorage() {
         val app = RuntimeEnvironment.getApplication()
         val runtime = TsfContainer.init(app)
+        // Prove onboarding updates the warmed snapshot synchronously even
+        // though the shell reads its masthead from the boot-warmed cache.
+        runBlocking { TsfContainer.refreshAtBoot() }
+        assertTrue(TsfContainer.pulseRepository().hasWarmedCacheForTests())
         val fake = RecordingController()
         compose.setContent { TsfApp(controllerOverride = fake) }
 

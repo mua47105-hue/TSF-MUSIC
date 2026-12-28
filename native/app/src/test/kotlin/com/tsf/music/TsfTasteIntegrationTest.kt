@@ -325,6 +325,10 @@ class TsfTasteIntegrationTest {
             }
         }
 
+        // Warm the container repository so the blend playlist must reconcile
+        // the boot cache after its off-Main direct TsfStore write.
+        runBlockingSeed { TsfContainer.refreshAtBoot() }
+        assertTrue(TsfContainer.pulseRepository().hasWarmedCacheForTests())
         val controller = TsfContainer.playerController()
         compose.setContent { TsfApp(controllerOverride = controller, initialScreen = TsfScreen.TASTE) }
         compose.onNodeWithTag("app-nav-taste").performClick()
@@ -348,5 +352,9 @@ class TsfTasteIntegrationTest {
         awaitCondition {
             runCatching { compose.onNodeWithText(msg, ignoreCase = true).assertExists() }.isSuccess
         }
+        assertTrue(
+            "warmed snapshot must include the saved blend playlist",
+            TsfContainer.pulseRepository().snapshot().playlists.any { it.id == playlist.id },
+        )
     }
 }

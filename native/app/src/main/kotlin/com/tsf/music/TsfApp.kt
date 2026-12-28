@@ -36,11 +36,9 @@ import com.tsf.music.core.database.MetaOverride
 import com.tsf.music.core.database.MetaOverrides
 import com.tsf.music.core.database.TsfStore
 import com.tsf.music.core.mindbeat.CatalogApi
-import com.tsf.music.core.audio.HapticAction
 import com.tsf.music.core.mindbeat.GenerateOptions
 import com.tsf.music.core.mindbeat.MoodPoint
 import com.tsf.music.core.mindbeat.generatePlaylistV2
-import com.tsf.music.core.model.DailyMix
 import com.tsf.music.core.model.ListeningStats
 import com.tsf.music.core.model.SourceSurface
 import com.tsf.music.core.model.Track
@@ -252,35 +250,9 @@ fun TsfApp(
     DisposableEffect(searchBackend) {
         onDispose { searchBackend.close() }
     }
-    val pulseRepository = remember(runtime) {
-        TsfPulseRepository(
-            store = runtime.store,
-            content = runtime.content,
-            downloads = runtime.downloads,
-            userName = { runtime.store.getRaw(OnboardingSpec.USER_NAME_KEY) },
-            shelves = MindbeatShelves(
-                dailyMixes = {
-                    runtime.mindbeat.mindbeat.dailyMixes().map { mix ->
-                        DailyMix(
-                            id = mix.id,
-                            title = mix.title,
-                            subtitle = mix.subtitle,
-                            artwork = mix.artwork,
-                            tracks = mix.tracks,
-                        )
-                    }
-                },
-                weeklyCrate = { force -> runtime.mindbeat.mindbeat.weeklyCrate(force) },
-                onTheRise = {
-                    runtime.mindbeat.mindbeat.onTheRise()?.tracks?.map { pick -> pick.track }.orEmpty()
-                },
-                smartFolders = { runtime.mindbeat.mindbeat.smartFolders() },
-            ),
-            onCrateGenerated = {
-                runtime.haptics.fire(HapticAction.CRATE_GENERATE, null)
-            },
-        )
-    }
+    // #126: the container owns the single warmed repository instance so the
+    // boot gate can hydrate its off-Main cache before composition reads it.
+    val pulseRepository = remember(runtime) { TsfContainer.pulseRepository() }
     val overlayStorage = remember(context.applicationContext) {
         SharedPreferencesOverlayStorage(context.applicationContext, "tsf.store.v1")
     }
@@ -732,6 +704,12 @@ fun TsfApp(
                 mindbeatReady = mindbeatReady,
                 overlayArtists = overlayArtists,
                 onOnboardingDone = { result ->
+                    // The overlay writes `tsf.userName` synchronously before
+                    // this callback; mirror it before PulseApp immediately
+                    // calls `repository.snapshot()` for the masthead.
+                    if (result.name.isNotEmpty()) {
+                        pulseRepository.updateCachedUserName(result.name)
+                    }
                     scope.launch {
                         try {
                             withContext(Dispatchers.IO) {
@@ -817,6 +795,11 @@ fun TsfApp(
                     tasteState = tasteState.copy(blending = true)
                     try {
                         val outcome = saveTasteBlendPlaylist(blend, store)
+                        if (outcome is TasteBlendSaveOutcome.Saved) {
+                            // The blend save writes directly through TsfStore;
+                            // reconcile the warmed cache before reporting Saved.
+                            pulseRepository.refreshCacheIfWarm()
+                        }
                         toast = when (outcome) {
                             is TasteBlendSaveOutcome.Saved -> TasteDnaActions.blendCreatedMessage(
                                 added = outcome.added,
@@ -948,6 +931,8 @@ fun TsfApp(
                                 store.removeRaw(OnboardingSpec.USER_NAME_KEY)
                                 store.removeRaw("${StoreTrustKV.PREFIX}onboardingDone")
                                 store.removeRaw("${StoreTrustKV.PREFIX}userName")
+                                pulseRepository.updateCachedUserName(null)
+                                pulseRepository.refreshCacheIfWarm()
                             }
                             refreshTasteNow()
                             refreshWireSoundNow()
