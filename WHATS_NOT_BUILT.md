@@ -1,10 +1,10 @@
 # What's Not Built — TSF Music Native Android Port (`v6.0.0`)
 
 <!-- TELEMETRY:START -->
-### Live CI Telemetry (`2026-12-28 06:36 UTC`)
+### Live CI Telemetry (`2026-12-28 16:26 UTC`)
 - **Verified Invariants (from real JUnit XML):** `220 / 220` [████████████] 100%
 - **Slice Coverage:** `A:47/47` · `B:27/27` · `C:50/50` · `D:44/44` · `E:12/12` · `F:32/32` · `G:8/8`
-- **JUnit Suite:** `928 passed` / `928 total` (`0 failed`, `0 skipped` across 177 XML reports)
+- **JUnit Suite:** `930 passed` / `930 total` (`0 failed`, `0 skipped` across 177 XML reports)
 - **Anti-Cheat Gate:** `PASS (0 stubs, 0 forbidden RNG)`
 - **Latest Debug APK:** [nightly-kotlin-debug Release](https://github.com/mua47105-hue/TSF-MUSIC/releases/tag/nightly-kotlin-debug)
 <!-- TELEMETRY:END -->
@@ -31,6 +31,13 @@ Canonical docs: `docs/native-port/WAVE0-REPORT.md` · `docs/native-port/PORT_PLA
 - [x] **Wave 7 — Adversarial Red-Team Audit & Signed `v6.0.0` Release** (All 10 red-team failure classes + **8 cross-cutting laws: G1–G8**, signed release APK verified with `apksigner`; Wave 7 `:app` wiring #17 shipped in `TsfApp`/`TsfAudioGraph`/`TsfPlayerController`; #22 cancellation propagation fixed with 13 regression tests (615-test gate), **#24 F8 tab bar closed (619-test gate)**; D43 audio rescue wiring integrated (`04438bd`); #26 parallel search probes, #27 cold-init defaults + shared concurrent init, #29 A33 dead-page cache guard, #25 verifier A33 restoration, **#28 F18 shipped-index search wiring + #35 prewarm rescue routing closed (692-test gate, 209/220, `F:27/32`, `REVERTED_IDS=set()`)**; **#41 Focus Mode production wiring closed (`0c5d1a9`, 694-test gate)**; **#32 production MINDBEAT graph wiring closed (`2a7f6b3`, 695-test gate)**; **Wave 7 integration audit fixes #52/#53 (`9474054`), #55/#58/#59 (`cc031c9`), #63/#64 (`ae56772`), #65/#66 (`39c7957`) verified at 750/750 tests (209/220, 138 XML reports)**; **final audit fixes:** G1–G6 locked at `0aa0f47`; #34/#37/#76 closed (`99c8741`, `e88ec82`); signed release path verified in CI (`0118542`: assembleRelease + apksigner verify with ANDROID_KEYSTORE_* secrets); #80 lane hygiene + worker rebase guard (`e381d90`), #81 FGS-timeout regression + #82 G5 single-owner wiring (`af976e7`), #84 native Maestro E2E lab + [TSF-PERF] marks (`c3cad90`), #83 release-build F30 gate + #85 strict verifier exit codes (`ede729c`), #86 shelf-card testID applied to rendered cards (`9a44550`); real API-36 emulator androidTest suite (`b5005b8`) and native Compose E2E lab (android-kotlin-e2e.yml) wired**)
 
 ---
+
+### Wave 7 integration #158 fix + #126 warmed-cache checkpoint verification (`2026-12-28 16:26 UTC`, 930 green tests, code HEAD `7b97df9`)
+
+Verified on exact code tree (code HEAD `7b97df916335908f05817a3a04fab5a8001c9ca0`, code commit `7b97df9`, includes verified orchestrator checkpoint `b07fb4c`): `cd native && ./gradlew testDebugUnitTest assembleDebug --no-daemon --console=plain` → BUILD SUCCESSFUL in 1m 12s (343 actionable tasks: 6 executed, 337 up-to-date), **930 passed / 930 total** (0 failed, 0 skipped across 177 XML reports), and `python3 .github/scripts/verify_invariants.py` → exit 0 / PASS (0 stubs, 0 forbidden RNG), with `REVERTED_IDS=set()`. Telemetry is **220 / 220** (`A:47/47` · `B:27/27` · `C:50/50` · `D:44/44` · `E:12/12` · `F:32/32` · `G:8/8`); debug APK `native/app/build/outputs/apk/debug/app-debug.apk` 24,933,696 bytes (16:26Z). No `.github/workflows/*`, `main/`, lane source, or RN edits.
+
+- **#158 (`7b97df9`) pinned playlist RMW + non-cancellable Taste Blend cache publication:** `TsfPulseRepository.setPlaylistPinned` now delegates the read-modify-write to `TsfStore.setPlaylistPinned` and republishes the exact persisted playlist list into the warmed cache, so direct-store writers (Taste DNA Blend) are preserved. `saveTasteBlendPlaylist` accepts `onPlaylistPersisted`, persists and mirrors the created playlist into the warmed repository cache inside `withContext(NonCancellable)`, and `TsfApp` refreshes the cache non-cancellably before reporting `Saved`. Locked by new `MainThreadIoTest.warmedPlaylistPinPreservesDirectStoreWritesAndKeepsCacheCoherent` and `tasteBlendPersistencePublishesWarmedCacheEvenWhenCallerCancelled` (`MainThreadIoTest` 11/11).
+- **#126 app-side warmed cache checkpoint (`b07fb4c`, verified in `7b97df9`):** `TsfPulseRepository` boot-warmed store cache (`warmCache`/`refreshCacheIfWarm`/`mutateCachedStore`) removed composition-thread store reads from `snapshot()`/`favoriteTracks()`/`tracksForCollection()` and mirrors external writes (audio library write callbacks in `TsfAudioGraph`/`TsfContainer`, Mindbeat favorite-genre backfill + weekly crate observers in `TsfMindbeatGraph`, onboarding/reset/blend mirrors in `TsfApp`); locked by `MainThreadIoTest.warmedPulseRepositoryReadPathsRunWithoutMainLooperStoreOrSqliteIo`, `warmedPulseRepositoryMutationsKeepCacheCoherentWithStore`, and `warmedPulseRepositoryFollowsAudioLibraryAndMindbeatExternalWrites`. #126 remains OPEN (partial): remaining scope is lane-owned `native/feature/core` `PulseApp` composition/content callbacks and `native/core/audio` `PlaybackService` Main logic/prewarm data-saver gates. #158 closed after push citing `7b97df9`; no open `lane:contract-request`.
 
 ### Wave 7 integration partial fix #126 milestone (`2026-12-27 23:55 UTC`, 925 green tests, code HEAD `092692a`)
 
