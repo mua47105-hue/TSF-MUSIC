@@ -221,6 +221,19 @@ class TsfPulseRepository(
         updateCache { it.copy(userName = name) }
     }
 
+    /**
+     * #158: mirror a playlist written directly through [TsfStore] (Taste DNA
+     * Blend) into the warmed snapshot so cancellation/refresh races cannot
+     * leave the composition cache missing a persisted playlist.
+     */
+    internal fun notePersistedPlaylist(playlist: Playlist) {
+        updateCache { cache ->
+            cache.copy(
+                playlists = listOf(playlist) + cache.playlists.filterNot { it.id == playlist.id },
+            )
+        }
+    }
+
     /** #126: mirror Mindbeat's favorite-genre backfill into cached favorites. */
     internal fun onFavoriteGenreBackfilled(trackId: String, genre: String) {
         if (genre.isEmpty()) return
@@ -842,15 +855,15 @@ class TsfPulseRepository(
 
     override fun setPlaylistPinned(playlistId: String, pinned: Boolean): Boolean =
         synchronized(cacheLock) {
-            val current = storeCache?.playlists ?: store.getPlaylists()
-            if (current.none { it.id == playlistId }) return@synchronized false
-            val stamp = if (pinned) now() else null
-            val next = current.map { playlist ->
-                if (playlist.id == playlistId) playlist.copy(pinnedAt = stamp) else playlist
-            }
-            store.savePlaylists(next)
+            // #158: delegate the read-modify-write to TsfStore's synchronized
+            // implementation so direct store writers (e.g. Taste DNA Blend)
+            // are preserved instead of being overwritten by a stale warmed
+            // snapshot, then publish the exact persisted list to the cache.
+            if (store.getPlaylists().none { it.id == playlistId }) return@synchronized false
+            store.setPlaylistPinned(playlistId, pinned)
+            val persisted = store.getPlaylists()
             cacheVersion++
-            storeCache = storeCache?.copy(playlists = next)
+            storeCache = storeCache?.copy(playlists = persisted)
             true
         }
 

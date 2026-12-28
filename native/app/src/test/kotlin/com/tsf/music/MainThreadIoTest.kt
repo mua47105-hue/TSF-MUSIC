@@ -33,17 +33,23 @@ import com.tsf.music.core.network.NetworkState
 import com.tsf.music.core.network.networkStateProvider
 import com.tsf.music.core.network.refreshNetworkKindNow
 import com.tsf.music.core.network.resetImagePrewarmForTests
+import com.tsf.music.feature.ai.DnaWeight
+import com.tsf.music.feature.ai.TasteBlend
 import java.io.File
 import java.lang.reflect.Proxy
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -448,6 +454,85 @@ class MainThreadIoTest {
         assertEquals("Meera", repository.snapshot().home.userName)
         repository.updateCachedUserName(null)
         assertEquals("Reader", repository.snapshot().home.userName)
+    }
+
+    @Test
+    fun warmedPlaylistPinPreservesDirectStoreWritesAndKeepsCacheCoherent() {
+        val app = RuntimeEnvironment.getApplication()
+        val (_, runtime) = warmContainerWithRecordingKv(app)
+        runBlocking { TsfContainer.refreshAtBoot() }
+        val repository = TsfContainer.pulseRepository()
+        assertTrue(repository.hasWarmedCacheForTests())
+
+        val existing = repository.createPlaylist("Existing Crate")!!
+        val blendTrack = warmedTrack("blend-track")
+        // Taste DNA Blend writes directly through TsfStore, bypassing the
+        // repository and its warmed playlist cache.
+        val blend = runtime.store.createPlaylist("Taste DNA Blend · Dec 28", listOf(blendTrack))
+
+        assertFalse(repository.setPlaylistPinned("missing-playlist", true))
+        assertTrue(repository.setPlaylistPinned(existing.id, true))
+
+        val persistedPinned = runtime.store.getPlaylists()
+        assertTrue("pin must preserve direct-store blend", persistedPinned.any { it.id == blend.id })
+        val pinnedRow = persistedPinned.first { it.id == existing.id }
+        assertNotNull(pinnedRow.pinnedAt)
+        assertEquals(persistedPinned, repository.snapshot().playlists)
+
+        assertTrue(repository.setPlaylistPinned(existing.id, false))
+        val persistedUnpinned = runtime.store.getPlaylists()
+        assertTrue("unpin must preserve direct-store blend", persistedUnpinned.any { it.id == blend.id })
+        assertEquals(persistedUnpinned, repository.snapshot().playlists)
+        assertEquals(null, persistedUnpinned.first { it.id == existing.id }.pinnedAt)
+    }
+
+    @Test
+    fun tasteBlendPersistencePublishesWarmedCacheEvenWhenCallerCancelled() {
+        val app = RuntimeEnvironment.getApplication()
+        val (_, runtime) = warmContainerWithRecordingKv(app)
+        runBlocking { TsfContainer.refreshAtBoot() }
+        val repository = TsfContainer.pulseRepository()
+        assertTrue(repository.hasWarmedCacheForTests())
+
+        val track = warmedTrack("blend-cancelled-track")
+        val blend = TasteBlend(
+            shared = listOf(DnaWeight(name = "Warm Artist", weight = 1.0)),
+            bridge = emptyList(),
+            energy = 0.5,
+            valence = 0.5,
+        )
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        lateinit var job: Job
+        job = scope.launch(start = CoroutineStart.LAZY) {
+            runCatching {
+                saveTasteBlendPlaylist(
+                    blend = blend,
+                    store = runtime.store,
+                    searchArtist = { _, _ ->
+                        // Cancel the caller while resolution is still on the
+                        // stack: persistence and cache publication must still
+                        // complete as one non-cancellable unit.
+                        job.cancel()
+                        listOf(track)
+                    },
+                    onPlaylistPersisted = { repository.notePersistedPlaylist(it) },
+                )
+            }
+        }
+        runBlocking {
+            job.start()
+            job.join()
+        }
+        assertTrue("caller job should be cancelled", job.isCancelled)
+
+        val persisted = runtime.store.getPlaylists()
+        val saved = persisted.firstOrNull { it.name.startsWith("Taste DNA Blend") }
+        assertNotNull("blend playlist must be persisted", saved)
+        assertTrue(saved!!.tracks.any { it.id == track.id })
+        assertTrue(
+            "warmed snapshot must include the persisted blend",
+            repository.snapshot().playlists.any { it.id == saved.id },
+        )
     }
 
     @Test

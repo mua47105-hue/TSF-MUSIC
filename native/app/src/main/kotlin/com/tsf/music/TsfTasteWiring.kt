@@ -11,6 +11,7 @@ import com.tsf.music.core.mindbeat.decay
 import com.tsf.music.core.mindbeat.normalizeArtist
 import com.tsf.music.core.mindbeat.reconcileRecordings
 import com.tsf.music.core.mindbeat.recordingKeyOf
+import com.tsf.music.core.model.Playlist
 import com.tsf.music.core.model.SafetyFilter
 import com.tsf.music.core.model.Track
 import com.tsf.music.core.network.NetworkRuntime
@@ -30,6 +31,7 @@ import kotlin.math.pow
 import kotlin.math.sqrt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 
 /**
@@ -147,6 +149,7 @@ internal suspend fun saveTasteBlendPlaylist(
     searchArtist: suspend (String, Int) -> List<Track> = { name, limit ->
         searchSaavn("$name songs", limit = limit)
     },
+    onPlaylistPersisted: ((Playlist) -> Unit)? = null,
     now: () -> Long = { System.currentTimeMillis() },
 ): TasteBlendSaveOutcome = withContext(Dispatchers.IO) {
     val artists = (blend.shared.map { it.name } + blend.bridge.map { it.name }).distinct()
@@ -181,7 +184,13 @@ internal suspend fun saveTasteBlendPlaylist(
     if (out.isEmpty()) return@withContext TasteBlendSaveOutcome.NothingResolved
     return@withContext try {
         val edition = SimpleDateFormat("MMM d", Locale.US).format(Date(now()))
-        store.createPlaylist("Taste DNA Blend · $edition", out)
+        // #158: the direct TsfStore playlist write and the warmed-cache
+        // publication are one non-cancellable unit; caller cancellation
+        // cannot land between persistence and cache coherence.
+        withContext(NonCancellable) {
+            val saved = store.createPlaylist("Taste DNA Blend · $edition", out)
+            onPlaylistPersisted?.invoke(saved)
+        }
         TasteBlendSaveOutcome.Saved(added = out.size, shared = blend.shared.size, partial = partial)
     } catch (c: CancellationException) {
         throw c

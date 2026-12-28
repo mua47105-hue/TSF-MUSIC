@@ -81,6 +81,7 @@ import com.tsf.music.feature.core.SharedPreferencesOverlayStorage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -794,11 +795,23 @@ fun TsfApp(
                 onBlendCreated = { blend ->
                     tasteState = tasteState.copy(blending = true)
                     try {
-                        val outcome = saveTasteBlendPlaylist(blend, store)
+                        val outcome = saveTasteBlendPlaylist(
+                            blend = blend,
+                            store = store,
+                            onPlaylistPersisted = { created ->
+                                // #158: publication runs inside the non-cancellable
+                                // persistence unit, so cancellation can never leave
+                                // the warmed cache missing a committed blend.
+                                pulseRepository.notePersistedPlaylist(created)
+                            },
+                        )
                         if (outcome is TasteBlendSaveOutcome.Saved) {
-                            // The blend save writes directly through TsfStore;
-                            // reconcile the warmed cache before reporting Saved.
-                            pulseRepository.refreshCacheIfWarm()
+                            // Reconcile any other direct store writes once the
+                            // blend is durably cached; keep it non-cancellable
+                            // so Saved always implies a coherent snapshot.
+                            withContext(NonCancellable) {
+                                pulseRepository.refreshCacheIfWarm()
+                            }
                         }
                         toast = when (outcome) {
                             is TasteBlendSaveOutcome.Saved -> TasteDnaActions.blendCreatedMessage(
