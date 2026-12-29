@@ -46,6 +46,7 @@ import java.util.Locale
 import java.util.TimeZone
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.min
@@ -175,18 +176,31 @@ class TsfPulseRepository(
     }
 
     /**
+     * #126: the repository's synchronous `PulseAppRepository` contract is
+     * called from Compose click/effect callbacks on the Main thread
+     * (`PulseApp` creates/renames/deletes playlists, memories and bookmarks).
+     * Execute the blocking SharedPreferences/SQLite work on an IO worker and
+     * return the result to the caller so no disk I/O runs on the main looper.
+     */
+    private fun <T> offMain(block: () -> T): T = runBlocking(Dispatchers.IO) { block() }
+
+    /**
      * #126: keep a store write and its cache reflection atomic against an
      * in-flight [refreshCacheIfWarm]/[warmCache] publication, so a concurrent
      * external refresh can never duplicate or clobber a repository mutation.
+     * Both the blocking store write and the cache publication run on the IO
+     * worker (the monitor is never held across a thread hop).
      */
-    private inline fun <T> mutateCachedStore(
+    private fun <T> mutateCachedStore(
         block: () -> T,
         update: (StoreCache, T) -> StoreCache,
-    ): T = synchronized(cacheLock) {
-        val result = block()
-        cacheVersion++
-        storeCache = storeCache?.let { update(it, result) }
-        result
+    ): T = offMain {
+        synchronized(cacheLock) {
+            val result = block()
+            cacheVersion++
+            storeCache = storeCache?.let { update(it, result) }
+            result
+        }
     }
 
     /** #126: hydrate the in-memory store snapshot on an IO thread at boot. */
@@ -822,7 +836,7 @@ class TsfPulseRepository(
     }
 
     private fun knownPlaylists(): List<Playlist> =
-        synchronized(cacheLock) { storeCache?.playlists } ?: store.getPlaylists()
+        synchronized(cacheLock) { storeCache?.playlists } ?: offMain { store.getPlaylists() }
 
     override fun createPlaylist(name: String): Playlist? {
         val clean = name.trim()
@@ -908,17 +922,19 @@ class TsfPulseRepository(
     }
 
     override fun setPlaylistPinned(playlistId: String, pinned: Boolean): Boolean =
-        synchronized(cacheLock) {
-            // #158: delegate the read-modify-write to TsfStore's synchronized
-            // implementation so direct store writers (e.g. Taste DNA Blend)
-            // are preserved instead of being overwritten by a stale warmed
-            // snapshot, then publish the exact persisted list to the cache.
-            if (store.getPlaylists().none { it.id == playlistId }) return@synchronized false
-            store.setPlaylistPinned(playlistId, pinned)
-            val persisted = store.getPlaylists()
-            cacheVersion++
-            storeCache = storeCache?.copy(playlists = persisted)
-            true
+        offMain {
+            synchronized(cacheLock) {
+                // #158: delegate the read-modify-write to TsfStore's synchronized
+                // implementation so direct store writers (e.g. Taste DNA Blend)
+                // are preserved instead of being overwritten by a stale warmed
+                // snapshot, then publish the exact persisted list to the cache.
+                if (store.getPlaylists().none { it.id == playlistId }) return@synchronized false
+                store.setPlaylistPinned(playlistId, pinned)
+                val persisted = store.getPlaylists()
+                cacheVersion++
+                storeCache = storeCache?.copy(playlists = persisted)
+                true
+            }
         }
 
     private fun keyFor(trackId: String): String? = trackById(trackId)?.let { recordingKey(it) }
@@ -956,13 +972,15 @@ class TsfPulseRepository(
     override fun memories(track: Track): List<SongMemory> = memoriesForKey(keyFor(track))
 
     override fun addMemory(trackId: String, note: String): List<SongMemory>? {
-        val key = keyFor(trackId) ?: return null
         val clean = note.trim()
-        if (clean.isEmpty()) return null
         return try {
-            content.attachTag(key, now(), clean) ?: return null
-            mirrorContentMutation()
-            memoriesForKey(key)
+            offMain {
+                val key = keyFor(trackId) ?: return@offMain null
+                if (clean.isEmpty()) return@offMain null
+                content.attachTag(key, now(), clean) ?: return@offMain null
+                mirrorContentMutation()
+                memoriesForKey(key)
+            }
         } catch (c: CancellationException) {
             throw c
         } catch (t: Throwable) {
@@ -972,13 +990,15 @@ class TsfPulseRepository(
     }
 
     override fun addMemory(track: Track, note: String): List<SongMemory>? {
-        val key = keyFor(track)
         val clean = note.trim()
-        if (clean.isEmpty()) return null
         return try {
-            content.attachTag(key, now(), clean) ?: return null
-            mirrorContentMutation()
-            memoriesForKey(key)
+            offMain {
+                val key = keyFor(track)
+                if (clean.isEmpty()) return@offMain null
+                content.attachTag(key, now(), clean) ?: return@offMain null
+                mirrorContentMutation()
+                memoriesForKey(key)
+            }
         } catch (c: CancellationException) {
             throw c
         } catch (t: Throwable) {
@@ -996,35 +1016,37 @@ class TsfPulseRepository(
         }
     }
 
-    override fun deleteMemory(trackId: String, memoryId: String): List<SongMemory>? {
-        val key = keyFor(trackId) ?: return null
-        if (!memoryExists(key, memoryId)) return null
-        return try {
-            if (!content.removeTag(memoryId)) return null
-            mirrorContentMutation()
-            memoriesForKey(key)
+    override fun deleteMemory(trackId: String, memoryId: String): List<SongMemory>? =
+        try {
+            offMain {
+                val key = keyFor(trackId) ?: return@offMain null
+                if (!memoryExists(key, memoryId)) return@offMain null
+                if (!content.removeTag(memoryId)) return@offMain null
+                mirrorContentMutation()
+                memoriesForKey(key)
+            }
         } catch (c: CancellationException) {
             throw c
         } catch (t: Throwable) {
             NetworkRuntime.bestEffortFailure("pulse.repository.memory.delete", t)
             null
         }
-    }
 
-    override fun deleteMemory(track: Track, memoryId: String): List<SongMemory>? {
-        val key = keyFor(track)
-        if (!memoryExists(key, memoryId)) return null
-        return try {
-            if (!content.removeTag(memoryId)) return null
-            mirrorContentMutation()
-            memoriesForKey(key)
+    override fun deleteMemory(track: Track, memoryId: String): List<SongMemory>? =
+        try {
+            offMain {
+                val key = keyFor(track)
+                if (!memoryExists(key, memoryId)) return@offMain null
+                if (!content.removeTag(memoryId)) return@offMain null
+                mirrorContentMutation()
+                memoriesForKey(key)
+            }
         } catch (c: CancellationException) {
             throw c
         } catch (t: Throwable) {
             NetworkRuntime.bestEffortFailure("pulse.repository.memory.delete", t)
             null
         }
-    }
 
     private fun bookmarksForKey(key: String): List<Double> {
         val cache = contentCache
@@ -1043,37 +1065,39 @@ class TsfPulseRepository(
 
     override fun bookmarks(track: Track): List<Double> = bookmarksForKey(keyFor(track))
 
-    override fun saveBookmark(trackId: String, seconds: Double): List<Double>? {
-        val key = keyFor(trackId) ?: return null
-        if (!seconds.isFinite() || seconds < 0.0) return null
-        val positionMs = Math.round(seconds * 1000.0)
-        return try {
-            content.addBookmark(key, positionMs, "", now()) ?: return null
-            mirrorContentMutation()
-            bookmarksForKey(key)
+    override fun saveBookmark(trackId: String, seconds: Double): List<Double>? =
+        try {
+            offMain {
+                val key = keyFor(trackId) ?: return@offMain null
+                if (!seconds.isFinite() || seconds < 0.0) return@offMain null
+                val positionMs = Math.round(seconds * 1000.0)
+                content.addBookmark(key, positionMs, "", now()) ?: return@offMain null
+                mirrorContentMutation()
+                bookmarksForKey(key)
+            }
         } catch (c: CancellationException) {
             throw c
         } catch (t: Throwable) {
             NetworkRuntime.bestEffortFailure("pulse.repository.bookmark.save", t)
             null
         }
-    }
 
-    override fun saveBookmark(track: Track, seconds: Double): List<Double>? {
-        val key = keyFor(track)
-        if (!seconds.isFinite() || seconds < 0.0) return null
-        val positionMs = Math.round(seconds * 1000.0)
-        return try {
-            content.addBookmark(key, positionMs, "", now()) ?: return null
-            mirrorContentMutation()
-            bookmarksForKey(key)
+    override fun saveBookmark(track: Track, seconds: Double): List<Double>? =
+        try {
+            offMain {
+                val key = keyFor(track)
+                if (!seconds.isFinite() || seconds < 0.0) return@offMain null
+                val positionMs = Math.round(seconds * 1000.0)
+                content.addBookmark(key, positionMs, "", now()) ?: return@offMain null
+                mirrorContentMutation()
+                bookmarksForKey(key)
+            }
         } catch (c: CancellationException) {
             throw c
         } catch (t: Throwable) {
             NetworkRuntime.bestEffortFailure("pulse.repository.bookmark.save", t)
             null
         }
-    }
 
     private fun bookmarkRowFor(key: String, seconds: Double): BookmarkRow? {
         val cache = contentCache
@@ -1085,39 +1109,41 @@ class TsfPulseRepository(
         return rows.firstOrNull { abs(it.positionMs / 1000.0 - seconds) <= 0.5 }
     }
 
-    override fun deleteBookmark(trackId: String, seconds: Double): List<Double>? {
-        val key = keyFor(trackId) ?: return null
-        if (!seconds.isFinite()) return null
-        val row = bookmarkRowFor(key, seconds) ?: return null
-        return try {
-            if (!content.removeBookmark(row.id)) return null
-            mirrorContentMutation()
-            bookmarksForKey(key)
+    override fun deleteBookmark(trackId: String, seconds: Double): List<Double>? =
+        try {
+            offMain {
+                val key = keyFor(trackId) ?: return@offMain null
+                if (!seconds.isFinite()) return@offMain null
+                val row = bookmarkRowFor(key, seconds) ?: return@offMain null
+                if (!content.removeBookmark(row.id)) return@offMain null
+                mirrorContentMutation()
+                bookmarksForKey(key)
+            }
         } catch (c: CancellationException) {
             throw c
         } catch (t: Throwable) {
             NetworkRuntime.bestEffortFailure("pulse.repository.bookmark.delete", t)
             null
         }
-    }
 
-    override fun deleteBookmark(track: Track, seconds: Double): List<Double>? {
-        val key = keyFor(track)
-        if (!seconds.isFinite()) return null
-        val row = bookmarkRowFor(key, seconds) ?: return null
-        return try {
-            if (!content.removeBookmark(row.id)) return null
-            mirrorContentMutation()
-            bookmarksForKey(key)
+    override fun deleteBookmark(track: Track, seconds: Double): List<Double>? =
+        try {
+            offMain {
+                val key = keyFor(track)
+                if (!seconds.isFinite()) return@offMain null
+                val row = bookmarkRowFor(key, seconds) ?: return@offMain null
+                if (!content.removeBookmark(row.id)) return@offMain null
+                mirrorContentMutation()
+                bookmarksForKey(key)
+            }
         } catch (c: CancellationException) {
             throw c
         } catch (t: Throwable) {
             NetworkRuntime.bestEffortFailure("pulse.repository.bookmark.delete", t)
             null
         }
-    }
 
-    override fun downloadTrack(track: Track): Boolean {
+    override fun downloadTrack(track: Track): Boolean = offMain {
         val ok = downloads.downloadTrack(track)
         if (ok) {
             val stored = downloadLocalPath(track.id)?.let { target -> track.copy(localUri = target) }
@@ -1130,7 +1156,7 @@ class TsfPulseRepository(
             }
             refreshCatalogIndex()
         }
-        return ok
+        ok
     }
 
     override suspend fun paletteFor(seed: String, artworkUrl: String?): DynamicPalette =

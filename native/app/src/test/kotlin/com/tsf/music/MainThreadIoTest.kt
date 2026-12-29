@@ -12,6 +12,9 @@ import com.tsf.music.core.audio.PrefsRawKeyValueStore
 import com.tsf.music.core.audio.PrewarmManager
 import com.tsf.music.core.audio.PrewarmResolver
 import com.tsf.music.core.database.ChartShelf
+import com.tsf.music.core.database.DownloadHttp
+import com.tsf.music.core.database.DownloadManager
+import com.tsf.music.core.database.Downloads
 import com.tsf.music.core.database.KeyValueStore
 import com.tsf.music.core.database.SqliteTrace
 import com.tsf.music.core.database.TsfStore
@@ -37,6 +40,7 @@ import com.tsf.music.core.network.resetImagePrewarmForTests
 import com.tsf.music.feature.ai.DnaWeight
 import com.tsf.music.feature.ai.TasteBlend
 import java.io.File
+import java.io.FileOutputStream
 import java.lang.reflect.Proxy
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
@@ -404,30 +408,40 @@ class MainThreadIoTest {
     @Test
     fun warmedPulseRepositoryContentMutationsKeepCacheCoherentWithContentStore() {
         val app = RuntimeEnvironment.getApplication()
-        val (_, runtime) = warmContainerWithRecordingKv(app)
+        val (kv, runtime) = warmContainerWithRecordingKv(app)
         val track = warmedTrack("content-mutation-track")
         runtime.store.toggleFavorite(track)
         runBlocking { TsfContainer.refreshAtBoot() }
         val repository = TsfContainer.pulseRepository()
         assertTrue(repository.hasWarmedCacheForTests())
 
-        val added = repository.addMemory(track, "first memory")
-        assertNotNull(added)
-        assertEquals(listOf("first memory"), added!!.map { it.note })
-        assertEquals(listOf(42.0), repository.saveBookmark(track, 42.0))
-        assertEquals(listOf(42.0, 43.0), repository.saveBookmark(track, 43.0))
+        val main = Looper.getMainLooper().thread
+        val sqlThreads = CopyOnWriteArrayList<Thread>()
+        SqliteTrace.onQuery = { sqlThreads.add(Thread.currentThread()) }
+        try {
+            kv.clear()
+            val added = repository.addMemory(track, "first memory")
+            assertNotNull(added)
+            assertEquals(listOf("first memory"), added!!.map { it.note })
+            assertEquals(listOf(42.0), repository.saveBookmark(track, 42.0))
+            assertEquals(listOf(42.0, 43.0), repository.saveBookmark(track, 43.0))
 
+            val memories = repository.memories(track)
+            assertEquals(1, memories.size)
+            assertEquals(0, repository.deleteMemory(track, memories.single().id)!!.size)
+            assertEquals(listOf(43.0), repository.deleteBookmark(track, 42.0))
+            assertEquals(listOf(43.0), repository.bookmarks(track))
+        } finally {
+            SqliteTrace.reset()
+        }
+        val mainQueries = sqlThreads.count { it === main }
+        assertEquals("content mutations ran SQLite on main ($mainQueries)", 0, mainQueries)
+        assertTrue("expected content mutations to touch SQLite", sqlThreads.isNotEmpty())
         val key = recordingKey(track)
-        assertEquals(1, runtime.content.listTags(key).size)
-        assertEquals(2, runtime.content.listBookmarks(key).size)
-
-        val memories = repository.memories(track)
-        assertEquals(1, memories.size)
-        assertEquals(0, repository.deleteMemory(track, memories.single().id)!!.size)
         assertEquals(0, runtime.content.listTags(key).size)
-        assertEquals(listOf(43.0), repository.deleteBookmark(track, 42.0))
-        assertEquals(listOf(43.0), repository.bookmarks(track))
         assertEquals(1, runtime.content.listBookmarks(key).size)
+        val mainKeys = kv.events.filter { it.first === main }.map { it.second }
+        assertTrue("content mutations touched KV on main: $mainKeys", mainKeys.isEmpty())
 
         // A freshly warmed repository restores the persisted content rows.
         val fresh = TsfPulseRepository(
@@ -448,6 +462,8 @@ class MainThreadIoTest {
         val repository = TsfContainer.pulseRepository()
         assertTrue(repository.hasWarmedCacheForTests())
         val track = warmedTrack("mutation-track")
+        val main = Looper.getMainLooper().thread
+        kv.clear()
 
         val first = repository.createPlaylist("Drive")!!
         assertTrue(repository.renamePlaylist(first.id, "Night Drive"))
@@ -457,17 +473,54 @@ class MainThreadIoTest {
         assertTrue(repository.deletePlaylist(first.id))
 
         val cached = repository.snapshot().playlists
+        val mainKeys = kv.events.filter { it.first === main }.map { it.second }
+        assertTrue("playlist CRUD touched KV on main: $mainKeys", mainKeys.isEmpty())
+        assertTrue("expected playlist CRUD to touch KV", kv.events.isNotEmpty())
         val persisted = runtime.store.getPlaylists()
         assertEquals(persisted, cached)
         assertEquals(listOf(withTracks.id), cached.map { it.id })
         assertNotNull(cached.single().pinnedAt)
         assertTrue(cached.single().tracks.isEmpty())
+    }
 
+    @Test
+    fun warmedPulseRepositoryDownloadRunsHttpAndStoreIoOffMainLooper() {
+        val app = RuntimeEnvironment.getApplication()
+        val (kv, runtime) = warmContainerWithRecordingKv(app)
+        val downloadThreads = CopyOnWriteArrayList<Thread>()
+        val writes = CopyOnWriteArrayList<String>()
+        val http = DownloadHttp { url, target, onProgress ->
+            downloadThreads.add(Thread.currentThread())
+            writes.add(url)
+            FileOutputStream(target).use { it.write(byteArrayOf(1, 2, 3, 4)) }
+            onProgress(1f)
+            200
+        }
+        val downloads = DownloadManager(app.filesDir.absolutePath, runtime.store, http)
+        val repository = TsfPulseRepository(
+            store = runtime.store,
+            content = runtime.content,
+            downloads = downloads,
+            downloadLocalPath = { id ->
+                Downloads.localPathFor(app.filesDir.absolutePath, id)
+            },
+        )
+        runBlocking { repository.warmCache() }
+        assertTrue(repository.hasWarmedCacheForTests())
+        val track = warmedTrack("download-offmain").copy(streamUrl = "https://example.invalid/song.m4a")
         val main = Looper.getMainLooper().thread
         kv.clear()
-        repository.snapshot()
+
+        assertTrue(repository.downloadTrack(track))
+
+        assertEquals(listOf(track.streamUrl), writes)
+        assertTrue("download HTTP ran on main", downloadThreads.none { it === main })
         val mainKeys = kv.events.filter { it.first === main }.map { it.second }
-        assertTrue("cached snapshot after mutations touched KV on main: $mainKeys", mainKeys.isEmpty())
+        assertTrue("download store writes touched KV on main: $mainKeys", mainKeys.isEmpty())
+        assertTrue("expected download to persist the index", kv.events.isNotEmpty())
+        val snapshot = repository.snapshot()
+        assertEquals(listOf(track.id), snapshot.downloads.map { it.id })
+        assertTrue(File(snapshot.downloads.single().localUri).exists())
     }
 
     @Test
