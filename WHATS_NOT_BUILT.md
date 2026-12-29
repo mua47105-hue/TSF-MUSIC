@@ -1,10 +1,10 @@
 # What's Not Built — TSF Music Native Android Port (`v6.0.0`)
 
 <!-- TELEMETRY:START -->
-### Live CI Telemetry (`2026-12-29 09:34 UTC`)
+### Live CI Telemetry (`2026-12-29 23:36 UTC`)
 - **Verified Invariants (from real JUnit XML):** `220 / 220` [████████████] 100%
 - **Slice Coverage:** `A:47/47` · `B:27/27` · `C:50/50` · `D:44/44` · `E:12/12` · `F:32/32` · `G:8/8`
-- **JUnit Suite:** `933 passed` / `933 total` (`0 failed`, `0 skipped` across 177 XML reports)
+- **JUnit Suite:** `935 passed` / `935 total` (`0 failed`, `0 skipped` across 177 XML reports)
 - **Anti-Cheat Gate:** `PASS (0 stubs, 0 forbidden RNG)`
 - **Latest Debug APK:** [nightly-kotlin-debug Release](https://github.com/mua47105-hue/TSF-MUSIC/releases/tag/nightly-kotlin-debug)
 <!-- TELEMETRY:END -->
@@ -31,6 +31,12 @@ Canonical docs: `docs/native-port/WAVE0-REPORT.md` · `docs/native-port/PORT_PLA
 - [x] **Wave 7 — Adversarial Red-Team Audit & Signed `v6.0.0` Release** (All 10 red-team failure classes + **8 cross-cutting laws: G1–G8**, signed release APK verified with `apksigner`; Wave 7 `:app` wiring #17 shipped in `TsfApp`/`TsfAudioGraph`/`TsfPlayerController`; #22 cancellation propagation fixed with 13 regression tests (615-test gate), **#24 F8 tab bar closed (619-test gate)**; D43 audio rescue wiring integrated (`04438bd`); #26 parallel search probes, #27 cold-init defaults + shared concurrent init, #29 A33 dead-page cache guard, #25 verifier A33 restoration, **#28 F18 shipped-index search wiring + #35 prewarm rescue routing closed (692-test gate, 209/220, `F:27/32`, `REVERTED_IDS=set()`)**; **#41 Focus Mode production wiring closed (`0c5d1a9`, 694-test gate)**; **#32 production MINDBEAT graph wiring closed (`2a7f6b3`, 695-test gate)**; **Wave 7 integration audit fixes #52/#53 (`9474054`), #55/#58/#59 (`cc031c9`), #63/#64 (`ae56772`), #65/#66 (`39c7957`) verified at 750/750 tests (209/220, 138 XML reports)**; **final audit fixes:** G1–G6 locked at `0aa0f47`; #34/#37/#76 closed (`99c8741`, `e88ec82`); signed release path verified in CI (`0118542`: assembleRelease + apksigner verify with ANDROID_KEYSTORE_* secrets); #80 lane hygiene + worker rebase guard (`e381d90`), #81 FGS-timeout regression + #82 G5 single-owner wiring (`af976e7`), #84 native Maestro E2E lab + [TSF-PERF] marks (`c3cad90`), #83 release-build F30 gate + #85 strict verifier exit codes (`ede729c`), #86 shelf-card testID applied to rendered cards (`9a44550`); real API-36 emulator androidTest suite (`b5005b8`) and native Compose E2E lab (android-kotlin-e2e.yml) wired**)
 
 ---
+
+### Wave 7 integration P1 #164 Focus phase-end haptic D42 gate (`2026-12-29 23:36 UTC`, 935 green tests, code HEAD `f060d7f`)
+
+Verified on exact code tree (code HEAD `f060d7fcad1b4489b3d09cadb31b643585bef1ba`, commit `f060d7f`): `cd native && ./gradlew testDebugUnitTest assembleDebug --no-daemon --console=plain` → BUILD SUCCESSFUL in 2m 24s (343 actionable tasks: 191 executed, 152 up-to-date), **935 passed / 935 total** (0 failed, 0 skipped across 177 XML reports), and `python3 .github/scripts/verify_invariants.py` → exit 0 / PASS (0 stubs, 0 forbidden RNG), with `REVERTED_IDS=set()`. Telemetry is **220 / 220** (`A:47/47` · `B:27/27` · `C:50/50` · `D:44/44` · `E:12/12` · `F:32/32` · `G:8/8`); debug APK `native/app/build/outputs/apk/debug/app-debug.apk` 24,950,080 bytes (23:36Z). No `.github/workflows/*`, `main/`, lane source, or RN edits.
+
+- **#164 (`f060d7f`) Focus phase-end haptic through shared D42 runtime:** removed the raw `pulseFocusHaptic(app)` Vibrator/VibratorManager bypass from `:app` `TsfAudioGraph.kt`; `TsfAudioGraph.build(...)` now receives the shipped `TsfHapticsRuntime`, `TsfContainer.audioGraph()` passes `get().haptics`, and shipped Focus Mode calls `haptics.fireFocusPhaseEnd()` -> `fire(HapticAction.BOOKMARK_SAVE, null, 0.0)` so the D42 decision table (`HapticSpec("notification", "success")` matching TS `notificationAsync(Success)`) and both gates (`hydrated` silent before boot read; `reducedHaptics` nulls ALL) apply. Locked by new Robolectric `TsfHapticsIntegrationTest` tests (class 6/6): `focusPhaseEndHapticRoutesThroughSharedRuntimeAndHonorsReducedToggle` (real container graph + runtime + recording `HapticSink`: first phase end emits `notification/success`, runtime `setReducedHaptics(true)` silences break end while Focus still disarms, toggling false restores the pulse) and `focusPhaseEndHapticStaysSilentBeforeHydrationAndHonorsPersistedReduced` (real `TsfAudioGraph.build` with unhydrated runtime: phase end silent before `hydrate()`, persisted `reducedHaptics=true` hydrated setting still silent, toggling false fires). `TsfFocusIntegrationTest` 3/3, `TsfVibeActionsTest` 4/4. #164 closed after push citing `f060d7f`; #126 remains OPEN (partial) unchanged.
 
 ### Wave 7 integration #126 playlist/content/download I/O offload (`2026-12-29 09:33 UTC`, 933 green tests, code HEAD `b27e30a`)
 
