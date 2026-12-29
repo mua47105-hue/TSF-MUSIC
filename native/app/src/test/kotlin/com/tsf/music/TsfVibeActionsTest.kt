@@ -111,7 +111,12 @@ class TsfVibeActionsTest {
     fun vibeShiftRoutesThroughTheFacadeAndInsertsPicksAfterTheActiveRow() {
         val picks = listOf(queueTrack("p1"), queueTrack("p2"))
         val fake = FakeVibe(picks, surprise = null)
-        val graph = TsfAudioGraph.build(app, TsfContainer.get().store, vibeActions = fake)
+        val graph = TsfAudioGraph.build(
+            app = app,
+            store = TsfContainer.get().store,
+            haptics = TsfContainer.get().haptics,
+            vibeActions = fake,
+        )
         awaitBoot(graph)
         val controller = graph.player
         runBlocking {
@@ -137,7 +142,12 @@ class TsfVibeActionsTest {
     fun surpriseMeQueuesThePickNextAndJumpsToIt() {
         val surprise = queueTrack("s1")
         val fake = FakeVibe(emptyList(), surprise = surprise)
-        val graph = TsfAudioGraph.build(app, TsfContainer.get().store, vibeActions = fake)
+        val graph = TsfAudioGraph.build(
+            app = app,
+            store = TsfContainer.get().store,
+            haptics = TsfContainer.get().haptics,
+            vibeActions = fake,
+        )
         awaitBoot(graph)
         val controller = graph.player
         runBlocking {
@@ -155,7 +165,12 @@ class TsfVibeActionsTest {
     @Test
     fun optimizeQueueByVibeRunsTheRealQueueEngineAndKeepsEveryRow() {
         val fake = FakeVibe(emptyList(), surprise = null)
-        val graph = TsfAudioGraph.build(app, TsfContainer.get().store, vibeActions = fake)
+        val graph = TsfAudioGraph.build(
+            app = app,
+            store = TsfContainer.get().store,
+            haptics = TsfContainer.get().haptics,
+            vibeActions = fake,
+        )
         awaitBoot(graph)
         val controller = graph.player
         val tracks = (0 until 5).map { queueTrack("q$it") }
@@ -178,7 +193,12 @@ class TsfVibeActionsTest {
     @Test
     fun energyForResolvesThroughTheVibeSeamPerTrack() {
         val fake = FakeVibe(emptyList(), surprise = null)
-        val graph = TsfAudioGraph.build(app, TsfContainer.get().store, vibeActions = fake)
+        val graph = TsfAudioGraph.build(
+            app = app,
+            store = TsfContainer.get().store,
+            haptics = TsfContainer.get().haptics,
+            vibeActions = fake,
+        )
         awaitBoot(graph)
         val controller = graph.player
         val track = queueTrack("a")

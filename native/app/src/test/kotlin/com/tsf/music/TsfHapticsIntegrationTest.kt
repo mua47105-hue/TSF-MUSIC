@@ -5,6 +5,7 @@ import android.os.Looper
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import com.tsf.music.core.audio.FocusPhase
 import com.tsf.music.core.audio.HapticAction
 import com.tsf.music.core.audio.HapticGenreMode
 import com.tsf.music.core.audio.HapticSink
@@ -217,6 +218,82 @@ class TsfHapticsIntegrationTest {
         assertEquals(HapticGenreMode.AUTO, recovered.genreMode.value)
 
         scope.cancel()
+    }
+
+    @Test
+    fun focusPhaseEndHapticRoutesThroughSharedRuntimeAndHonorsReducedToggle() {
+        val sink = RecordingSink()
+        val runtime = TsfContainer.init(app, hapticSink = sink)
+        val graph = TsfContainer.audioGraph()
+        val success = HapticSpec("notification", "success")
+        assertTrue(HapticsRuntime.isHapticsHydrated())
+        assertFalse(runtime.haptics.reducedHaptics.value)
+
+        // Focus phase end fires the same notification/success spec as TS
+        // Haptics.notificationAsync(Success) through the shared sink.
+        graph.focus.armFocus(15)
+        runBlocking { graph.focus.skipFocusPhase() }
+        awaitSpecs(sink, 1)
+        assertEquals(listOf(success), sink.specs.toList())
+        assertEquals(FocusPhase.BREAK, graph.focus.getFocusState().phase)
+
+        // Toggling reducedHaptics at runtime silences the next phase end
+        // (break -> done) without removing the Focus transition itself.
+        runtime.haptics.setReducedHaptics(true)
+        assertTrue(runtime.haptics.reducedHaptics.value)
+        awaitValue { runtime.store.getReducedHaptics() }
+        runBlocking { graph.focus.skipFocusPhase() }
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("reduced haptics must silence focus phase end", 1, sink.specs.size)
+        assertEquals(null, graph.focus.getFocusState().phase)
+
+        // Re-enabling haptics restores the phase-end pulse through the sink.
+        runtime.haptics.setReducedHaptics(false)
+        awaitValue { !runtime.store.getReducedHaptics() }
+        graph.focus.armFocus(15)
+        runBlocking { graph.focus.skipFocusPhase() }
+        awaitSpecs(sink, 2)
+        assertEquals(2, sink.specs.count { it == success })
+    }
+
+    @Test
+    fun focusPhaseEndHapticStaysSilentBeforeHydrationAndHonorsPersistedReduced() {
+        val sink = RecordingSink()
+        val store = memoryStore()
+        val hapticsScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val host = TsfHapticsRuntime(store, sink, hapticsScope, tempoOf = { TempoClass.MID })
+        val graph = TsfAudioGraph.build(app, store, haptics = host)
+        try {
+            // Unhydrated runtime: Focus still transitions focus -> break, but
+            // the D42 gate keeps the wrist still.
+            graph.focus.armFocus(1)
+            runBlocking { graph.focus.skipFocusPhase() }
+            assertEquals(FocusPhase.BREAK, graph.focus.getFocusState().phase)
+            assertTrue("phase end before hydration must be silent", sink.specs.isEmpty())
+
+            // Boot hydrates persisted reducedHaptics=true: the break end stays
+            // silent and the Focus timer still disarms honestly.
+            store.setReducedHaptics(true)
+            host.hydrate()
+            assertTrue(HapticsRuntime.isHapticsHydrated())
+            assertTrue(host.reducedHaptics.value)
+            runBlocking { graph.focus.skipFocusPhase() }
+            assertEquals(null, graph.focus.getFocusState().phase)
+            assertTrue("persisted reducedHaptics must silence phase end", sink.specs.isEmpty())
+
+            // Persisted law is hydrated, not frozen: toggling back to full
+            // haptics fires the next phase end through the shared sink.
+            host.setReducedHaptics(false)
+            graph.focus.armFocus(1)
+            runBlocking { graph.focus.skipFocusPhase() }
+            assertEquals(
+                listOf(HapticSpec("notification", "success")),
+                sink.specs.toList(),
+            )
+        } finally {
+            graph.scope.cancel()
+            hapticsScope.cancel()
+        }
     }
 
     @Test

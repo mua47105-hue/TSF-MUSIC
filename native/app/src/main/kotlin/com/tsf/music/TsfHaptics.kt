@@ -179,6 +179,19 @@ class TsfHapticsRuntime(
         scope.launch { sink.fire(decision.spec) }
     }
 
+    /**
+     * D36/D42 — Focus phase-end pulse. TS `src/player/focus.ts` fires
+     * `Haptics.notificationAsync(Success)`, which is the D42 decision table's
+     * `notification` / `success` spec. Routed through [fire] so the hydration
+     * gate (silent until the boot read settles) and the persisted
+     * `reducedHaptics` switch ("nulls ALL") apply here too instead of a raw
+     * vibrator bypass; BOOKMARK_SAVE is the table's success branch shared
+     * with CRATE_GENERATE.
+     */
+    fun fireFocusPhaseEnd() {
+        fire(HapticAction.BOOKMARK_SAVE, null, 0.0)
+    }
+
     fun close() {
         scope.cancel()
     }

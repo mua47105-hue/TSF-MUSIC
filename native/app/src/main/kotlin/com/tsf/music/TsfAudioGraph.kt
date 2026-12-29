@@ -3,9 +3,6 @@ package com.tsf.music
 import android.content.Context
 import android.content.Intent
 import android.os.Build
-import android.os.VibrationEffect
-import android.os.Vibrator
-import android.os.VibratorManager
 import android.widget.Toast
 import androidx.media3.common.PlaybackException
 import com.tsf.music.core.audio.ControllerPlatform
@@ -81,23 +78,6 @@ internal fun createShippedFocusMode(
     scope = scope,
     autoTick = false,
 )
-
-/** Real Android haptic pulse for Focus phase ends (#41/D36). */
-internal fun pulseFocusHaptic(app: Context) {
-    val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        app.getSystemService(VibratorManager::class.java)?.defaultVibrator
-    } else {
-        @Suppress("DEPRECATION")
-        app.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
-    }
-    if (vibrator?.hasVibrator() != true) return
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-        vibrator.vibrate(VibrationEffect.createOneShot(30L, VibrationEffect.DEFAULT_AMPLITUDE))
-    } else {
-        @Suppress("DEPRECATION")
-        vibrator.vibrate(30L)
-    }
-}
 
 /**
  * #37/#81 — ensures the real `MediaSessionService` (foreground media
@@ -199,6 +179,7 @@ class TsfAudioGraph(
         fun build(
             app: Context,
             store: TsfStore,
+            haptics: TsfHapticsRuntime,
             vibeActions: TsfVibeActions? = null,
             onLibraryWrite: suspend (String) -> Unit = {},
         ): TsfAudioGraph {
@@ -308,7 +289,10 @@ class TsfAudioGraph(
                 bus = bus,
                 pause = { if (audio.state.value.isPlaying) audio.togglePlay() },
                 play = { if (!audio.state.value.isPlaying) audio.togglePlay() },
-                hapticPulse = { pulseFocusHaptic(app) },
+                // #164/D36/D42: Focus phase-end haptic goes through the shared
+                // haptics runtime so the hydration gate and reducedHaptics law
+                // apply exactly like every other haptic surface.
+                hapticPulse = { haptics.fireFocusPhaseEnd() },
                 scope = scope,
             )
             val player = TsfPlayerController(

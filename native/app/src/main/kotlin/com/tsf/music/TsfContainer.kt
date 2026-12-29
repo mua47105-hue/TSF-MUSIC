@@ -166,6 +166,7 @@ object TsfContainer {
         val graph = TsfAudioGraph.build(
             app = get().appContext,
             store = get().store,
+            haptics = get().haptics,
             onLibraryWrite = { key ->
                 // #126: audio favorites/recents/play counts are raw prefs
                 // writes; reconcile the warmed UI cache off-Main afterward.
