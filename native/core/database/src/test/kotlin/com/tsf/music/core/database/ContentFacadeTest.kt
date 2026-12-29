@@ -55,6 +55,11 @@ class ContentFacadeTest {
             assertEquals("k1:1", store.addBookmark("k1", 1_200L, "at the beach", 2L)?.id)
             assertEquals(1, store.listBookmarks("k1").size)
 
+            assertEquals("k2:6", store.attachTag("k2", 6_000L, "second memory")?.id)
+            assertEquals("k2:2", store.addBookmark("k2", 2_000L, "", 3L)?.id)
+            assertEquals(setOf("k1", "k2"), store.listTags(null).map { it.recordingKey }.toSet())
+            assertEquals(listOf(1_000L, 2_000L), store.listBookmarks(null).map { it.positionMs })
+
             val row = store.saveSnapshot("vibe", (0 until 30).map { "t$it" }, 3L, 4L)
             assertEquals(25, row.seedTrackIds.size)
             assertEquals(listOf("4"), store.allSnapshots().map { it.id })

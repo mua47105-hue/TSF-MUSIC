@@ -137,8 +137,9 @@ class BookmarksService(private val db: AppContentDb) {
         return row
     }
 
-    fun list(recordingKey: String): List<BookmarkRow> = try {
-        db.bookmarksFor(recordingKey).sortedBy { it.positionMs }
+    fun list(recordingKey: String? = null): List<BookmarkRow> = try {
+        (if (recordingKey == null) db.allBookmarks() else db.bookmarksFor(recordingKey))
+            .sortedBy { it.positionMs }
     } catch (t: Throwable) {
         DatabaseRuntime.degraded("bookmarks.list", t)
         emptyList()

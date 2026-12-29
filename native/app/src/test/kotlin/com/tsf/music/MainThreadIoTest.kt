@@ -25,6 +25,7 @@ import com.tsf.music.core.model.ListenGrade
 import com.tsf.music.core.model.SourceSurface
 import com.tsf.music.core.model.Track
 import com.tsf.music.core.model.TrackSource
+import com.tsf.music.core.model.recordingKey
 import com.tsf.music.core.model.WeeklyCrate
 import com.tsf.music.core.network.FetchFn
 import com.tsf.music.core.network.FetchResponse
@@ -363,6 +364,80 @@ class MainThreadIoTest {
         } finally {
             SqliteTrace.reset()
         }
+    }
+
+    @Test
+    fun warmedPulseRepositoryContentReadsRunWithoutMainLooperSqlite() {
+        val app = RuntimeEnvironment.getApplication()
+        val (_, runtime) = warmContainerWithRecordingKv(app)
+        val track = warmedTrack("content-track")
+        runtime.store.toggleFavorite(track)
+        val key = recordingKey(track)
+        assertNotNull(runtime.content.attachTag(key, 1_000L, "seeded memory"))
+        assertNotNull(runtime.content.addBookmark(key, 42_000L, "", 2_000L))
+
+        runBlocking { TsfContainer.refreshAtBoot() }
+        val repository = TsfContainer.pulseRepository()
+        assertTrue(repository.hasWarmedCacheForTests())
+
+        val main = Looper.getMainLooper().thread
+        val sqlThreads = CopyOnWriteArrayList<Thread>()
+        SqliteTrace.onQuery = { sqlThreads.add(Thread.currentThread()) }
+        try {
+            val memories = repository.memories(track)
+            val bookmarks = repository.bookmarks(track)
+            assertEquals(listOf("seeded memory"), memories.map { it.note })
+            assertEquals(listOf(42.0), bookmarks)
+            // A second read proves no path falls back to SQLite read-through.
+            assertEquals(1, repository.memories(track).size)
+            assertEquals(1, repository.bookmarks(track).size)
+            assertEquals(
+                "warmed content reads ran SQLite on main",
+                0,
+                sqlThreads.count { it === main },
+            )
+        } finally {
+            SqliteTrace.reset()
+        }
+    }
+
+    @Test
+    fun warmedPulseRepositoryContentMutationsKeepCacheCoherentWithContentStore() {
+        val app = RuntimeEnvironment.getApplication()
+        val (_, runtime) = warmContainerWithRecordingKv(app)
+        val track = warmedTrack("content-mutation-track")
+        runtime.store.toggleFavorite(track)
+        runBlocking { TsfContainer.refreshAtBoot() }
+        val repository = TsfContainer.pulseRepository()
+        assertTrue(repository.hasWarmedCacheForTests())
+
+        val added = repository.addMemory(track, "first memory")
+        assertNotNull(added)
+        assertEquals(listOf("first memory"), added!!.map { it.note })
+        assertEquals(listOf(42.0), repository.saveBookmark(track, 42.0))
+        assertEquals(listOf(42.0, 43.0), repository.saveBookmark(track, 43.0))
+
+        val key = recordingKey(track)
+        assertEquals(1, runtime.content.listTags(key).size)
+        assertEquals(2, runtime.content.listBookmarks(key).size)
+
+        val memories = repository.memories(track)
+        assertEquals(1, memories.size)
+        assertEquals(0, repository.deleteMemory(track, memories.single().id)!!.size)
+        assertEquals(0, runtime.content.listTags(key).size)
+        assertEquals(listOf(43.0), repository.deleteBookmark(track, 42.0))
+        assertEquals(listOf(43.0), repository.bookmarks(track))
+        assertEquals(1, runtime.content.listBookmarks(key).size)
+
+        // A freshly warmed repository restores the persisted content rows.
+        val fresh = TsfPulseRepository(
+            store = runtime.store,
+            content = runtime.content,
+            downloads = runtime.downloads,
+        )
+        runBlocking { fresh.warmCache() }
+        assertTrue(fresh.memories(track).isEmpty())
+        assertEquals(listOf(43.0), fresh.bookmarks(track))
     }
 
     @Test

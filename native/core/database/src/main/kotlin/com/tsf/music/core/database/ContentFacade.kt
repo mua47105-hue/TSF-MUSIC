@@ -18,7 +18,7 @@ interface ContentStore {
     fun removeTag(id: String): Boolean
 
     fun addBookmark(recordingKey: String, positionMs: Long, note: String, now: Long): BookmarkRow?
-    fun listBookmarks(recordingKey: String): List<BookmarkRow>
+    fun listBookmarks(recordingKey: String? = null): List<BookmarkRow>
     fun removeBookmark(id: String): Boolean
 
     fun saveSnapshot(vibeLabel: String, seedTrackIds: List<String>, startedAt: Long, endedAt: Long): SessionSnapshotRow
@@ -49,7 +49,7 @@ class ContentStoreImpl(db: AppContentDb) : ContentStore {
 
     override fun addBookmark(recordingKey: String, positionMs: Long, note: String, now: Long) =
         bookmarks.add(recordingKey, positionMs, note, now)
-    override fun listBookmarks(recordingKey: String) = bookmarks.list(recordingKey)
+    override fun listBookmarks(recordingKey: String?) = bookmarks.list(recordingKey)
     override fun removeBookmark(id: String) = bookmarks.remove(id)
 
     override fun saveSnapshot(vibeLabel: String, seedTrackIds: List<String>, startedAt: Long, endedAt: Long) =

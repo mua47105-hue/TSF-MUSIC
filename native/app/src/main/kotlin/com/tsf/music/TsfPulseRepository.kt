@@ -1,10 +1,12 @@
 package com.tsf.music
 
+import com.tsf.music.core.database.BookmarkRow
 import com.tsf.music.core.database.ChartShelf
 import com.tsf.music.core.database.ChartsCache
 import com.tsf.music.core.database.ContentStore
 import com.tsf.music.core.database.DownloadManager
 import com.tsf.music.core.database.HomeFeed
+import com.tsf.music.core.database.MemoryTagRow
 import com.tsf.music.core.database.TsfStore
 import com.tsf.music.core.database.WeeklyCrateCache
 import com.tsf.music.core.mindbeat.SmartFoldersResult
@@ -118,9 +120,28 @@ class TsfPulseRepository(
         val userName: String?,
     )
 
+    /**
+     * #126: memories/bookmarks live in the SQLite [ContentStore] and are read
+     * from `PulseApp` composition. [warmCache] hydrates them off-Main at boot
+     * and repository writes mirror the committed rows so those reads stay
+     * cache-only; un-warmed instances keep the read-through behavior.
+     */
+    private data class ContentCache(
+        val tags: Map<String, List<MemoryTagRow>>,
+        val bookmarks: Map<String, List<BookmarkRow>>,
+    )
+
     private val cacheLock = Any()
     private var cacheVersion = 0L
     @Volatile private var storeCache: StoreCache? = null
+    @Volatile private var contentCache: ContentCache? = null
+
+    private fun readContentCache(): ContentCache = ContentCache(
+        tags = content.listTags(null).groupBy { it.recordingKey }
+            .mapValues { (_, rows) -> rows.sortedBy { it.at } },
+        bookmarks = content.listBookmarks(null).groupBy { it.recordingKey }
+            .mapValues { (_, rows) -> rows.sortedBy { it.positionMs } },
+    )
 
     private fun todayKey(): String {
         val format = SimpleDateFormat("EEE MMM dd yyyy", Locale.US)
@@ -173,9 +194,11 @@ class TsfPulseRepository(
         while (true) {
             val versionBefore = synchronized(cacheLock) { cacheVersion }
             val data = readStoreCache()
+            val contentData = readContentCache()
             val published = synchronized(cacheLock) {
                 if (cacheVersion == versionBefore) {
                     storeCache = data
+                    contentCache = contentData
                     cacheVersion++
                     true
                 } else {
@@ -203,9 +226,11 @@ class TsfPulseRepository(
         while (true) {
             val versionBefore = synchronized(cacheLock) { cacheVersion }
             val data = readStoreCache()
+            val contentData = readContentCache()
             val published = synchronized(cacheLock) {
                 if (storeCache != null && cacheVersion == versionBefore) {
                     storeCache = data
+                    contentCache = contentData
                     cacheVersion++
                     true
                 } else {
@@ -213,6 +238,35 @@ class TsfPulseRepository(
                 }
             }
             if (published) return@withContext
+        }
+    }
+
+    /**
+     * #126: mirror a committed memory-tag/bookmark write into the warmed
+     * content cache. The version bump invalidates any in-flight warm/refresh
+     * read so a stale snapshot can never overwrite the just-committed rows;
+     * writes made before boot warm finished also force the warm loop to
+     * re-read after the commit.
+     */
+    private fun mirrorContentMutation() {
+        val warmed = synchronized(cacheLock) {
+            cacheVersion++
+            contentCache != null
+        }
+        if (!warmed) return
+        while (true) {
+            val versionBefore = synchronized(cacheLock) { cacheVersion }
+            val data = readContentCache()
+            val published = synchronized(cacheLock) {
+                if (contentCache != null && cacheVersion == versionBefore) {
+                    contentCache = data
+                    cacheVersion++
+                    true
+                } else {
+                    false
+                }
+            }
+            if (published) return
         }
     }
 
@@ -884,8 +938,15 @@ class TsfPulseRepository(
         return recordingKey(track)
     }
 
-    private fun memoriesForKey(key: String): List<SongMemory> =
-        content.listTags(key).sortedBy { it.at }.map { SongMemory(it.id, it.at, it.note) }
+    private fun memoriesForKey(key: String): List<SongMemory> {
+        val cache = contentCache
+        val rows = if (cache != null) {
+            cache.tags[key].orEmpty()
+        } else {
+            content.listTags(key).sortedBy { it.at }
+        }
+        return rows.map { SongMemory(it.id, it.at, it.note) }
+    }
 
     override fun memories(trackId: String): List<SongMemory> {
         val key = keyFor(trackId) ?: return emptyList()
@@ -900,6 +961,7 @@ class TsfPulseRepository(
         if (clean.isEmpty()) return null
         return try {
             content.attachTag(key, now(), clean) ?: return null
+            mirrorContentMutation()
             memoriesForKey(key)
         } catch (c: CancellationException) {
             throw c
@@ -915,6 +977,7 @@ class TsfPulseRepository(
         if (clean.isEmpty()) return null
         return try {
             content.attachTag(key, now(), clean) ?: return null
+            mirrorContentMutation()
             memoriesForKey(key)
         } catch (c: CancellationException) {
             throw c
@@ -924,11 +987,21 @@ class TsfPulseRepository(
         }
     }
 
+    private fun memoryExists(key: String, memoryId: String): Boolean {
+        val cache = contentCache
+        return if (cache != null) {
+            cache.tags[key].orEmpty().any { it.id == memoryId }
+        } else {
+            content.listTags(key).any { it.id == memoryId }
+        }
+    }
+
     override fun deleteMemory(trackId: String, memoryId: String): List<SongMemory>? {
         val key = keyFor(trackId) ?: return null
-        if (content.listTags(key).none { it.id == memoryId }) return null
+        if (!memoryExists(key, memoryId)) return null
         return try {
             if (!content.removeTag(memoryId)) return null
+            mirrorContentMutation()
             memoriesForKey(key)
         } catch (c: CancellationException) {
             throw c
@@ -940,9 +1013,10 @@ class TsfPulseRepository(
 
     override fun deleteMemory(track: Track, memoryId: String): List<SongMemory>? {
         val key = keyFor(track)
-        if (content.listTags(key).none { it.id == memoryId }) return null
+        if (!memoryExists(key, memoryId)) return null
         return try {
             if (!content.removeTag(memoryId)) return null
+            mirrorContentMutation()
             memoriesForKey(key)
         } catch (c: CancellationException) {
             throw c
@@ -952,8 +1026,15 @@ class TsfPulseRepository(
         }
     }
 
-    private fun bookmarksForKey(key: String): List<Double> =
-        content.listBookmarks(key).map { it.positionMs / 1000.0 }.distinct().sorted()
+    private fun bookmarksForKey(key: String): List<Double> {
+        val cache = contentCache
+        val rows = if (cache != null) {
+            cache.bookmarks[key].orEmpty()
+        } else {
+            content.listBookmarks(key)
+        }
+        return rows.map { it.positionMs / 1000.0 }.distinct().sorted()
+    }
 
     override fun bookmarks(trackId: String): List<Double> {
         val key = keyFor(trackId) ?: return emptyList()
@@ -968,6 +1049,7 @@ class TsfPulseRepository(
         val positionMs = Math.round(seconds * 1000.0)
         return try {
             content.addBookmark(key, positionMs, "", now()) ?: return null
+            mirrorContentMutation()
             bookmarksForKey(key)
         } catch (c: CancellationException) {
             throw c
@@ -983,6 +1065,7 @@ class TsfPulseRepository(
         val positionMs = Math.round(seconds * 1000.0)
         return try {
             content.addBookmark(key, positionMs, "", now()) ?: return null
+            mirrorContentMutation()
             bookmarksForKey(key)
         } catch (c: CancellationException) {
             throw c
@@ -992,14 +1075,23 @@ class TsfPulseRepository(
         }
     }
 
+    private fun bookmarkRowFor(key: String, seconds: Double): BookmarkRow? {
+        val cache = contentCache
+        val rows = if (cache != null) {
+            cache.bookmarks[key].orEmpty()
+        } else {
+            content.listBookmarks(key)
+        }
+        return rows.firstOrNull { abs(it.positionMs / 1000.0 - seconds) <= 0.5 }
+    }
+
     override fun deleteBookmark(trackId: String, seconds: Double): List<Double>? {
         val key = keyFor(trackId) ?: return null
         if (!seconds.isFinite()) return null
-        val row = content.listBookmarks(key).firstOrNull {
-            abs(it.positionMs / 1000.0 - seconds) <= 0.5
-        } ?: return null
+        val row = bookmarkRowFor(key, seconds) ?: return null
         return try {
             if (!content.removeBookmark(row.id)) return null
+            mirrorContentMutation()
             bookmarksForKey(key)
         } catch (c: CancellationException) {
             throw c
@@ -1012,11 +1104,10 @@ class TsfPulseRepository(
     override fun deleteBookmark(track: Track, seconds: Double): List<Double>? {
         val key = keyFor(track)
         if (!seconds.isFinite()) return null
-        val row = content.listBookmarks(key).firstOrNull {
-            abs(it.positionMs / 1000.0 - seconds) <= 0.5
-        } ?: return null
+        val row = bookmarkRowFor(key, seconds) ?: return null
         return try {
             if (!content.removeBookmark(row.id)) return null
+            mirrorContentMutation()
             bookmarksForKey(key)
         } catch (c: CancellationException) {
             throw c
