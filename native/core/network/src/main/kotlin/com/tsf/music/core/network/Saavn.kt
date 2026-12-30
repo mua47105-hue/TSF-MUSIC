@@ -83,7 +83,7 @@ fun decryptMediaUrl(encrypted: String?): String? {
     return try {
         val cipher = Cipher.getInstance("DES/ECB/PKCS5Padding")
         cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(DES_KEY, "DES"))
-        val bytes = cipher.doFinal(java.util.Base64.getDecoder().decode(encrypted))
+        val bytes = cipher.doFinal(decodeBase64(encrypted))
         val url = String(bytes, Charsets.UTF_8)
         if (url.startsWith("http")) url else null
     } catch (caught: Throwable) {

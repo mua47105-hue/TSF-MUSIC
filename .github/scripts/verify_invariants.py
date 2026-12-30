@@ -118,6 +118,14 @@ def scan_kotlin_anti_cheat(native_dir: Path) -> list[dict]:
             if re.search(r"\bimport\s+java\.time(?:\.|\b)", code) or re.search(r"\bjava\.time\.", code):
                 violations.append({"file": rel, "line": lineno, "rule": "NO_UNDESUGARED_JAVA_TIME", "snippet": raw_line.strip()[:120]})
 
+            # #166: java.util.Base64 is API 26+ on minSdk 24 without desugaring.
+            if re.search(r"\bjava\.util\.Base64\b", code) or re.search(r"\bBase64\s*\.\s*(?:getDecoder|getUrlDecoder|getEncoder|getUrlEncoder|getMimeDecoder|getMimeEncoder)\b", code):
+                violations.append({"file": rel, "line": lineno, "rule": "NO_UNDESUGARED_JAVA_BASE64", "snippet": raw_line.strip()[:120]})
+
+            # #165: Resources.getFont(int) is API 26+; ResourcesCompat.getFont is safe.
+            if re.search(r"(?<!Compat)\.\s*getFont\s*\(", code):
+                violations.append({"file": rel, "line": lineno, "rule": "NO_API26_RESOURCES_GET_FONT", "snippet": raw_line.strip()[:120]})
+
         # Catch bodies containing only whitespace and/or comments are silent
         # failures, even though a regex for literally `{}` would pass them.
         for m in re.finditer(r"catch\s*\([^)]*\)\s*\{([^}]*)\}", text, re.S):

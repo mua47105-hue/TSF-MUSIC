@@ -1,6 +1,7 @@
 package com.tsf.music
 
 import android.content.Context
+import androidx.core.content.res.ResourcesCompat
 import com.tsf.music.core.designsystem.PulseFonts
 
 /**
@@ -20,8 +21,9 @@ object TsfFontGate {
      * successful preload.
      */
     fun preloadBundledFonts(context: Context): Boolean {
-        val resources = context.applicationContext.resources
-        val packageName = context.applicationContext.packageName
+        val appContext = context.applicationContext
+        val resources = appContext.resources
+        val packageName = appContext.packageName
         var allLoaded = true
         for (name in PulseFonts.LOADED_TTF_RESOURCES) {
             // Resource names strip the .ttf extension (aapt's font type).
@@ -31,7 +33,8 @@ object TsfFontGate {
                 continue
             }
             try {
-                resources.getFont(id)
+                // #165: Resources.getFont is API 26+; ResourcesCompat keeps minSdk 24 working.
+                ResourcesCompat.getFont(appContext, id)
             } catch (t: Throwable) {
                 if (t is kotlinx.coroutines.CancellationException) throw t
                 allLoaded = false

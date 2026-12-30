@@ -86,6 +86,12 @@ net.mkdir(parents=True, exist_ok=True)
 (net / "RandomOk.kt").write_text("val r = java.util.Random\n")  # not mindbeat/audio: allowed
 (net / "JavaTime.kt").write_text("import java.time.Instant\nval i = Instant.now()\n")
 (net / "JavaTimeComment.kt").write_text("// java.time would need desugaring on API 24/25\nfun ok() {}\n")
+(net / "JavaBase64.kt").write_text("import java.util.Base64\nval b = Base64.getDecoder().decode(\"\")\n")
+(net / "JavaBase64Static.kt").write_text("val b = Base64.getDecoder()\n")
+(net / "JavaBase64Comment.kt").write_text("// java.util.Base64 needs API 26\nfun ok() {}\n")
+(net / "FontApi26.kt").write_text("fun load(resources: android.content.res.Resources) { resources.getFont(1) }\n")
+(net / "FontCompat.kt").write_text("fun loadCompat(ctx: Context, id: Int) { ResourcesCompat.getFont(ctx, id) }\n")
+(net / "FontCompatFqn.kt").write_text("fun loadCompatFqn(ctx: Context, id: Int) { androidx.core.content.res.ResourcesCompat.getFont(ctx, id) }\n")
 
 violations = vi.scan_kotlin_anti_cheat(nd)
 rules = {(v["file"].split("/")[-1], v["rule"]) for v in violations}
@@ -101,6 +107,12 @@ check("DETERMINISM_NO_RANDOM in mindbeat main", ("Random.kt", "DETERMINISM_NO_RA
 check("Random outside mindbeat/audio NOT flagged", ("RandomOk.kt", "DETERMINISM_NO_RANDOM") not in rules)
 check("NO_UNDESUGARED_JAVA_TIME flagged in main", ("JavaTime.kt", "NO_UNDESUGARED_JAVA_TIME") in rules)
 check("java.time in comment NOT flagged", ("JavaTimeComment.kt", "NO_UNDESUGARED_JAVA_TIME") not in rules)
+check("NO_UNDESUGARED_JAVA_BASE64 flagged (FQN import)", ("JavaBase64.kt", "NO_UNDESUGARED_JAVA_BASE64") in rules)
+check("NO_UNDESUGARED_JAVA_BASE64 flagged (static use)", ("JavaBase64Static.kt", "NO_UNDESUGARED_JAVA_BASE64") in rules)
+check("java.util.Base64 in comment NOT flagged", ("JavaBase64Comment.kt", "NO_UNDESUGARED_JAVA_BASE64") not in rules)
+check("NO_API26_RESOURCES_GET_FONT flagged", ("FontApi26.kt", "NO_API26_RESOURCES_GET_FONT") in rules)
+check("ResourcesCompat.getFont NOT flagged", ("FontCompat.kt", "NO_API26_RESOURCES_GET_FONT") not in rules)
+check("ResourcesCompat.getFont FQN NOT flagged", ("FontCompatFqn.kt", "NO_API26_RESOURCES_GET_FONT") not in rules)
 
 # ---------------- parse_junit_results ----------------
 print("== parse_junit_results ==")

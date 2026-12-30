@@ -63,6 +63,26 @@ class SaavnProviderTest {
     }
 
     @Test
+    @DisplayName("#166: decryptMediaUrl round-trips padded/unpadded ciphertext without java.util.Base64")
+    fun p166DecryptMediaUrlApi24SafeBase64() {
+        val urls = listOf(
+            "http://", // 7 bytes -> 8-byte cipher block -> one '=' padding
+            "http://a", // 8 bytes -> 16-byte cipher block -> two '=' padding
+            "http://abcdefghijklmno", // 22 bytes -> 24-byte cipher block -> no padding
+            "https://cdn.example.com/song_96.mp4",
+        )
+        val paddingCounts = urls.map { url ->
+            val encoded = encrypt(url)
+            assertEquals(url, decryptMediaUrl(encoded))
+            // Unpadded ciphertext is accepted just like java.util.Base64's decoder.
+            assertEquals(url, decryptMediaUrl(encoded.trimEnd('=')))
+            encoded.takeLastWhile { it == '=' }.length
+        }.toSet()
+        assertEquals(setOf(0, 1, 2), paddingCounts)
+        assertNull(decryptMediaUrl("Zg="))
+    }
+
+    @Test
     @DisplayName("A5: stream URL ladder localUri -> decrypted -> previewUrl with 320 upgrade gate")
     fun a5StreamUrlLadder() {
         val enc96 = encrypt("https://cdn.example.com/song_96.mp4")
