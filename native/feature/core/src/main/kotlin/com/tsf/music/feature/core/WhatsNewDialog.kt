@@ -22,6 +22,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,11 +39,16 @@ import com.tsf.music.core.designsystem.PulseColors
 import com.tsf.music.core.designsystem.PulseTypeStyles
 import com.tsf.music.core.designsystem.hardShadow
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
- * F10 overlay storage seam. Synchronous so the first-boot gate can decide
- * visibility before painting the app shell; the Android implementation writes
- * the same raw keys and preference file (`tsf.store.v1`) as `TsfStore`.
+ * F10 overlay storage seam. Synchronous for the deterministic model code and
+ * storage adapters; Compose hosts dispatch every read/write on
+ * `Dispatchers.IO` so this seam never performs disk I/O on Main. The Android
+ * implementation writes the same raw keys and preference file
+ * (`tsf.store.v1`) as `TsfStore`.
  */
 interface PulseOverlayStorage {
     fun get(key: String): String?
@@ -117,17 +123,29 @@ fun WhatsNewDialog(
     nowMs: () -> Long = System::currentTimeMillis,
     onClose: () -> Unit = {},
 ) {
-    var visible by remember(storage) { mutableStateOf(WhatsNewModel.shouldShow(storage)) }
-    LaunchedEffect(storage, visible) {
-        if (visible) WhatsNewModel.markSeen(storage)
+    val scope = rememberCoroutineScope()
+    var visible by remember(storage) { mutableStateOf(false) }
+    LaunchedEffect(storage) {
+        val shouldShow = withContext(Dispatchers.IO) {
+            if (WhatsNewModel.shouldShow(storage)) {
+                WhatsNewModel.markSeen(storage)
+                true
+            } else {
+                false
+            }
+        }
+        if (shouldShow) visible = true
     }
     if (!visible) return
 
     fun close() {
         if (!visible) return
         visible = false
-        WhatsNewModel.dismiss(storage, nowMs())
-        onClose()
+        val dismissedAt = nowMs()
+        scope.launch {
+            withContext(Dispatchers.IO) { WhatsNewModel.dismiss(storage, dismissedAt) }
+            onClose()
+        }
     }
 
     BackHandler(enabled = visible) { close() }

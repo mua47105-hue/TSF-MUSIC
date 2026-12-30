@@ -1594,9 +1594,9 @@ fun PulseApp(
                 modifier = Modifier.fillMaxSize(),
                 onOnboardingDone = { result ->
                     onOnboardingDone(result)
-                    // #93 — the name / onboarding writes landed synchronously
-                    // before this callback; refresh the shell so the Home
-                    // masthead shows the entered name immediately.
+                    // #93 — the name / onboarding writes landed on IO before
+                    // this callback; refresh the shell so the Home masthead
+                    // shows the entered name immediately.
                     val refreshed = appRepository.snapshot()
                     shellSnapshot = refreshed
                     playlists = refreshed.playlists

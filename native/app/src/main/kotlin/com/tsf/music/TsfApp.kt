@@ -705,7 +705,7 @@ fun TsfApp(
                 mindbeatReady = mindbeatReady,
                 overlayArtists = overlayArtists,
                 onOnboardingDone = { result ->
-                    // The overlay writes `tsf.userName` synchronously before
+                    // The overlay commits its storage writes off Main before
                     // this callback; mirror it before PulseApp immediately
                     // calls `repository.snapshot()` for the masthead.
                     if (result.name.isNotEmpty()) {

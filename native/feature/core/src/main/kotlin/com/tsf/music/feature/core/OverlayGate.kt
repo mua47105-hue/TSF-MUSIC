@@ -2,7 +2,9 @@ package com.tsf.music.feature.core
 
 import com.tsf.music.core.network.NetworkRuntime
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 enum class OnboardingStep(val wire: String) {
@@ -250,15 +252,19 @@ object OverlayGate {
         sleep: suspend (Long) -> Unit = { delay(it) },
     ): OnboardingStartup {
         awaitReady(OnboardingSpec.READY_TIMEOUT_MS, ready)
-        if (isOnboardingDone(prefs, ledger)) return OnboardingStartup(show = false)
-        val resumed = OnboardingProgressCodec.decode(prefs.get(OnboardingSpec.PROGRESS_KEY))
-        if (prefs.get(WhatsNewSpec.DISMISSED_KEY) == null) {
-            for (attempt in 0 until OnboardingSpec.DISMISS_POLL_ATTEMPTS) {
-                sleep(OnboardingSpec.DISMISS_POLL_MS)
-                if (prefs.get(WhatsNewSpec.DISMISSED_KEY) != null) break
+        return withContext(Dispatchers.IO) {
+            if (isOnboardingDone(prefs, ledger)) {
+                return@withContext OnboardingStartup(show = false)
             }
+            val resumed = OnboardingProgressCodec.decode(prefs.get(OnboardingSpec.PROGRESS_KEY))
+            if (prefs.get(WhatsNewSpec.DISMISSED_KEY) == null) {
+                for (attempt in 0 until OnboardingSpec.DISMISS_POLL_ATTEMPTS) {
+                    sleep(OnboardingSpec.DISMISS_POLL_MS)
+                    if (prefs.get(WhatsNewSpec.DISMISSED_KEY) != null) break
+                }
+            }
+            OnboardingStartup(show = true, resumed = resumed)
         }
-        return OnboardingStartup(show = true, resumed = resumed)
     }
 
     private fun isOnboardingDone(prefs: PulseOverlayStorage, ledger: PulseOverlayStorage): Boolean {

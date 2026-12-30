@@ -32,6 +32,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,7 +54,13 @@ import com.tsf.music.core.designsystem.PulseFonts
 import com.tsf.music.core.designsystem.PulseTypeStyles
 import com.tsf.music.core.designsystem.hardShadow
 import com.tsf.music.core.designsystem.orangeShadow
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 /**
@@ -76,18 +83,39 @@ fun OnboardingScreen(
     }
     if (!state.visible) return
 
+    val scope = rememberCoroutineScope()
+    val writeMutex = remember(prefs, ledger) { Mutex() }
+    var finishing by remember(prefs, ledger, startup) { mutableStateOf(false) }
+
     // RN Modal onRequestClose={() => undefined}: system back is swallowed
     // while onboarding is mounted instead of finishing the activity.
     BackHandler(enabled = true) { }
 
     fun goStep(target: OnboardingStep) {
-        state = OnboardingModel.goStep(prefs, state, target)
+        if (finishing) return
+        val next = state.copy(step = target)
+        state = next
+        // Serialized so rapid step taps cannot land out of order with finish.
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            writeMutex.withLock {
+                withContext(Dispatchers.IO) { OnboardingModel.checkpoint(prefs, next) }
+            }
+        }
     }
 
     fun finish() {
-        val result = OnboardingModel.finish(prefs, ledger, state)
-        state = state.copy(visible = false)
-        onDone(result)
+        if (finishing) return
+        finishing = true
+        val current = state
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            val result = writeMutex.withLock {
+                withContext(Dispatchers.IO) {
+                    OnboardingModel.finish(prefs, ledger, current)
+                }
+            }
+            state = current.copy(visible = false)
+            onDone(result)
+        }
     }
 
     Box(
@@ -626,7 +654,6 @@ fun PulseOverlayHost(
     nowMs: () -> Long = System::currentTimeMillis,
     onOnboardingDone: (OnboardingModel.FinishResult) -> Unit = {},
 ) {
-    var whatsNewVisible by remember(storage) { mutableStateOf(WhatsNewModel.shouldShow(storage)) }
     var startup by remember(storage, ledger) { mutableStateOf<OnboardingStartup?>(null) }
     LaunchedEffect(storage, ledger) {
         startup = OverlayGate.decideOnboarding(
@@ -643,18 +670,14 @@ fun PulseOverlayHost(
             startup = startup!!,
             modifier = modifier,
             catalog = catalog,
-            onDone = { result ->
-                whatsNewVisible = false
-                onOnboardingDone(result)
-            },
+            onDone = onOnboardingDone,
         )
     }
-    if (whatsNewVisible) {
-        WhatsNewDialog(
-            storage = storage,
-            modifier = modifier,
-            nowMs = nowMs,
-            onClose = { whatsNewVisible = false },
-        )
-    }
+    // Always mounted: it resolves `shouldShow`/`markSeen` off Main and renders
+    // nothing once seen (the same top-most stacking as before).
+    WhatsNewDialog(
+        storage = storage,
+        modifier = modifier,
+        nowMs = nowMs,
+    )
 }

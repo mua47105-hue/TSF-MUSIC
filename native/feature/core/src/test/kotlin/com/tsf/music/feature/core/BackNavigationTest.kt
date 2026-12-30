@@ -17,6 +17,7 @@ import androidx.compose.ui.unit.dp
 import com.tsf.music.core.designsystem.PulseTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -38,6 +39,16 @@ class BackNavigationTest {
             composeRule.activity.onBackPressedDispatcher.onBackPressed()
         }
         composeRule.waitForIdle()
+    }
+
+    private fun awaitCondition(timeoutMs: Long = 15_000, condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (!condition() && System.currentTimeMillis() < deadline) {
+            composeRule.mainClock.advanceTimeBy(100L)
+            composeRule.waitForIdle()
+            Thread.sleep(10L)
+        }
+        assertTrue("condition not met within ${timeoutMs}ms", condition())
     }
 
     private fun mountPlayer(
@@ -171,6 +182,11 @@ class BackNavigationTest {
                     )
                 }
             }
+        }
+        awaitCondition {
+            runCatching {
+                composeRule.onNodeWithTag("onboarding-screen").assertExists()
+            }.isSuccess
         }
         composeRule.onNodeWithTag("onboarding-screen").assertIsDisplayed()
 

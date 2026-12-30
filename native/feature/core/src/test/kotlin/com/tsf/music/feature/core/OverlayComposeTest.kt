@@ -32,6 +32,16 @@ class OverlayComposeTest {
     @get:Rule
     val composeRule = createComposeRule()
 
+    private fun awaitCondition(timeoutMs: Long = 15_000, condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (!condition() && System.currentTimeMillis() < deadline) {
+            composeRule.mainClock.advanceTimeBy(100L)
+            composeRule.waitForIdle()
+            Thread.sleep(10L)
+        }
+        assertTrue("condition not met within ${timeoutMs}ms", condition())
+    }
+
     @Test
     fun pulseAppMountsWhatsNewOnceViaStorageSeamAndCloseWritesDismissed() {
         val storage = MemoryOverlayStorage()
@@ -46,14 +56,22 @@ class OverlayComposeTest {
                 }
             }
         }
-        composeRule.waitForIdle()
+        awaitCondition {
+            runCatching {
+                composeRule.onNodeWithTag(PulseTestTags.WHATS_NEW_CONTINUE).assertExists()
+            }.isSuccess
+        }
         composeRule.onNodeWithTag(PulseTestTags.WHATS_NEW_CONTINUE).assertIsDisplayed()
         assertEquals("1", storage.get(WhatsNewSpec.SEEN_KEY))
         assertNull(storage.get(WhatsNewSpec.DISMISSED_KEY))
 
         composeRule.onNodeWithTag(PulseTestTags.WHATS_NEW_CONTINUE).performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag(PulseTestTags.WHATS_NEW_CONTINUE).assertDoesNotExist()
+        awaitCondition { storage.get(WhatsNewSpec.DISMISSED_KEY) != null }
+        awaitCondition {
+            runCatching {
+                composeRule.onNodeWithTag(PulseTestTags.WHATS_NEW_CONTINUE).assertDoesNotExist()
+            }.isSuccess
+        }
         assertNotNull(storage.get(WhatsNewSpec.DISMISSED_KEY))
         assertFalse(WhatsNewModel.shouldShow(storage))
     }
@@ -76,11 +94,20 @@ class OverlayComposeTest {
                 }
             }
         }
-        composeRule.waitForIdle()
+        awaitCondition {
+            runCatching {
+                composeRule.onNodeWithTag(PulseTestTags.WHATS_NEW_CONTINUE).assertExists()
+            }.isSuccess
+        }
         composeRule.onNodeWithTag(PulseTestTags.WHATS_NEW_CONTINUE).assertIsDisplayed()
 
         composeRule.onNodeWithTag(PulseTestTags.WHATS_NEW_CONTINUE).performClick()
-        composeRule.waitForIdle()
+        awaitCondition { storage.get(WhatsNewSpec.DISMISSED_KEY) != null }
+        awaitCondition {
+            runCatching {
+                composeRule.onNodeWithTag("onboarding-screen").assertExists()
+            }.isSuccess
+        }
         composeRule.onNodeWithTag(PulseTestTags.WHATS_NEW_CONTINUE).assertDoesNotExist()
         composeRule.onNodeWithTag("onboarding-screen").assertIsDisplayed()
         composeRule.onNodeWithTag(PulseTestTags.ONB_NAME_INPUT).assertIsDisplayed()
@@ -115,9 +142,13 @@ class OverlayComposeTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag(PulseTestTags.ONB_CONTINUE).assertIsEnabled()
         composeRule.onNodeWithTag(PulseTestTags.ONB_CONTINUE).performClick()
+        awaitCondition {
+            runCatching {
+                composeRule.onNodeWithTag("onboarding-screen").assertDoesNotExist()
+            }.isSuccess
+        }
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithTag("onboarding-screen").assertDoesNotExist()
         val result = doneResult
         assertNotNull(result)
         assertEquals("Meera", result!!.name)
