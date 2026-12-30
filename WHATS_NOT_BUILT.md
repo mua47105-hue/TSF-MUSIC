@@ -1,10 +1,10 @@
 # What's Not Built — TSF Music Native Android Port (`v6.0.0`)
 
 <!-- TELEMETRY:START -->
-### Live CI Telemetry (`2026-12-30 06:18 UTC`)
+### Live CI Telemetry (`2026-12-30 20:47 UTC`)
 - **Verified Invariants (from real JUnit XML):** `220 / 220` [████████████] 100%
 - **Slice Coverage:** `A:47/47` · `B:27/27` · `C:50/50` · `D:44/44` · `E:12/12` · `F:32/32` · `G:8/8`
-- **JUnit Suite:** `937 passed` / `937 total` (`0 failed`, `0 skipped` across 178 XML reports)
+- **JUnit Suite:** `941 passed` / `941 total` (`0 failed`, `0 skipped` across 180 XML reports)
 - **Anti-Cheat Gate:** `PASS (0 stubs, 0 forbidden RNG)`
 - **Latest Debug APK:** [nightly-kotlin-debug Release](https://github.com/mua47105-hue/TSF-MUSIC/releases/tag/nightly-kotlin-debug)
 <!-- TELEMETRY:END -->
@@ -31,6 +31,12 @@ Canonical docs: `docs/native-port/WAVE0-REPORT.md` · `docs/native-port/PORT_PLA
 - [x] **Wave 7 — Adversarial Red-Team Audit & Signed `v6.0.0` Release** (All 10 red-team failure classes + **8 cross-cutting laws: G1–G8**, signed release APK verified with `apksigner`; Wave 7 `:app` wiring #17 shipped in `TsfApp`/`TsfAudioGraph`/`TsfPlayerController`; #22 cancellation propagation fixed with 13 regression tests (615-test gate), **#24 F8 tab bar closed (619-test gate)**; D43 audio rescue wiring integrated (`04438bd`); #26 parallel search probes, #27 cold-init defaults + shared concurrent init, #29 A33 dead-page cache guard, #25 verifier A33 restoration, **#28 F18 shipped-index search wiring + #35 prewarm rescue routing closed (692-test gate, 209/220, `F:27/32`, `REVERTED_IDS=set()`)**; **#41 Focus Mode production wiring closed (`0c5d1a9`, 694-test gate)**; **#32 production MINDBEAT graph wiring closed (`2a7f6b3`, 695-test gate)**; **Wave 7 integration audit fixes #52/#53 (`9474054`), #55/#58/#59 (`cc031c9`), #63/#64 (`ae56772`), #65/#66 (`39c7957`) verified at 750/750 tests (209/220, 138 XML reports)**; **final audit fixes:** G1–G6 locked at `0aa0f47`; #34/#37/#76 closed (`99c8741`, `e88ec82`); signed release path verified in CI (`0118542`: assembleRelease + apksigner verify with ANDROID_KEYSTORE_* secrets); #80 lane hygiene + worker rebase guard (`e381d90`), #81 FGS-timeout regression + #82 G5 single-owner wiring (`af976e7`), #84 native Maestro E2E lab + [TSF-PERF] marks (`c3cad90`), #83 release-build F30 gate + #85 strict verifier exit codes (`ede729c`), #86 shelf-card testID applied to rendered cards (`9a44550`); real API-36 emulator androidTest suite (`b5005b8`) and native Compose E2E lab (android-kotlin-e2e.yml) wired**)
 
 ---
+
+### Wave 7 integration P1 #165/#166 API-24 compatibility fixes (`2026-12-30 20:47 UTC`, 941 green tests, code HEAD `84a1052`)
+
+Verified on exact code tree (code HEAD `84a105201d2a6d38765075e975afd2ed7c2fad34`, commit `84a1052`): `cd native && ./gradlew testDebugUnitTest assembleDebug --no-daemon --console=plain` → BUILD SUCCESSFUL in 2m (343 actionable tasks: 184 executed, 159 up-to-date), **941 passed / 941 total** (0 failed, 0 skipped across 180 XML reports), and `python3 .github/scripts/verify_invariants.py` → exit 0 / PASS (0 stubs, 0 forbidden RNG), with `REVERTED_IDS=set()`. Telemetry is **220 / 220** (`A:47/47` · `B:27/27` · `C:50/50` · `D:44/44` · `E:12/12` · `F:32/32` · `G:8/8`); debug APK `native/app/build/outputs/apk/debug/app-debug.apk` 24,950,080 bytes (20:47Z). No `.github/workflows/*`, `main/`, lane source, or RN edits.
+
+- **#165 (`84a1052`) F7 font gate on API 24–25:** `TsfFontGate.preloadBundledFonts` now loads the 7 bundled typefaces via `androidx.core.content.res.ResourcesCompat.getFont(appContext, id)` instead of API-26 `Resources.getFont`; new Robolectric `F7_FontGateApi24Test` at `@Config(sdk = [24])` asserts `preloadBundledFonts(app)` returns true for all 7 `PulseFonts` resources. **#166 (`84a1052`) Saavn Base64 on API 24–25:** new pure-Kotlin RFC 4648 decoder in `native/core/network/Base64Codec.kt` replaces API-26 `java.util.Base64` in `decryptMediaUrl`; `Base64CodecTest` (2 tests: RFC 4648 vectors with/without padding, alphabet edge bytes, malformed-input rejection) and `SaavnProviderTest.p166DecryptMediaUrlApi24SafeBase64` (DES round-trip across 0/1/2 padding counts + unpadded ciphertext; class 6/6) lock A4 parity. **Anti-cheat regression gates:** `verify_invariants.py` adds `NO_UNDESUGARED_JAVA_BASE64` and `NO_API26_RESOURCES_GET_FONT` (allows `ResourcesCompat.getFont`) with `.github/scripts/tests/test_verify_invariants.py` coverage (63 passed / 0 failed). #165/#166 closed after push citing `84a1052`. Release-variant F30 and API-36 E2E/connected labs remain runner/CI gates; remaining open P1s are lane-owned #163/#155/#152/#147 (`lane:audio`) and #116/#119/#120/#124 (`lane:ui-core`); #126 remains OPEN (partial) for lane-owned audio `PlaybackService` Main logic and optional async `PulseAppRepository` contract.
 
 ### Wave 7 integration #126 onboarding / What's-New overlay I/O offload (`2026-12-30 06:16 UTC`, 937 green tests, code HEAD `bc66294`)
 
