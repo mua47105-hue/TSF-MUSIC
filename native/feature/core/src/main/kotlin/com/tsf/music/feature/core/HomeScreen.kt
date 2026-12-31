@@ -145,15 +145,15 @@ fun HomeScreen(
         val pagedFeed = feedState != null
         LaunchedEffect(listState, pagedFeed, onLoadMore != null) {
             if (!pagedFeed) return@LaunchedEffect
-            // #123: one auto-load per end-reached transition. Appending a
-            // batch changes totalItemsCount, which re-emits snapshotFlow
-            // while the footer remains visible — only a new false→true edge
-            // (scroll away and back, or explicit retry) may call loadMore.
+            // #123: one auto-load per end-reached transition. Use the feed
+            // footer's own visibility rather than the last list index: the
+            // footer grows while LOADING and the colophon follows it, so a
+            // last-index check can flicker false→true as the spinner appears
+            // and disappears while the footer never leaves the viewport.
+            // Appending a batch also must not re-arm the pager until the
+            // footer actually leaves view (scroll away/back) or retry.
             snapshotFlow {
-                val info = listState.layoutInfo
-                val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
-                val total = info.totalItemsCount
-                total > 0 && lastVisible >= total - 1
+                listState.layoutInfo.visibleItemsInfo.any { it.key == "feed-footer" }
             }.distinctUntilChanged().collect { atEnd ->
                 if (atEnd) latestOnLoadMore.value?.invoke()
             }
