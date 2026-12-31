@@ -231,14 +231,14 @@ class PulseRepositoryTest {
             },
         )
 
-        assertFalse(repo.downloadTrack(trackA))
+        assertFalse(runBlocking { repo.downloadTrack(trackA) })
         assertEquals(listOf(trackA), handled)
         assertEquals(listOf("host-b"), repo.snapshot().downloads.map { it.id })
 
         allow = true
-        assertTrue(repo.downloadTrack(trackA))
+        assertTrue(runBlocking { repo.downloadTrack(trackA) })
         assertEquals(listOf("host-a", "host-b"), repo.snapshot().downloads.map { it.id })
-        assertTrue(repo.downloadTrack(trackB))
+        assertTrue(runBlocking { repo.downloadTrack(trackB) })
         assertEquals(listOf("host-b", "host-a"), repo.snapshot().downloads.map { it.id })
         assertEquals(3, handled.size)
 
@@ -247,7 +247,7 @@ class PulseRepositoryTest {
         assertEquals(listOf("seed-1" to "https://cdn.test/art.jpg"), paletteCalls)
 
         val plain = DemoPulseAppRepository(hostSnapshot(downloads = listOf(trackB)))
-        assertFalse(plain.downloadTrack(trackA))
+        assertFalse(runBlocking { plain.downloadTrack(trackA) })
         assertEquals(listOf("host-b"), plain.snapshot().downloads.map { it.id })
         val fallback = runBlocking { plain.paletteFor("seed-2", null) }
         assertEquals(PaletteEngine.fallbackPalette("seed-2"), fallback)

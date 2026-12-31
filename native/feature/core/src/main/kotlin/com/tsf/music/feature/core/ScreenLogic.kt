@@ -548,10 +548,10 @@ object CollectionSpec {
      * Downloads each track and reports actual successes. Already-downloaded
      * rows count as present; a false/failure result is an honest partial.
      */
-    fun downloadCrate(
+    suspend fun downloadCrate(
         tracks: List<Track>,
         isDownloaded: (Track) -> Boolean,
-        downloadTrack: (Track) -> Boolean,
+        downloadTrack: suspend (Track) -> Boolean,
     ): DownloadCrateResult {
         if (tracks.isEmpty()) return DownloadCrateResult(0, 0, "THIS CRATE IS EMPTY")
         var ok = 0

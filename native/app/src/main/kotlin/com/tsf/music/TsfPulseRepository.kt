@@ -1143,7 +1143,7 @@ class TsfPulseRepository(
             null
         }
 
-    override fun downloadTrack(track: Track): Boolean = offMain {
+    override suspend fun downloadTrack(track: Track): Boolean = withContext(Dispatchers.IO) {
         val ok = downloads.downloadTrack(track)
         if (ok) {
             val stored = downloadLocalPath(track.id)?.let { target -> track.copy(localUri = target) }

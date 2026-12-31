@@ -23,6 +23,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,6 +45,7 @@ import com.tsf.music.core.designsystem.orangeShadow
 import com.tsf.music.core.model.Collection
 import com.tsf.music.core.model.CollectionKind
 import com.tsf.music.core.model.Track
+import kotlinx.coroutines.launch
 
 /**
  * Collection — PULSE collection page (F20):
@@ -68,7 +70,7 @@ fun CollectionScreen(
     onPlay: (List<Track>, Int) -> Unit = { _, _ -> },
     onToggleLike: (Track) -> Unit = {},
     isDownloaded: (Track) -> Boolean = { false },
-    onDownloadTrack: (Track) -> Boolean = { false },
+    onDownloadTrack: suspend (Track) -> Boolean = { false },
     onOpenCollection: (Collection) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -77,6 +79,8 @@ fun CollectionScreen(
         collection.subtitle?.lowercase()?.startsWith("artist") == true
     var favoriteIds by remember(collection.id, favorites) { mutableStateOf(favorites) }
     var toast by remember { mutableStateOf<String?>(null) }
+    var crateBusy by remember { mutableStateOf(false) }
+    val crateScope = rememberCoroutineScope()
 
     val timelineDecades = remember(tracks) {
         CollectionSpec.groupTracksByDecade(tracks, CollectionSpec.ARTIST_TIMELINE_MAX_TRACKS)
@@ -96,13 +100,21 @@ fun CollectionScreen(
     }
 
     fun downloadCrate() {
-        if (tracks.isEmpty()) return
-        val result = CollectionSpec.downloadCrate(
-            tracks = tracks,
-            isDownloaded = isDownloaded,
-            downloadTrack = onDownloadTrack,
-        )
-        toast = result.message
+        if (tracks.isEmpty() || crateBusy) return
+        crateBusy = true
+        val batch = tracks
+        crateScope.launch {
+            try {
+                val result = CollectionSpec.downloadCrate(
+                    tracks = batch,
+                    isDownloaded = isDownloaded,
+                    downloadTrack = onDownloadTrack,
+                )
+                toast = result.message
+            } finally {
+                crateBusy = false
+            }
+        }
     }
 
     Box(modifier = modifier.fillMaxSize().background(PulseColors.paper)) {
@@ -201,8 +213,8 @@ fun CollectionScreen(
                                         shadow = 2.dp,
                                     )
                                     SquareActionButton(
-                                        glyph = "↓",
-                                        onClick = { downloadCrate() },
+                                        glyph = if (crateBusy) "…" else "↓",
+                                        onClick = { if (!crateBusy) downloadCrate() },
                                         modifier = Modifier.testTag(PulseTestTags.COLLECTION_DOWNLOAD_CRATE),
                                         background = PulseColors.paper,
                                         shadow = 2.dp,

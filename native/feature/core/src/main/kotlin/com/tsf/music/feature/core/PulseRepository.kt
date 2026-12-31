@@ -107,8 +107,12 @@ interface PulseAppRepository {
     fun saveBookmark(track: Track, seconds: Double): List<Double>? = saveBookmark(track.id, seconds)
     fun deleteBookmark(track: Track, seconds: Double): List<Double>? = deleteBookmark(track.id, seconds)
 
-    /** Offline download lifecycle; true only after a real persisted success. */
-    fun downloadTrack(track: Track): Boolean
+    /**
+     * Offline download lifecycle; true only after a real persisted success.
+     * #124: suspend + main-safe — hosts must not block the calling thread
+     * while resolving/downloading/writing the file.
+     */
+    suspend fun downloadTrack(track: Track): Boolean
 
     /** Fallback-first palette extraction keyed by the wall's stable seed. */
     suspend fun paletteFor(seed: String, artworkUrl: String?): DynamicPalette
@@ -307,7 +311,7 @@ class DemoPulseAppRepository(
         }
     }
 
-    override fun downloadTrack(track: Track): Boolean {
+    override suspend fun downloadTrack(track: Track): Boolean {
         if (!downloadHandler(track)) return false
         synchronized(lock) {
             downloads = listOf(track) + downloads.filterNot { it.id == track.id }

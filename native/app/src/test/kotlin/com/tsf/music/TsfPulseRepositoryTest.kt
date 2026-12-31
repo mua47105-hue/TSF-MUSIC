@@ -185,7 +185,7 @@ class TsfPulseRepositoryTest {
         assertEquals(listOf(42.0), bookmarks!!.map { Math.round(it * 100.0) / 100.0 })
         assertEquals(2, first.saveBookmark(track.id, 43.0)?.size)
 
-        assertTrue(first.downloadTrack(track))
+        assertTrue(runBlocking { first.downloadTrack(track) })
         assertTrue(File(downloads.localPathForForTest(track.id)).exists())
         assertEquals(1, writes.size)
         val palette = runBlocking { first.paletteFor(track.id, track.artwork) }

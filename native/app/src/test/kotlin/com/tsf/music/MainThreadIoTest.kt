@@ -43,19 +43,27 @@ import java.io.File
 import java.io.FileOutputStream
 import java.lang.reflect.Proxy
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -511,7 +519,7 @@ class MainThreadIoTest {
         val main = Looper.getMainLooper().thread
         kv.clear()
 
-        assertTrue(repository.downloadTrack(track))
+        assertTrue(runBlocking { repository.downloadTrack(track) })
 
         assertEquals(listOf(track.streamUrl), writes)
         assertTrue("download HTTP ran on main", downloadThreads.none { it === main })
@@ -521,6 +529,63 @@ class MainThreadIoTest {
         val snapshot = repository.snapshot()
         assertEquals(listOf(track.id), snapshot.downloads.map { it.id })
         assertTrue(File(snapshot.downloads.single().localUri).exists())
+    }
+
+    @Test
+    fun pulseRepositorySuspendDownloadDoesNotBlockCallerWhileHttpInFlight() {
+        val app = RuntimeEnvironment.getApplication()
+        val (kv, runtime) = warmContainerWithRecordingKv(app)
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val downloadThread = AtomicReference<Thread>()
+        val http = DownloadHttp { _, target, onProgress ->
+            downloadThread.set(Thread.currentThread())
+            entered.countDown()
+            check(release.await(10, TimeUnit.SECONDS)) { "test never released blocking HTTP" }
+            FileOutputStream(target).use { it.write(byteArrayOf(7, 6, 5, 4)) }
+            onProgress(1f)
+            200
+        }
+        val downloads = DownloadManager(app.filesDir.absolutePath, runtime.store, http)
+        val repository = TsfPulseRepository(
+            store = runtime.store,
+            content = runtime.content,
+            downloads = downloads,
+            downloadLocalPath = { id -> Downloads.localPathFor(app.filesDir.absolutePath, id) },
+        )
+        runBlocking { repository.warmCache() }
+        val main = Looper.getMainLooper().thread
+        kv.clear()
+        val track = warmedTrack("download-suspend").copy(streamUrl = "https://example.invalid/long.m4a")
+        val callerExecutor = Executors.newSingleThreadExecutor()
+        val callerDispatcher = callerExecutor.asCoroutineDispatcher()
+        try {
+            val callerThread = AtomicReference<Thread>()
+            val result = CompletableDeferred<Boolean>()
+            val job = CoroutineScope(SupervisorJob() + callerDispatcher).launch {
+                callerThread.set(Thread.currentThread())
+                result.complete(repository.downloadTrack(track))
+            }
+            assertTrue("download HTTP never started", entered.await(5, TimeUnit.SECONDS))
+            // The single caller thread must be free again while the HTTP body is still blocked.
+            val ping = CompletableDeferred<Unit>()
+            CoroutineScope(SupervisorJob() + callerDispatcher).launch { ping.complete(Unit) }
+            runBlocking { withTimeout(2_000) { ping.await() } }
+            assertFalse("download returned before HTTP completed", result.isCompleted)
+            assertNotSame(callerThread.get(), downloadThread.get())
+            assertNotSame(main, downloadThread.get())
+            assertTrue("download store writes touched KV on main", kv.events.none { it.first === main })
+            release.countDown()
+            assertTrue(runBlocking { withTimeout(5_000) { result.await() } })
+            runBlocking { job.join() }
+            val snapshot = repository.snapshot()
+            assertEquals(listOf(track.id), snapshot.downloads.map { it.id })
+            assertTrue(kv.events.isNotEmpty())
+        } finally {
+            release.countDown()
+            callerDispatcher.close()
+            callerExecutor.shutdownNow()
+        }
     }
 
     @Test

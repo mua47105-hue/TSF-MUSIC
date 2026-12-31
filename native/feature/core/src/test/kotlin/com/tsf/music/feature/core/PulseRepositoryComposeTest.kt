@@ -1,5 +1,6 @@
 package com.tsf.music.feature.core
 
+import android.os.Looper
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.requiredSize
@@ -16,6 +17,7 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -30,6 +32,10 @@ import com.tsf.music.core.model.Collection
 import com.tsf.music.core.model.CollectionKind
 import com.tsf.music.core.model.Playlist
 import com.tsf.music.core.model.Track
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -298,9 +304,11 @@ class PulseRepositoryComposeTest {
         composeRule.onNodeWithTag("player-content")
             .performScrollToNode(hasText("SAVE"))
         composeRule.onNodeWithText("SAVE").performClick()
-        composeRule.waitForIdle()
+        awaitCondition { repository.snapshot().downloads.map { it.id } == listOf(trackA.id) }
+        awaitCondition {
+            composeRule.onAllNodesWithText("SAVED OFFLINE — HOST SIGNAL").fetchSemanticsNodes().isNotEmpty()
+        }
         assertEquals(listOf(trackA.id), downloaded)
-        assertEquals(listOf(trackA.id), repository.snapshot().downloads.map { it.id })
     }
 
     @Test
@@ -365,16 +373,112 @@ class PulseRepositoryComposeTest {
         assertTrue(paletteCalls.any { it.first == "liked" && it.second == trackA.artwork })
 
         composeRule.onNodeWithTag(PulseTestTags.COLLECTION_DOWNLOAD_CRATE).performClick()
-        composeRule.waitForIdle()
+        awaitCondition { repository.snapshot().downloads.map { it.id } == listOf(trackA.id) }
+        awaitCondition {
+            composeRule.onAllNodesWithText("CRATE DOWNLOADED · 1 SONGS").fetchSemanticsNodes().isNotEmpty()
+        }
         assertEquals(listOf(trackA.id), downloaded)
-        assertEquals(listOf(trackA.id), repository.snapshot().downloads.map { it.id })
-        composeRule.onNodeWithText("CRATE DOWNLOADED · 1 SONGS").assertExists()
 
         composeRule.onNodeWithTag(PulseTestTags.COLLECTION_BACK).performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("library-chip-downloaded").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("HOST SIGNAL").assertExists()
+    }
+
+    @Test
+    fun pulseAppPlayerSaveOfflineKeepsMainResponsiveAndShowsPendingThenCompletion() {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val handlerThreads = CopyOnWriteArrayList<Thread>()
+        val calls = AtomicInteger(0)
+        val repository = DemoPulseAppRepository(
+            hostSnapshot(),
+            downloadHandler = {
+                calls.incrementAndGet()
+                handlerThreads += Thread.currentThread()
+                entered.countDown()
+                assertTrue("test never released download", release.await(10, TimeUnit.SECONDS))
+                true
+            },
+        )
+        val controller = InMemoryPlayerController(
+            PlayerUiState(
+                queue = listOf(trackA),
+                active = trackA,
+                isPlaying = true,
+                durationMs = 180_000L,
+            ),
+        )
+        setApp(repository, controller)
+        composeRule.onNodeWithTag(PulseTestTags.MINI_PLAYER).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("player-content").performScrollToNode(hasText("SAVE"))
+        composeRule.onNodeWithText("SAVE").performClick()
+        assertTrue("blocking download never started", entered.await(5, TimeUnit.SECONDS))
+        composeRule.waitForIdle()
+        assertEquals(1, calls.get())
+        assertTrue("download ran on main", handlerThreads.none { it === Looper.getMainLooper().thread })
+        composeRule.onNodeWithText("SAVING OFFLINE — HOST SIGNAL").assertExists()
+        assertTrue(repository.snapshot().downloads.isEmpty())
+
+        // Pending latch: tapping SAVE again must not start a second download.
+        composeRule.onNodeWithText("SAVE").performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, calls.get())
+
+        release.countDown()
+        awaitCondition { repository.snapshot().downloads.map { it.id } == listOf(trackA.id) }
+        awaitCondition {
+            composeRule.onAllNodesWithText("SAVED OFFLINE — HOST SIGNAL").fetchSemanticsNodes().isNotEmpty()
+        }
+        assertEquals(1, calls.get())
+    }
+
+    @Test
+    fun pulseAppCrateDownloadIsAsyncKeepsMainResponsiveAndShowsPending() {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val calls = AtomicInteger(0)
+        val handlerThreads = CopyOnWriteArrayList<Thread>()
+        val repository = DemoPulseAppRepository(
+            hostSnapshot().copy(favorites = listOf(trackA, trackB)),
+            downloadHandler = {
+                val call = calls.incrementAndGet()
+                handlerThreads += Thread.currentThread()
+                if (call == 1) {
+                    entered.countDown()
+                    assertTrue("test never released crate download", release.await(10, TimeUnit.SECONDS))
+                }
+                true
+            },
+        )
+        val controller = InMemoryPlayerController(
+            PlayerUiState(favorites = setOf(trackA.id, trackB.id)),
+        )
+        setApp(repository, controller)
+        composeRule.onNodeWithTag("tab-library").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag(PulseTestTags.LIKED_HERO).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag(PulseTestTags.COLLECTION_DOWNLOAD_CRATE).performClick()
+        assertTrue("crate download never started", entered.await(5, TimeUnit.SECONDS))
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("…").assertExists()
+        assertTrue("crate download ran on main", handlerThreads.none { it === Looper.getMainLooper().thread })
+
+        composeRule.onNodeWithTag(PulseTestTags.COLLECTION_DOWNLOAD_CRATE).performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, calls.get())
+
+        release.countDown()
+        awaitCondition {
+            repository.snapshot().downloads.map { it.id }.toSet() == setOf(trackA.id, trackB.id)
+        }
+        awaitCondition {
+            composeRule.onAllNodesWithText("CRATE DOWNLOADED · 2 SONGS").fetchSemanticsNodes().isNotEmpty()
+        }
+        assertEquals(2, calls.get())
     }
 
     @Test

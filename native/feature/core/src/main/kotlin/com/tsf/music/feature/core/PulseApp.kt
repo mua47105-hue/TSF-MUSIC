@@ -61,12 +61,14 @@ import com.tsf.music.core.network.mergeUniqueTracks
 import com.tsf.music.core.network.searchHasMore
 import com.tsf.music.core.search.seatbeltPaint
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -596,6 +598,8 @@ fun PulseApp(
     var crates by remember(appRepository) { mutableStateOf(shellSnapshot.crates) }
     var cratesJob by remember(appRepository) { mutableStateOf<Job?>(null) }
     val cratesScope = rememberCoroutineScope()
+    val downloadScope = rememberCoroutineScope()
+    var pendingDownloads by remember { mutableStateOf<Set<String>>(emptySet()) }
     var memoriesVersion by remember { mutableIntStateOf(0) }
     var bookmarksVersion by remember { mutableIntStateOf(0) }
     var searchQuery by remember { mutableStateOf("") }
@@ -1179,8 +1183,10 @@ fun PulseApp(
         crates = crates,
     )
 
-    fun saveTrackOffline(track: Track): Boolean {
-        val ok = appRepository.downloadTrack(track)
+    suspend fun saveTrackOffline(track: Track): Boolean {
+        // #124: never block the UI thread on HTTP/file I/O even if a host
+        // implementation fails to switch dispatchers inside its suspend call.
+        val ok = withContext(Dispatchers.IO) { appRepository.downloadTrack(track) }
         if (ok) {
             downloads = listOf(track) + downloads.filterNot { it.id == track.id }
         }
@@ -1404,8 +1410,24 @@ fun PulseApp(
                                 when {
                                     track == null -> toast = "NOTHING PLAYING TO SAVE"
                                     downloads.any { it.id == track.id } -> toast = "ALREADY SAVED OFFLINE"
-                                    saveTrackOffline(track) -> toast = "SAVED OFFLINE — ${track.title.uppercase()}"
-                                    else -> toast = "OFFLINE SAVE FAILED — DOWNLOAD DID NOT COMPLETE"
+                                    track.id in pendingDownloads ->
+                                        toast = "SAVING OFFLINE — ${track.title.uppercase()}"
+                                    else -> {
+                                        pendingDownloads = pendingDownloads + track.id
+                                        toast = "SAVING OFFLINE — ${track.title.uppercase()}"
+                                        downloadScope.launch {
+                                            val ok = try {
+                                                saveTrackOffline(track)
+                                            } finally {
+                                                pendingDownloads = pendingDownloads - track.id
+                                            }
+                                            toast = if (ok) {
+                                                "SAVED OFFLINE — ${track.title.uppercase()}"
+                                            } else {
+                                                "OFFLINE SAVE FAILED — DOWNLOAD DID NOT COMPLETE"
+                                            }
+                                        }
+                                    }
                                 }
                             },
                             onArmFocus = { minutes -> playerController.armFocus(minutes) },
@@ -1518,7 +1540,7 @@ fun PulseApp(
                             onPlay = ::play,
                             onToggleLike = { playerController.toggleLike(it) },
                             isDownloaded = { track -> downloads.any { it.id == track.id } },
-                            onDownloadTrack = ::saveTrackOffline,
+                            onDownloadTrack = { track -> saveTrackOffline(track) },
                             onOpenCollection = { col -> openCollection(col) },
                         )
                     }

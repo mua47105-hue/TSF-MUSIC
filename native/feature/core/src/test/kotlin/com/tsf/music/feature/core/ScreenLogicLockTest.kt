@@ -6,6 +6,7 @@ import com.tsf.music.core.model.DailyMix
 import com.tsf.music.core.model.Playlist
 import com.tsf.music.core.model.Track
 import com.tsf.music.core.model.WeeklyCrate
+import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
@@ -525,7 +526,7 @@ class F20_LockTest {
     }
 
     @Test
-    fun F20_downloadCrateReportsHonestPartialAndFullResults() {
+    fun F20_downloadCrateReportsHonestPartialAndFullResults() = runBlocking {
         val a = testTrack("a")
         val b = testTrack("b")
         val c = testTrack("c")

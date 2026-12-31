@@ -16,6 +16,7 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -254,11 +255,55 @@ class PulseComposeScreensTest {
         composeRule.onNodeWithTag(PulseTestTags.COLLECTION_BACK).assertIsDisplayed().performClick()
         composeRule.onNodeWithTag(PulseTestTags.COLLECTION_LIKE_ALL).performClick()
         composeRule.onNodeWithTag(PulseTestTags.COLLECTION_DOWNLOAD_CRATE).performClick()
+        composeRule.waitUntil(3_000L) { downloads == 1 }
         composeRule.waitForIdle()
 
         assertEquals(1, backs)
         assertEquals(listOf("c1t1"), liked)
         assertEquals(1, downloads)
+    }
+
+    @Test
+    fun collectionScreenCrateDownloadIsAsyncShowsPendingAndGuardsDoubleTaps() {
+        val track = testTrack("c1t1", title = "Album Cut")
+        val entered = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var calls = 0
+        var completed = false
+        setScreen(width = 400.dp, height = 1400.dp) {
+            CollectionScreen(
+                collection = Collection(
+                    id = "col1",
+                    title = "Night Desk",
+                    artwork = "",
+                    subtitle = "Album",
+                    kind = CollectionKind.ALBUM,
+                ),
+                tracks = listOf(track),
+                onDownloadTrack = {
+                    calls += 1
+                    entered.complete(Unit)
+                    release.await()
+                    completed = true
+                    true
+                },
+            )
+        }
+
+        composeRule.onNodeWithTag(PulseTestTags.COLLECTION_DOWNLOAD_CRATE).performClick()
+        composeRule.waitUntil(3_000L) { entered.isCompleted }
+        composeRule.onNodeWithText("…").assertExists()
+        composeRule.onNodeWithTag(PulseTestTags.COLLECTION_DOWNLOAD_CRATE).performClick()
+        composeRule.waitForIdle()
+        assertEquals("double tap must not start a second crate download", 1, calls)
+        assertTrue(composeRule.onAllNodesWithText("CRATE DOWNLOADED · 1 SONGS").fetchSemanticsNodes().isEmpty())
+
+        release.complete(Unit)
+        composeRule.waitUntil(3_000L) { completed }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("CRATE DOWNLOADED · 1 SONGS").assertExists()
+        composeRule.onNodeWithText("↓").assertExists()
+        assertEquals(1, calls)
     }
 
     @Test
