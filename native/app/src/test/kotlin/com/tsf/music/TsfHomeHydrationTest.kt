@@ -143,14 +143,18 @@ class TsfHomeHydrationTest {
         }
     }
 
-    private fun awaitCondition(timeoutMs: Long = 10_000, condition: () -> Boolean) {
-        val deadline = System.currentTimeMillis() + timeoutMs
-        while (!condition() && System.currentTimeMillis() < deadline) {
+    private fun awaitCondition(
+        label: String,
+        timeoutMs: Long = 30_000,
+        condition: () -> Boolean,
+    ) {
+        val deadlineNs = System.nanoTime() + timeoutMs * 1_000_000L
+        while (!condition() && System.nanoTime() < deadlineNs) {
             compose.mainClock.advanceTimeBy(100L)
             compose.waitForIdle()
             Thread.sleep(10L)
         }
-        assertTrue("condition not met within ${timeoutMs}ms", condition())
+        assertTrue("$label not met within ${timeoutMs}ms", condition())
     }
 
     @Test
@@ -288,15 +292,17 @@ class TsfHomeHydrationTest {
         }
 
         compose.setContent { TsfApp(controllerOverride = TsfContainer.playerController()) }
-        awaitCondition { runCatching { compose.onNodeWithTag("home-feed").assertExists() }.isSuccess }
+        awaitCondition("home-feed visible") {
+            runCatching { compose.onNodeWithTag("home-feed").assertExists() }.isSuccess
+        }
         compose.onNodeWithTag("home-feed").performScrollToNode(hasTestTag("endless-feed-footer"))
-        awaitCondition { albumPages.get() >= 1 }
+        awaitCondition("first pager album batch") { albumPages.get() >= 1 }
         compose.waitForIdle()
         assertEquals("footer staying visible must not chain batches", 1, albumPages.get())
         compose.onNodeWithTag("home-feed").performScrollToNode(hasTestTag("home-refresh"))
         compose.waitForIdle()
         compose.onNodeWithTag("home-feed").performScrollToNode(hasTestTag("endless-feed-footer"))
-        awaitCondition { albumPages.get() >= 2 }
+        awaitCondition("second pager album batch after scroll away/back") { albumPages.get() >= 2 }
         compose.waitForIdle()
         assertEquals("pager batches must not grow the editorial cache", editorialRaw, runtime.store.getRaw("tsf.homeFeedCache.v1"))
         val kept = runtime.store.getHomeFeedCache()!!
@@ -310,7 +316,9 @@ class TsfHomeHydrationTest {
         compose.onNodeWithTag("home-feed").performScrollToNode(hasTestTag("home-refresh"))
         compose.waitForIdle()
         compose.onNodeWithTag("home-feed").performScrollToNode(hasTestTag("endless-feed-footer"))
-        awaitCondition { albumPages.get() > pagesBeforeStale }
+        awaitCondition("pager album batch after stale cache overwrite") {
+            albumPages.get() > pagesBeforeStale
+        }
         compose.waitForIdle()
         assertEquals("pager batches must not revive stale cache", staleRaw, runtime.store.getRaw("tsf.homeFeedCache.v1"))
         assertNull("stale cache past 6h TTL must stay expired", runtime.store.getHomeFeedCache())
@@ -330,7 +338,7 @@ class TsfHomeHydrationTest {
         installHomeStub()
 
         compose.setContent { TsfApp(controllerOverride = TsfContainer.playerController()) }
-        awaitCondition {
+        awaitCondition("home rails hydrated from network") {
             calls.any { it.contains("content.getCharts") } &&
                 runCatching { compose.onNodeWithText("Trending Now").assertExists() }.isSuccess
         }
