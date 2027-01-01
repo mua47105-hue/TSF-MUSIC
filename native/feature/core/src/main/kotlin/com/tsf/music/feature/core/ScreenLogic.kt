@@ -61,6 +61,8 @@ object PulseTestTags {
     const val SEARCH_END_NOTE = "search-end-note"
     const val SEARCH_LOADING_MORE = "search-loading-more"
     const val SEARCH_ZERO_ACTIONS = "zero-actions"
+    const val SEARCH_VIBE_CHIPS = "search-vibe-chips"
+    const val SEARCH_VIBE_CHIP = "search-vibe-chip"
     const val STACK_CHIP = "stack-chip"
     const val CHART_CHIP = "chart-chip"
     const val NOTE_HIT_ROW = "note-hit-row"

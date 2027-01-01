@@ -114,7 +114,7 @@ class PulseComposeScreensTest {
                 results = listOf(track),
                 meta = SearchMeta(verifiedCount = 1),
                 initialSource = SearchSource.CATALOG,
-                onQuerySubmit = { query, source, page -> submissions += Triple(query, source, page) },
+                onQuerySubmit = { query, source, page, _ -> submissions += Triple(query, source, page) },
             )
         }
 
@@ -135,7 +135,7 @@ class PulseComposeScreensTest {
                 results = listOf(testTrack("s1", title = "Midnight Local")),
                 meta = SearchMeta(verifiedCount = 1),
                 initialSource = SearchSource.CATALOG,
-                onQuerySubmit = { query, source, page -> submissions += Triple(query, source, page) },
+                onQuerySubmit = { query, source, page, _ -> submissions += Triple(query, source, page) },
             )
         }
 
@@ -160,7 +160,7 @@ class PulseComposeScreensTest {
                 results = emptyList(),
                 meta = SearchMeta(),
                 initialSource = SearchSource.CATALOG,
-                onQuerySubmit = { query, source, page -> submissions += Triple(query, source, page) },
+                onQuerySubmit = { query, source, page, _ -> submissions += Triple(query, source, page) },
                 onOpenWire = { wireOpened += 1 },
             )
         }

@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -69,6 +71,7 @@ data class NoteHit(
  * state with did-you-mean + YouTube/vibe actions, notes hits, and the
  * 480px bottom probe contract exposed in SearchSpec.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SearchScreen(
     modifier: Modifier = Modifier,
@@ -80,10 +83,14 @@ fun SearchScreen(
     noteHits: List<NoteHit> = emptyList(),
     charts: List<Collection> = emptyList(),
     initialSource: SearchSource = SearchSource.CATALOG,
+    initialVibe: Boolean = false,
+    /** #116 parsed-intent chips (moods ≤2, language ≤1, shortcut label). */
+    vibeChips: List<String> = emptyList(),
     loading: Boolean = false,
     dataSaver: Boolean = false,
-    onQuerySubmit: (query: String, source: SearchSource, page: Int) -> Unit = { _, _, _ -> },
-    onQueryChange: (query: String, source: SearchSource) -> Unit = { _, _ -> },
+    onQuerySubmit: (query: String, source: SearchSource, page: Int, vibe: Boolean) -> Unit = { _, _, _, _ -> },
+    onQueryChange: (query: String, source: SearchSource, vibe: Boolean) -> Unit = { _, _, _ -> },
+    onVibeModeChange: (Boolean) -> Unit = {},
     onLoadMore: () -> Unit = {},
     onPlay: (List<Track>, Int) -> Unit = { _, _ -> },
     onOpenCollection: (Collection) -> Unit = {},
@@ -92,21 +99,22 @@ fun SearchScreen(
 ) {
     var query by remember { mutableStateOf(initialQuery) }
     var source by remember { mutableStateOf(initialSource) }
-    var vibeMode by remember { mutableStateOf(false) }
+    var vibeMode by remember { mutableStateOf(initialVibe) }
     var suggestionsReady by remember { mutableStateOf(false) }
     // Direct submits (Enter, toggle, suggestion tap) already fire onQuerySubmit;
     // guard the debounce effect so it does not repeat the same request 700 ms later.
-    val pendingDirectSubmit = remember { arrayOfNulls<Pair<String, SearchSource>>(1) }
+    val pendingDirectSubmit = remember { arrayOfNulls<Triple<String, SearchSource, Boolean>>(1) }
 
     val suggestions = remember(query, recents, recentSearches) {
         SearchSpec.suggestionRows(query, (recents + recentSearches).distinct())
     }
-    val didYouMean = remember(query, recents, recentSearches) {
-        SearchSpec.didYouMean(query, (recents + recentSearches).distinct())
+    val didYouMean = remember(query, recents, recentSearches, vibeMode) {
+        if (vibeMode) emptyList() else SearchSpec.didYouMean(query, (recents + recentSearches).distinct())
     }
 
-    // Uncontrolled field debounce: suggestions after 120ms, search after 700ms.
-    LaunchedEffect(query, source) {
+    // Uncontrolled field debounce: suggestions after 120ms in keyword mode,
+    // search after 700ms. VIBE mode suppresses the keyword typeahead.
+    LaunchedEffect(query, source, vibeMode) {
         val q = query.trim()
         val direct = pendingDirectSubmit[0]
         pendingDirectSubmit[0] = null
@@ -114,30 +122,40 @@ fun SearchScreen(
             suggestionsReady = false
             return@LaunchedEffect
         }
-        if (direct != null && direct.first == q && direct.second == source) {
+        if (direct != null && direct.first == q && direct.second == source && direct.third == vibeMode) {
             suggestionsReady = false
             return@LaunchedEffect
         }
         suggestionsReady = false
-        delay(SearchSpec.SUGGEST_DEBOUNCE_MS)
-        suggestionsReady = true
-        delay(SearchSpec.DEBOUNCE_MS - SearchSpec.SUGGEST_DEBOUNCE_MS)
+        if (!vibeMode) {
+            delay(SearchSpec.SUGGEST_DEBOUNCE_MS)
+            suggestionsReady = true
+            delay(SearchSpec.DEBOUNCE_MS - SearchSpec.SUGGEST_DEBOUNCE_MS)
+        } else {
+            delay(SearchSpec.DEBOUNCE_MS)
+        }
         // Enter/toggle while this debounce was in flight must not re-fire the same query.
         val lateDirect = pendingDirectSubmit[0]
         pendingDirectSubmit[0] = null
-        if (lateDirect != null && lateDirect.first == q && lateDirect.second == source) {
+        if (lateDirect != null && lateDirect.first == q && lateDirect.second == source && lateDirect.third == vibeMode) {
             return@LaunchedEffect
         }
-        onQuerySubmit(q, source, 1)
+        onQuerySubmit(q, source, 1, vibeMode)
     }
 
-    fun submit(text: String, nextSource: SearchSource = source) {
+    fun submit(
+        text: String,
+        nextSource: SearchSource = source,
+        nextVibe: Boolean = vibeMode,
+    ) {
         val q = text.trim()
         source = nextSource
+        vibeMode = nextVibe
+        onVibeModeChange(nextVibe)
         if (q.isNotEmpty()) {
-            pendingDirectSubmit[0] = q to nextSource
-            onQueryChange(q, nextSource)
-            onQuerySubmit(q, nextSource, 1)
+            pendingDirectSubmit[0] = Triple(q, nextSource, nextVibe)
+            onQueryChange(q, nextSource, nextVibe)
+            onQuerySubmit(q, nextSource, 1, nextVibe)
         }
     }
 
@@ -157,7 +175,15 @@ fun SearchScreen(
                         listOf(false to "KEYWORD", true to "VIBE").forEach { (isVibe, label) ->
                             val active = vibeMode == isVibe
                             Brutal(
-                                onClick = { vibeMode = isVibe },
+                                onClick = {
+                                    if (!active) {
+                                        vibeMode = isVibe
+                                        onVibeModeChange(isVibe)
+                                        if (query.trim().isNotEmpty()) {
+                                            submit(query, source, isVibe)
+                                        }
+                                    }
+                                },
                                 shadow = 2.dp,
                                 haptic = !active,
                                 modifier = Modifier
@@ -190,7 +216,7 @@ fun SearchScreen(
                             value = query,
                             onValueChange = {
                                 query = it
-                                onQueryChange(it, source)
+                                onQueryChange(it, source, vibeMode)
                             },
                             singleLine = true,
                             textStyle = TextStyle(
@@ -226,12 +252,40 @@ fun SearchScreen(
                                     .clickable {
                                         query = ""
                                         suggestionsReady = false
-                                        onQueryChange("", source)
-                                        onQuerySubmit("", source, 1)
+                                        onQueryChange("", source, vibeMode)
+                                        onQuerySubmit("", source, 1, vibeMode)
                                     }
                                     .padding(4.dp),
                             ) {
                                 MonoText("✕", size = 12.sp, bold = true, color = PulseColors.ink60)
+                            }
+                        }
+                    }
+                    if (!showBrowse && vibeChips.isNotEmpty()) {
+                        Spacer(Modifier.height(10.dp))
+                        FlowRow(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag(PulseTestTags.SEARCH_VIBE_CHIPS),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            vibeChips.forEach { chip ->
+                                Box(
+                                    modifier = Modifier
+                                        .testTag(PulseTestTags.SEARCH_VIBE_CHIP)
+                                        .border(1.5.dp, PulseColors.ink)
+                                        .background(PulseColors.paper)
+                                        .padding(horizontal = 9.dp, vertical = 4.dp),
+                                ) {
+                                    MonoText(
+                                        text = chip.uppercase(),
+                                        size = 9.5.sp,
+                                        bold = true,
+                                        color = PulseColors.ink,
+                                        maxLines = 1,
+                                    )
+                                }
                             }
                         }
                     }
@@ -468,7 +522,8 @@ fun SearchScreen(
                 }
             } else {
                 // Typeahead rail (120ms) — top-query row + matching recents.
-                if (suggestionsReady) {
+                // VIBE mode suppresses the keyword typeahead (TS SearchScreen.tsx:268).
+                if (!vibeMode && suggestionsReady) {
                     item(key = "suggest-rail") {
                         Column(
                             modifier = Modifier

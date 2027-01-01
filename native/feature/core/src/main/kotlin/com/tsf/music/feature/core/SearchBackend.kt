@@ -37,6 +37,16 @@ data class PulseSearchResponse(
     val verifyLyrics: PulseLyricsVerifier? = null,
 )
 
+/**
+ * #116 — VIBE mode (§9.8 / C43) outcome: intent-ranked tracks plus the
+ * parsed-intent chips TS renders above results (moods ≤2, language ≤1,
+ * shortcut label).
+ */
+data class PulseVibePage(
+    val tracks: List<Track> = emptyList(),
+    val chips: List<String> = emptyList(),
+)
+
 interface PulseSearchBackend {
     /**
      * One search page. Page 1 runs the full V2 pipeline; page 2+ walks the
@@ -49,6 +59,14 @@ interface PulseSearchBackend {
         page: Int,
         onEarly: (PulseSearchPage) -> Unit = {},
     ): PulseSearchResponse
+
+    /**
+     * #116 — VIBE mode routes through the shipped `:core:mindbeat`
+     * `vibeSearch` engine over a clean catalog adapter, never the keyword
+     * `searchMusicV2` pipeline. Hosts without a vibe engine return an empty
+     * page (no tracks, no chips) rather than fabricating intent.
+     */
+    suspend fun vibeSearch(query: String, limit: Int = 25): PulseVibePage = PulseVibePage()
 
     /** Fire-and-forget catalog prefetch from the 3rd character (learning off). */
     fun prefetch(query: String) {}

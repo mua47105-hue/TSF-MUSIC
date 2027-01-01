@@ -623,6 +623,8 @@ fun PulseApp(
     var bookmarksVersion by remember { mutableIntStateOf(0) }
     var searchQuery by remember { mutableStateOf("") }
     var searchSource by remember { mutableStateOf(SearchSource.CATALOG) }
+    var searchVibeMode by remember { mutableStateOf(false) }
+    var searchVibeChips by remember { mutableStateOf<List<String>>(emptyList()) }
     var searchResults by remember { mutableStateOf<List<Track>>(emptyList()) }
     var searchMeta by remember { mutableStateOf(SearchMeta()) }
     var searchRecents by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -850,6 +852,7 @@ fun PulseApp(
     )
 
     fun loadMoreSearch() {
+        if (searchVibeMode) return
         val backend = searchBackend ?: return
         val q = searchQuery
         if (q.isBlank() || searchLoading || searchMeta.loadingMore || !searchMeta.hasMore || searchResults.isEmpty()) return
@@ -900,7 +903,7 @@ fun PulseApp(
         }
     }
 
-    fun submitSearch(query: String, source: SearchSource, page: Int) {
+    fun submitSearch(query: String, source: SearchSource, page: Int, vibe: Boolean) {
         val q = query.trim()
         val backend = searchBackend
         searchJob?.cancel()
@@ -911,10 +914,12 @@ fun PulseApp(
         val gen = searchGeneration[0]
         searchQuery = q
         searchSource = source
+        searchVibeMode = vibe
         if (q.isEmpty()) {
             searchResults = emptyList()
             searchMeta = SearchMeta()
             searchNoteHits = emptyList()
+            searchVibeChips = emptyList()
             searchLoading = false
             searchPage = 1
             backend?.cancelActive()
@@ -924,6 +929,7 @@ fun PulseApp(
         if (backend == null) {
             searchResults = emptyList()
             searchNoteHits = emptyList()
+            searchVibeChips = emptyList()
             searchMeta = SearchMeta(endNote = "SEARCH ENGINE NOT CONNECTED IN THIS PREVIEW")
             searchLoading = false
             searchPage = 1
@@ -934,9 +940,27 @@ fun PulseApp(
             searchResults = emptyList()
             searchNoteHits = emptyList()
             searchMeta = SearchMeta()
+            searchVibeChips = emptyList()
             searchPage = 1
         }
         searchLoading = true
+        suspend fun recordRecentAndRefresh() {
+            try {
+                backend.recordRecent(q)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                NetworkRuntime.bestEffortFailure("search.ui.recordRecent", t)
+            }
+            searchRecents = try {
+                backend.recentSearches()
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                NetworkRuntime.bestEffortFailure("search.ui.recents", t)
+                searchRecents
+            }
+        }
         if (targetPage <= 1 && q.length >= 3) {
             noteHitsJob = searchScope.launch {
                 val hits = try {
@@ -952,6 +976,24 @@ fun PulseApp(
         }
         searchJob = searchScope.launch {
             try {
+                // #116 — VIBE routes through the shipped vibeSearch engine
+                // (catalog adapter); YouTube keeps priority as in TS.
+                if (vibe && source == SearchSource.CATALOG) {
+                    val vibePage = backend.vibeSearch(q, limit = 25)
+                    if (gen != searchGeneration[0]) return@launch
+                    searchResults = vibePage.tracks
+                    searchPage = targetPage
+                    searchVibeChips = vibePage.chips
+                    searchMeta = SearchMeta(
+                        degraded = false,
+                        verifiedCount = vibePage.tracks.size,
+                        hasMore = false,
+                        endNote = null,
+                    )
+                    searchLoading = false
+                    if (targetPage <= 1) recordRecentAndRefresh()
+                    return@launch
+                }
                 val response = backend.search(
                     query = q,
                     source = source,
@@ -1019,23 +1061,7 @@ fun PulseApp(
                         }
                     }
                 }
-                if (targetPage <= 1) {
-                    try {
-                        backend.recordRecent(q)
-                    } catch (c: CancellationException) {
-                        throw c
-                    } catch (t: Throwable) {
-                        NetworkRuntime.bestEffortFailure("search.ui.recordRecent", t)
-                    }
-                    searchRecents = try {
-                        backend.recentSearches()
-                    } catch (c: CancellationException) {
-                        throw c
-                    } catch (t: Throwable) {
-                        NetworkRuntime.bestEffortFailure("search.ui.recents", t)
-                        searchRecents
-                    }
-                }
+                if (targetPage <= 1) recordRecentAndRefresh()
             } catch (c: CancellationException) {
                 throw c
             } catch (t: Throwable) {
@@ -1054,8 +1080,9 @@ fun PulseApp(
         }
     }
 
-    fun handleQueryChange(text: String, source: SearchSource) {
+    fun handleQueryChange(text: String, source: SearchSource, vibe: Boolean) {
         val q = text.trim()
+        searchVibeMode = vibe
         if (q.isEmpty()) {
             searchJob?.cancel()
             loadMoreJob?.cancel()
@@ -1067,6 +1094,7 @@ fun PulseApp(
             searchResults = emptyList()
             searchMeta = SearchMeta()
             searchNoteHits = emptyList()
+            searchVibeChips = emptyList()
             searchLoading = false
             searchPage = 1
             searchBackend?.cancelActive()
@@ -1074,7 +1102,9 @@ fun PulseApp(
             return
         }
         val backend = searchBackend ?: return
-        if (source == SearchSource.CATALOG && q.length >= 3) {
+        // TS SearchScreen.tsx:618 — VIBE reads its own pipeline, never the
+        // keyword catalog prefetch.
+        if (source == SearchSource.CATALOG && !vibe && q.length >= 3) {
             backend.prefetch(q)
         } else {
             backend.cancelPrefetch()
@@ -1330,9 +1360,12 @@ fun PulseApp(
                             noteHits = searchNoteHits,
                             charts = shellSnapshot.home.charts,
                             initialSource = searchSource,
+                            initialVibe = searchVibeMode,
+                            vibeChips = searchVibeChips,
                             loading = searchLoading,
                             onQuerySubmit = ::submitSearch,
                             onQueryChange = ::handleQueryChange,
+                            onVibeModeChange = { searchVibeMode = it },
                             onLoadMore = ::loadMoreSearch,
                             onPlay = ::playSearchResult,
                             onOpenCollection = { col -> openCollection(col) },

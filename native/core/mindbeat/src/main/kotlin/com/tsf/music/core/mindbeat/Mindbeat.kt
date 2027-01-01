@@ -628,6 +628,15 @@ class Mindbeat(
         ledger?.markPendingSkip()
     }
 
+    /** Legacy SEARCH_QUERY event (YouTube + VIBE paths); kill-switch gated (B23). */
+    suspend fun searchQueried(query: String, resultCount: Int) {
+        init()
+        if (isDisabled() || ledger == null) return
+        guard("facade.searchQueried", Unit) {
+            ledger!!.searchQueried(query, resultCount)
+        }
+    }
+
     /** SEARCH V2 (§5.6) — correlated query event; kill-switch gated (B23). */
     suspend fun searchQueriedV2(
         query: String,

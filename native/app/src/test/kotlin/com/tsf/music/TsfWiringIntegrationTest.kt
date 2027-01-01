@@ -12,6 +12,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import com.tsf.music.core.model.EventType
 import com.tsf.music.core.mindbeat.AffinitySource
 import com.tsf.music.core.mindbeat.Arm
 import com.tsf.music.core.mindbeat.HistoricalDay
@@ -508,6 +509,82 @@ class TsfWiringIntegrationTest {
         assertFalse(map.containsKey("track-4"))
         assertEquals("lrc-5", map["track-5"])
         assertEquals("lrc-${SYNCED_LYRICS_UI_CAP + 4}", map["track-${SYNCED_LYRICS_UI_CAP + 4}"])
+    }
+
+    @Test
+    fun shippedSearchVibeModeRoutesThroughVibeEngineAndRendersIntentChips() {
+        val app = RuntimeEnvironment.getApplication()
+        val runtime = TsfContainer.init(app)
+        markOverlaysDone(runtime)
+        val providerCalls = Collections.synchronizedList(ArrayList<Pair<String, String>>())
+        fun row(id: String, title: String, artist: String, explicit: String): String = """
+            {"id":"$id","title":"$title","image":"https://cdn/150x150.jpg",
+             "encrypted_media_url":"enc-$id","explicit_content":"$explicit","duration":"200",
+             "play_count":900000,"more_info":{"artistMap":{"primary_artists":[{"name":"$artist"}]},
+             "320kbps":"true","album":"Vibe Album","album_id":"alb-$id","year":"2025"}}
+        """.trimIndent()
+        NetworkRuntime.fetchImpl = FetchFn { url, _, _ ->
+            if (url.contains("search.getResults")) {
+                val q = queryParam(url, "q").orEmpty()
+                val n = queryParam(url, "n").orEmpty()
+                providerCalls += q to n
+                when (q) {
+                    "arijit singh" -> FetchResponse(
+                        200,
+                        """{"results":[${row("vibe-a", "Vibe Clean A", "Arijit Singh", "0")}]}""",
+                    )
+                    "happy hindi songs" -> FetchResponse(
+                        200,
+                        """{"results":[${row("vibe-explicit", "Explicit Vibe Row", "Arijit Singh", "1")},${row("vibe-b", "Vibe Clean B", "Other Singer", "0")}]}""",
+                    )
+                    else -> FetchResponse(200, """{"results":[]}""")
+                }
+            } else {
+                FetchResponse(200, "{}")
+            }
+        }
+        val fake = RecordingController(PlayerUiState())
+        compose.setContent { TsfApp(controllerOverride = fake) }
+        compose.onNodeWithTag("tab-search").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("VIBE").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("search-input").performTextInput("arijit singh happy hindi songs")
+        awaitCondition {
+            synchronized(providerCalls) { providerCalls.size } >= 2
+        }
+        awaitCondition {
+            runCatching {
+                compose.onNodeWithTag(PulseTestTags.SEARCH_VIBE_CHIPS).assertExists()
+                compose.onNodeWithText("VIBE CLEAN A").assertExists()
+            }.isSuccess
+        }
+
+        val calls = synchronized(providerCalls) { providerCalls.toList() }
+        assertTrue(
+            "VIBE must query the clean catalog adapter for each parsed intent facet (25 * 0.8 = 20)",
+            calls.containsAll(listOf("arijit singh" to "20", "happy hindi songs" to "20")),
+        )
+        assertFalse(
+            "VIBE must never issue a keyword-pipeline query for the raw prompt",
+            calls.any { it.first == "arijit singh happy hindi songs" },
+        )
+        compose.onNodeWithText("HAPPY").assertExists()
+        compose.onNodeWithText("HINDI").assertExists()
+        compose.onNodeWithText("2 VERIFIED").assertExists()
+        compose.onNodeWithText("VIBE CLEAN A").assertExists()
+        compose.onNodeWithText("VIBE CLEAN B").assertExists()
+        compose.onNodeWithText("EXPLICIT VIBE ROW", substring = true).assertDoesNotExist()
+        val facade = runtime.mindbeat.mindbeat
+        awaitCondition {
+            runBlocking {
+                facade.eventsSince(0L).orEmpty().any {
+                    it.type == EventType.SEARCH_QUERY &&
+                        it.payload["query"] == "arijit singh happy hindi songs" &&
+                        (it.payload["resultCount"] as? Number)?.toInt() == 2
+                }
+            }
+        }
     }
 
     @Test

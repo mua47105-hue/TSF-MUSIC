@@ -1,9 +1,12 @@
 package com.tsf.music
 
+import com.tsf.music.core.model.SafetyFilter
 import com.tsf.music.core.model.Track
 import com.tsf.music.core.model.recordingKey
+import com.tsf.music.core.mindbeat.CatalogApi
 import com.tsf.music.core.mindbeat.lookupBakedFeatures
 import com.tsf.music.core.mindbeat.QueryCorrection
+import com.tsf.music.core.mindbeat.vibeSearch as runVibeSearch
 import com.tsf.music.core.network.AbortController
 import com.tsf.music.core.network.AbortSignal
 import com.tsf.music.core.network.NetworkRuntime
@@ -39,6 +42,7 @@ import com.tsf.music.feature.core.PulseLyricsVerifier
 import com.tsf.music.feature.core.PulseSearchBackend
 import com.tsf.music.feature.core.PulseSearchPage
 import com.tsf.music.feature.core.PulseSearchResponse
+import com.tsf.music.feature.core.PulseVibePage
 import com.tsf.music.feature.core.SearchSource
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
@@ -154,6 +158,24 @@ class TsfSearchBackend(
 
     private val deps: EngineDeps = StoreEngineDeps(runtime)
     private val lock = Any()
+
+    /**
+     * #116 — VIBE catalog adapter mirroring TS `searchSaavnClean(qq, limit)`:
+     * provider search deduped through `:core:network` and filtered by the
+     * shared safety filter before intent ranking.
+     */
+    private class CleanSaavnCatalog(
+        private val signal: AbortSignal?,
+    ) : CatalogApi {
+        override suspend fun search(query: String, limit: Int): List<Track> =
+            SafetyFilter.filterClean(searchSaavn(query, limit = limit, signal = signal))
+
+        override suspend fun artistTracks(artist: String, limit: Int): List<Track> =
+            search("$artist songs", limit)
+
+        override suspend fun trending(limit: Int): List<Track> =
+            SafetyFilter.filterClean(searchSaavn("trending songs", limit = limit, signal = signal)).take(limit)
+    }
 
     /**
      * Backend-owned, cancellable event scope (#144). A single confined lane
@@ -474,6 +496,41 @@ class TsfSearchBackend(
                 receivedCount = fresh.size,
             ),
         )
+    }
+
+    override suspend fun vibeSearch(query: String, limit: Int): PulseVibePage {
+        val q = query.trim()
+        if (q.isEmpty()) return PulseVibePage()
+        PerfMarks.mark("search-run", q)
+        val ctrl = AbortController()
+        val gen: Int
+        synchronized(lock) {
+            abortActiveLocked()
+            activeGen += 1
+            gen = activeGen
+            activeQuery = q
+            activeSource = SearchSource.CATALOG
+            activeAbort = ctrl
+        }
+        val result = runVibeSearch(CleanSaavnCatalog(ctrl.signal), q, limit)
+        if (ctrl.signal.aborted || !isCurrent(gen)) return PulseVibePage()
+        PerfMarks.mark("search-vibe", result.tracks.size.toString())
+        val chips = buildList {
+            addAll(result.intent.moods.take(2))
+            addAll(result.intent.languages.take(1))
+            result.shortcut?.let { add(it.label) }
+        }
+        // TS SearchScreen.tsx:487 records the legacy SEARCH_QUERY for VIBE.
+        eventScope.launch {
+            try {
+                mindbeatFacade().searchQueried(q, result.tracks.size)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                NetworkRuntime.bestEffortFailure("app.search.vibeEvent", t)
+            }
+        }
+        return PulseVibePage(tracks = result.tracks, chips = chips)
     }
 
     private fun isCurrent(gen: Int): Boolean = synchronized(lock) { activeGen == gen }

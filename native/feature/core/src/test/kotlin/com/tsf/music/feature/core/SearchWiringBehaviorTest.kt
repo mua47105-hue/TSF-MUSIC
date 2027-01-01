@@ -57,6 +57,8 @@ class SearchWiringBehaviorTest {
         ) -> PulseSearchResponse,
     ) : PulseSearchBackend {
         val calls = mutableListOf<Triple<String, SearchSource, Int>>()
+        val vibeCalls = mutableListOf<Pair<String, Int>>()
+        var vibeResult: (String, Int) -> PulseVibePage = { _, _ -> PulseVibePage() }
         val prefetched = mutableListOf<String>()
         val recorded = mutableListOf<String>()
         val notesQueries = mutableListOf<String>()
@@ -76,6 +78,11 @@ class SearchWiringBehaviorTest {
         ): PulseSearchResponse {
             synchronized(calls) { calls += Triple(query, source, page) }
             return searchHandler(query, source, page, onEarly)
+        }
+
+        override suspend fun vibeSearch(query: String, limit: Int): PulseVibePage {
+            synchronized(vibeCalls) { vibeCalls += query to limit }
+            return vibeResult(query, limit)
         }
 
         override fun prefetch(query: String) {
@@ -435,6 +442,64 @@ class SearchWiringBehaviorTest {
         composeRule.runOnIdle { show = false }
         composeRule.waitForIdle()
         assertTrue("unmount must cancel active search", backend.cancelActiveCount > 0)
+    }
+
+    @Test
+    fun pulseAppVibeModeRoutesThroughVibeSearchRendersIntentChipsAndSkipsKeywordPrefetch() {
+        val row = testTrack("vibe-row-1", title = "Vibe Anthem", artist = "Arijit Singh")
+        val backend = FakeBackend { _, _, _, _ ->
+            PulseSearchResponse(PulseSearchPage(sigState = "hit"))
+        }.apply {
+            vibeResult = { _, _ ->
+                PulseVibePage(
+                    tracks = listOf(row),
+                    chips = listOf("happy", "hindi", "More like kun faya kun"),
+                )
+            }
+        }
+        setApp(backend)
+        openSearch()
+        composeRule.onNodeWithText("VIBE").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag(PulseTestTags.SEARCH_INPUT)
+            .performTextInput("arijit singh happy hindi songs")
+        // Past the 120ms keyword typeahead window but before the 700ms search
+        // debounce: VIBE must not fire prefetch or render the suggestion rail.
+        composeRule.mainClock.advanceTimeBy(300L)
+        composeRule.waitForIdle()
+        assertTrue(
+            "VIBE must suppress keyword catalog prefetch",
+            synchronized(backend.prefetched) { backend.prefetched }.isEmpty(),
+        )
+        composeRule.onNodeWithTag(PulseTestTags.SEARCH_SUGGEST_RAIL).assertDoesNotExist()
+
+        awaitCondition {
+            synchronized(backend.vibeCalls) { backend.vibeCalls }.isNotEmpty()
+        }
+        awaitCondition {
+            runCatching {
+                composeRule.onNodeWithText("VIBE ANTHEM").assertExists()
+                composeRule.onNodeWithText("HAPPY").assertExists()
+            }.isSuccess
+        }
+        assertEquals(
+            listOf("arijit singh happy hindi songs" to 25),
+            synchronized(backend.vibeCalls) { backend.vibeCalls.toList() },
+        )
+        assertEquals(
+            "VIBE must never invoke the keyword search pipeline",
+            emptyList<Triple<String, SearchSource, Int>>(),
+            synchronized(backend.calls) { backend.calls.toList() },
+        )
+        composeRule.onNodeWithTag(PulseTestTags.SEARCH_VIBE_CHIPS).assertExists()
+        composeRule.onNodeWithText("HAPPY").assertExists()
+        composeRule.onNodeWithText("HINDI").assertExists()
+        composeRule.onNodeWithText("MORE LIKE KUN FAYA KUN").assertExists()
+        composeRule.onNodeWithTag(PulseTestTags.SEARCH_TOP_RESULT).assertExists()
+        assertTrue(
+            "VIBE must keep keyword prefetch cold",
+            synchronized(backend.prefetched) { backend.prefetched }.isEmpty(),
+        )
     }
 
     @Test
