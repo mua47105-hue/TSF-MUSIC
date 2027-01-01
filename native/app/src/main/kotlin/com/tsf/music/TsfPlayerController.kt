@@ -56,6 +56,9 @@ class TsfPlayerController(
     private var latestDuration = audio.durationMs.value
     private var sleepState = sleep.getSleepTimerState()
     private var focusState = focus.getFocusState()
+    private var surpriseBusy = false
+    private var surpriseNotice: String? = null
+    private var surpriseNoticeSeq = 0L
     private val autoplayOverride = MutableStateFlow<Boolean?>(null)
     private val unsubscribers = mutableListOf<() -> Unit>()
 
@@ -116,6 +119,9 @@ class TsfPlayerController(
             focusFading = focusState.fading,
             playbackRate = rate.currentRate,
             crossfadeSeconds = crossfade.seconds,
+            surpriseBusy = surpriseBusy,
+            surpriseNotice = surpriseNotice,
+            surpriseNoticeSeq = surpriseNoticeSeq,
         )
     }
 
@@ -255,18 +261,46 @@ class TsfPlayerController(
         launchAudio("vibeSort") { audio.optimizeQueueByVibe() }
     }
 
+    private fun emitSurpriseNotice(message: String) {
+        surpriseNotice = message
+        surpriseNoticeSeq += 1
+        publish()
+    }
+
     /**
-     * Surprise me: one exploration pick outside the top genres, queued next
-     * and jumped to immediately so the surface reacts honestly even when the
-     * facade returns nothing (no fake pick).
+     * #120 Surprise me: one exploration pick outside the top genres, queued
+     * next and jumped to immediately. Mirrors TS `surpriseBusy` latch and the
+     * exact null/error toast copy instead of silently doing nothing.
      */
     override fun surpriseMe() {
-        val actions = vibeActions ?: return
-        launchAudio("surprise") {
-            val s = audio.state.value
-            val pick = actions.surprisePick(s.queue.map { it.id })
-            if (pick != null && audio.playNext(pick)) {
-                audio.next()
+        if (surpriseBusy) return
+        val actions = vibeActions
+        if (actions == null) {
+            emitSurpriseNotice("THE SURPRISE GOT AWAY — TRY AGAIN")
+            return
+        }
+        surpriseBusy = true
+        publish()
+        scope.launch {
+            try {
+                val s = audio.state.value
+                val pick = actions.surprisePick(s.queue.map { it.id })
+                if (pick == null) {
+                    emitSurpriseNotice("NO SURPRISE FOUND — PLAY MORE MUSIC FIRST")
+                } else if (!audio.playNext(pick)) {
+                    emitSurpriseNotice("THE SURPRISE GOT AWAY — TRY AGAIN")
+                } else {
+                    audio.next()
+                    emitSurpriseNotice("Playing a surprise pick — see if it sticks")
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                NetworkRuntime.bestEffortFailure("app.player.surprise", t)
+                emitSurpriseNotice("THE SURPRISE GOT AWAY — TRY AGAIN")
+            } finally {
+                surpriseBusy = false
+                publish()
             }
         }
     }

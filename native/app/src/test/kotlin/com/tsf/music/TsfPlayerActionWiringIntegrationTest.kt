@@ -166,6 +166,38 @@ class TsfPlayerActionWiringIntegrationTest {
     }
 
     @Test
+    fun shippedPlayerHidesSurpriseMeWhileKillSwitchIsOn() {
+        val app = RuntimeEnvironment.getApplication()
+        val runtime = TsfContainer.init(app)
+        markOverlaysDone(runtime)
+        installLyricsStub()
+        runBlocking { runtime.mindbeat.mindbeat.setDisabled(true) }
+        val track = track()
+        val fake = RecordingController(
+            PlayerUiState(
+                queue = listOf(track),
+                active = track,
+                isPlaying = true,
+                positionMs = 1200L,
+                durationMs = (track.duration * 1000.0).toLong(),
+            ),
+        )
+        compose.setContent { TsfApp(controllerOverride = fake) }
+        awaitCondition {
+            runCatching { compose.onNodeWithTag("mini-player").assertExists() }.isSuccess
+        }
+        compose.onNodeWithTag("mini-player").performClick()
+        awaitCondition {
+            runCatching { compose.onNodeWithTag("player-content").assertExists() }.isSuccess
+        }
+        compose.onNodeWithTag(PulseTestTags.PLAYER_QUEUE_BTN).performClick()
+        awaitCondition {
+            runCatching { compose.onNodeWithTag("queue-sheet").assertExists() }.isSuccess
+        }
+        compose.onNodeWithTag(PulseTestTags.SURPRISE_ME_BTN).assertDoesNotExist()
+    }
+
+    @Test
     fun shippedPlayerNotForMeActionRecordsEventMutesTrackAndRebuildsProfile() {
         val track = track()
         val runtime = mountPlayer(track)

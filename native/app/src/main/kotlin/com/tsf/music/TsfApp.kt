@@ -761,6 +761,10 @@ fun TsfApp(
                     returnScreen = TsfScreen.CORE
                     screen = TsfScreen.GENRE
                 },
+                // #120/F24: live kill-switch state hides Surprise Me and
+                // refreshes from the persisted MINDBEAT toggle on queue open.
+                intelOff = tasteState.recsOff,
+                intelOffProvider = { runtime.mindbeat.mindbeat.recsDisabled() },
             )
 
             TsfScreen.WIRE -> wireScreen()

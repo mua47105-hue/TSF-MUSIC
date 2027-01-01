@@ -77,6 +77,12 @@ data class PlayerUiState(
     val focusFading: Boolean = false,
     val playbackRate: Double = 1.0,
     val crossfadeSeconds: Int = 0,
+    /** #120: Surprise Me in-flight latch (disables double taps / shows PICKING…). */
+    val surpriseBusy: Boolean = false,
+    /** #120: latest one-shot Surprise Me feedback copy for the toast host. */
+    val surpriseNotice: String? = null,
+    /** #120: monotonically increasing event id so identical notices re-toast. */
+    val surpriseNoticeSeq: Long = 0L,
 ) {
     /** F24 compatibility projection: the dot shows only for repeat-one (`TRACK`). */
     val repeatOne: Boolean get() = repeatMode.isRepeatOne

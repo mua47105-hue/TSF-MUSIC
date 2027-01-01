@@ -3,9 +3,11 @@ package com.tsf.music
 import android.os.Looper
 import com.tsf.music.core.model.Track
 import com.tsf.music.core.model.TrackSource
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -84,10 +86,13 @@ class TsfVibeActionsTest {
     private class FakeVibe(
         private val shiftPicks: List<Track>,
         private val surprise: Track?,
+        private val surpriseError: Throwable? = null,
+        private val surpriseGate: CompletableDeferred<Unit>? = null,
     ) : TsfVibeActions {
         val shiftSeeds = ArrayList<Track?>()
         val shiftExcludes = ArrayList<Set<String>>()
         val surpriseExcludes = ArrayList<List<String>>()
+        var surpriseCalls = 0
         var energyCalls = 0
 
         override suspend fun vibeShift(seed: Track?, excludeIds: Set<String>): List<Track> {
@@ -97,7 +102,10 @@ class TsfVibeActionsTest {
         }
 
         override suspend fun surprisePick(excludeIds: List<String>): Track? {
+            surpriseCalls += 1
             surpriseExcludes.add(excludeIds)
+            surpriseGate?.await()
+            surpriseError?.let { throw it }
             return surprise
         }
 
@@ -160,6 +168,83 @@ class TsfVibeActionsTest {
 
         assertEquals(listOf("a", "b", "c"), fake.surpriseExcludes.single())
         assertEquals("s1", graph.audio.state.value.active?.id)
+    }
+
+    @Test
+    fun surpriseMeNullPickShowsHonestNoSurpriseToastAndClearsBusy() {
+        val fake = FakeVibe(emptyList(), surprise = null)
+        val graph = TsfAudioGraph.build(
+            app = app,
+            store = TsfContainer.get().store,
+            haptics = TsfContainer.get().haptics,
+            vibeActions = fake,
+        )
+        awaitBoot(graph)
+        runBlocking {
+            graph.engine.setQueue(listOf(queueTrack("a"), queueTrack("b")), 0)
+            graph.audio.refreshQueue()
+        }
+
+        graph.player.surpriseMe()
+        awaitMain { graph.player.state.value.surpriseNoticeSeq == 1L }
+
+        assertFalse(graph.player.state.value.surpriseBusy)
+        assertEquals(
+            "NO SURPRISE FOUND — PLAY MORE MUSIC FIRST",
+            graph.player.state.value.surpriseNotice,
+        )
+        assertEquals(0, graph.audio.state.value.queue.count { it.id !in setOf("a", "b") })
+    }
+
+    @Test
+    fun surpriseMeFailureShowsTryAgainToast() {
+        val fake = FakeVibe(emptyList(), surprise = null, surpriseError = RuntimeException("boom"))
+        val graph = TsfAudioGraph.build(
+            app = app,
+            store = TsfContainer.get().store,
+            haptics = TsfContainer.get().haptics,
+            vibeActions = fake,
+        )
+        awaitBoot(graph)
+        graph.player.surpriseMe()
+        awaitMain { graph.player.state.value.surpriseNoticeSeq == 1L }
+
+        assertFalse(graph.player.state.value.surpriseBusy)
+        assertEquals(
+            "THE SURPRISE GOT AWAY — TRY AGAIN",
+            graph.player.state.value.surpriseNotice,
+        )
+    }
+
+    @Test
+    fun surpriseMeLatchBlocksSecondTapAndReportsSuccess() {
+        val gate = CompletableDeferred<Unit>()
+        val surprise = queueTrack("s1")
+        val fake = FakeVibe(emptyList(), surprise = surprise, surpriseGate = gate)
+        val graph = TsfAudioGraph.build(
+            app = app,
+            store = TsfContainer.get().store,
+            haptics = TsfContainer.get().haptics,
+            vibeActions = fake,
+        )
+        awaitBoot(graph)
+        runBlocking {
+            graph.engine.setQueue(listOf(queueTrack("a"), queueTrack("b"), queueTrack("c")), 0)
+            graph.audio.refreshQueue()
+        }
+
+        graph.player.surpriseMe()
+        assertTrue(graph.player.state.value.surpriseBusy)
+        graph.player.surpriseMe()
+        gate.complete(Unit)
+        awaitMain { !graph.player.state.value.surpriseBusy && graph.audio.state.value.active?.id == "s1" }
+
+        assertEquals(1, fake.surpriseCalls)
+        assertEquals("s1", graph.audio.state.value.active?.id)
+        assertEquals(
+            "Playing a surprise pick — see if it sticks",
+            graph.player.state.value.surpriseNotice,
+        )
     }
 
     @Test

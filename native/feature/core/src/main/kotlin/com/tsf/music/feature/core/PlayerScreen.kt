@@ -145,6 +145,8 @@ fun PlayerScreen(
     dataSaver: Boolean = false,
     reduceMotion: Boolean = false,
     intelOff: Boolean = false,
+    /** #120: invoked when the queue sheet opens to refresh live kill-switch state. */
+    onQueueSheetOpen: () -> Unit = {},
     lyricsExcerpt: String? = null,
     syncedLines: List<LrcLine> = emptyList(),
     lyricMiss: Boolean = false,
@@ -278,6 +280,12 @@ fun PlayerScreen(
 
     fun notify(message: String) {
         toast = message
+    }
+    // #120: surface one-shot controller notices (Surprise Me null/error/success)
+    // through the same local toast host used by other Player feedback.
+    LaunchedEffect(state.surpriseNoticeSeq) {
+        val notice = state.surpriseNotice
+        if (state.surpriseNoticeSeq > 0L && !notice.isNullOrBlank()) notify(notice)
     }
 
     fun startShare() {
@@ -570,7 +578,10 @@ fun PlayerScreen(
                         )
                     }
                     Brutal(
-                        onClick = { showQueue = true },
+                        onClick = {
+                            onQueueSheetOpen()
+                            showQueue = true
+                        },
                         shadow = 0.dp,
                         pressOffset = 1.dp,
                         modifier = Modifier
@@ -1729,6 +1740,7 @@ private fun QueueSheetOverlay(
             if (!intelOff) {
                 Brutal(
                     onClick = onSurpriseMe,
+                    enabled = !state.surpriseBusy,
                     shadow = 2.dp,
                     modifier = Modifier
                         .padding(top = 8.dp)
@@ -1737,7 +1749,13 @@ private fun QueueSheetOverlay(
                         .testTag(PulseTestTags.SURPRISE_ME_BTN)
                         .padding(horizontal = 10.dp, vertical = 7.dp),
                 ) {
-                    MonoText(text = "✨ SURPRISE ME", size = 9.sp, bold = true, color = PulseColors.ink, letterSpacing = 1.6.sp)
+                    MonoText(
+                        text = if (state.surpriseBusy) "PICKING…" else "✨ SURPRISE ME",
+                        size = 9.sp,
+                        bold = true,
+                        color = PulseColors.ink,
+                        letterSpacing = 1.6.sp,
+                    )
                 }
             }
             Brutal(

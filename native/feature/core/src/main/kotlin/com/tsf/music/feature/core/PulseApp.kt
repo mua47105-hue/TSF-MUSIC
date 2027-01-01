@@ -582,12 +582,25 @@ fun PulseApp(
      * lifetime, no hardware vibration) for previews and standalone tests.
      */
     haptics: PulseHapticsHost? = null,
+    /**
+     * #120/F24: live MINDBEAT kill-switch state. True hides the Surprise Me
+     * intelligence control from the player queue sheet.
+     */
+    intelOff: Boolean = false,
+    /**
+     * #120: optional host seam re-read when the queue sheet opens so the
+     * control reflects the persisted kill switch even if the host value is
+     * momentarily stale.
+     */
+    intelOffProvider: (() -> Boolean)? = null,
 ) {
     val fallbackController = remember { InMemoryPlayerController() }
     val playerController = controller ?: fallbackController
     val fallbackHaptics = remember { InMemoryPulseHapticsHost() }
     val hapticsHost = haptics ?: fallbackHaptics
     val uiState by playerController.state.collectAsState()
+    var liveIntelOff by remember { mutableStateOf(intelOff) }
+    LaunchedEffect(intelOff) { liveIntelOff = intelOff }
     val appRepository = remember(repository) { repository ?: DemoPulseAppRepository() }
     var shellSnapshot by remember(appRepository) { mutableStateOf(appRepository.snapshot()) }
     var tab by remember { mutableStateOf(PulseTab.HOME) }
@@ -1396,6 +1409,10 @@ fun PulseApp(
                             lyricsExcerpt = activeShown?.lyricsSnippet,
                             lyricMiss = activeShown?.hasLyrics == false,
                             syncedLines = activeSyncedLines,
+                            intelOff = liveIntelOff,
+                            onQueueSheetOpen = {
+                                liveIntelOff = intelOffProvider?.invoke() ?: intelOff
+                            },
                             memories = activeMemories,
                             bookmarksSec = activeBookmarks,
                             vibeLabel = PlayerVibeSpec.label(playerVibe.vibe),
