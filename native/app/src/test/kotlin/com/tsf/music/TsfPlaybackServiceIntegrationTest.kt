@@ -2,6 +2,7 @@ package com.tsf.music
 
 import android.content.ComponentName
 import android.content.Intent
+import android.os.Looper
 import com.tsf.music.core.audio.PlaybackEngineGraph
 import com.tsf.music.core.audio.PlaybackService
 import com.tsf.music.core.model.Track
@@ -59,6 +60,21 @@ class TsfPlaybackServiceIntegrationTest {
         streamUrl = "https://example.test/audio/$id.m4a",
     )
 
+    private fun privateField(target: Any, name: String): Any {
+        val field = target.javaClass.getDeclaredField(name)
+        field.isAccessible = true
+        return field.get(target)!!
+    }
+
+    private fun awaitMain(timeoutMs: Long = 5_000L, condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (!condition() && System.currentTimeMillis() < deadline) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(10L)
+        }
+        assertTrue("condition not met within ${timeoutMs}ms", condition())
+    }
+
     @Test
     fun serviceStartsAndAdoptsTheSharedEngineWithMediaSessionAndEventHub() {
         // The shipped app graph creates the process-shared engine first.
@@ -81,8 +97,11 @@ class TsfPlaybackServiceIntegrationTest {
 
         // Starting the real service adopts the SAME engine (no second
         // ExoPlayer stack) and installs the service-side logic handlers.
+        val sharedStack = PlaybackEngineGraph.volumeStack
+        assertNotNull("app graph must create the shared volume stack", sharedStack)
         val service = Robolectric.buildService(PlaybackService::class.java).create().get()
         assertSame("service must adopt the app graph's shared engine", appEngine, PlaybackEngineGraph.engine)
+        assertSame("service must adopt the app graph's shared volume stack", sharedStack, PlaybackEngineGraph.volumeStack)
         assertSame(service, PlaybackEngineGraph.service)
         assertTrue(
             "service logic handlers must join the shared event hub",
@@ -243,5 +262,47 @@ class TsfPlaybackServiceIntegrationTest {
         // The app graph still owns the engine after the service idles out.
         assertSame(appEngine, PlaybackEngineGraph.engine)
         assertNull("service instance cleared on destroy", PlaybackEngineGraph.service)
+    }
+
+    @Test
+    fun appGraphAndServiceShareOneVolumeStackWithLiveCrossfadeAndSmartVolume() {
+        // Service-first boot: the service creates the shared stack, then the
+        // app graph must adopt exactly those instances instead of building a
+        // second VolumeBus/SmartVolume/Crossfade stack over the same engine.
+        val service = Robolectric.buildService(PlaybackService::class.java).create().get()
+        val serviceEngine = PlaybackEngineGraph.engine!!
+        val stack = requireNotNull(PlaybackEngineGraph.volumeStack)
+        val logic = privateField(service, "logic")
+        assertSame("service logic must use the shared volume bus", stack.bus, privateField(logic, "bus"))
+        assertSame("service logic must use the shared smart volume", stack.smartVolume, privateField(logic, "smartVolume"))
+        assertSame("service logic must use the shared crossfade", stack.crossfade, privateField(logic, "crossfade"))
+
+        val graph = TsfContainer.audioGraph()
+        assertSame(serviceEngine, graph.engine)
+        assertSame("app graph must adopt the service's shared volume stack", stack, PlaybackEngineGraph.volumeStack)
+        assertSame(stack.bus, graph.bus)
+
+        // Live UI crossfade setting mutates the same CrossfadeEngine the
+        // service tick reads (previously it mutated an unticked app copy).
+        graph.player.setCrossfadeSeconds(7)
+        awaitMain { stack.crossfade.seconds == 7 }
+        assertEquals(7, stack.crossfade.seconds)
+
+        // Live Smart Volume toggle reaches the shared controller both sides use.
+        graph.player.setSmartVolume(false)
+        awaitMain { !stack.smartVolume.isActive }
+        assertFalse(stack.smartVolume.isActive)
+        graph.player.setSmartVolume(true)
+        awaitMain { stack.smartVolume.isActive }
+        assertTrue(stack.smartVolume.isActive)
+
+        // One bus: smart volume multiplier and crossfade fade compose into a
+        // single written engine volume (D25).
+        val multiplier = stack.smartVolume.applyForTrack(1.0)
+        stack.crossfade.tick(68.0, 70.0)
+        val fade = stack.crossfade.fadeFactor(68.0, 70.0)
+        assertTrue("crossfade tick must produce a fading factor", fade < 1.0)
+        assertEquals(multiplier * fade, stack.bus.lastWrittenVolume, 1e-9)
+        service.onDestroy()
     }
 }

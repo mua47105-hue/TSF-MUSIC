@@ -53,11 +53,66 @@ object PlaybackEngineGraph {
         }
     }
 
+    /**
+     * #147 — one volume stack per process engine. The app graph, the
+     * background service, sleep/focus fades and crossfade must all report
+     * through this single [VolumeBus] so the engine receives one composed
+     * `smartVolume × replayGain × activeFade` value (D25), with live
+     * [SmartVolumeController] and [CrossfadeEngine] state shared both ways.
+     */
+    class SharedVolumeStack(
+        val bus: VolumeBus,
+        val smartVolume: SmartVolumeController,
+        val crossfade: CrossfadeEngine,
+    )
+
     @Volatile
     private var engineField: Media3PlaybackEngine? = null
 
     @Volatile
     private var hubField: EngineEventHub? = null
+
+    @Volatile
+    private var volumeStackField: SharedVolumeStack? = null
+
+    @Volatile
+    private var volumeStackEngine: Media3PlaybackEngine? = null
+
+    /** The one process-wide volume stack, or null before the first owner builds it. */
+    val volumeStack: SharedVolumeStack? get() = volumeStackField
+
+    /**
+     * Returns the one shared volume stack bound to [engine], creating it on
+     * first use from the caller's persistence seam. Both [TsfAudioGraph] and
+     * [PlaybackService] acquire the same engine first, so they converge on
+     * the same bus/smart-volume/crossfade instances regardless of boot order.
+     */
+    @Synchronized
+    fun acquireVolumeStack(
+        engine: Media3PlaybackEngine,
+        getSmartVolume: suspend () -> Boolean?,
+        persistSmartVolume: suspend (Boolean) -> Unit,
+        persistCrossfade: suspend (Int) -> Unit,
+    ): SharedVolumeStack {
+        val current = volumeStackField
+        if (current != null && volumeStackEngine === engine) return current
+        val bus = VolumeBus { volume -> engine.applyBusVolume(volume) }
+        val stack = SharedVolumeStack(
+            bus = bus,
+            smartVolume = SmartVolumeController(
+                bus = bus,
+                getPersisted = getSmartVolume,
+                persist = persistSmartVolume,
+            ),
+            crossfade = CrossfadeEngine(
+                bus = bus,
+                persist = persistCrossfade,
+            ),
+        )
+        volumeStackEngine = engine
+        volumeStackField = stack
+        return stack
+    }
 
     /** Live service instance when the MediaSessionService has been started (#37). */
     @Volatile
@@ -93,8 +148,13 @@ object PlaybackEngineGraph {
     fun acquireEngine(context: Context): Media3PlaybackEngine {
         engineField?.takeIf { !it.released }?.let { return it }
         engineField?.takeIf { it.released }?.let { stale ->
-            // A released engine cannot serve events anymore; drop its hub.
+            // A released engine cannot serve events anymore; drop its hub
+            // and its volume stack so the replacement gets a fresh bus.
             if (hubField != null && engineField === stale) hubField = null
+            if (volumeStackEngine === stale) {
+                volumeStackField = null
+                volumeStackEngine = null
+            }
             engineField = null
         }
         val hub = EngineEventHub()
@@ -127,6 +187,10 @@ object PlaybackEngineGraph {
         if ((hubField?.size() ?: 0) > 0) return
         engineField = null
         hubField = null
+        if (volumeStackEngine === engine) {
+            volumeStackField = null
+            volumeStackEngine = null
+        }
         service = null
         engine.release()
     }
@@ -143,6 +207,8 @@ object PlaybackEngineGraph {
     fun resetForTests() {
         engineField = null
         hubField = null
+        volumeStackField = null
+        volumeStackEngine = null
         service = null
         currentAppState = "active"
     }

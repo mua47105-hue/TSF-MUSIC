@@ -6,7 +6,6 @@ import android.os.Build
 import android.widget.Toast
 import androidx.media3.common.PlaybackException
 import com.tsf.music.core.audio.ControllerPlatform
-import com.tsf.music.core.audio.CrossfadeEngine
 import com.tsf.music.core.audio.FocusMode
 import com.tsf.music.core.audio.HttpImagePrefetcher
 import com.tsf.music.core.audio.HttpRangeFetcher
@@ -30,7 +29,6 @@ import com.tsf.music.core.audio.QueuePersistenceDeps
 import com.tsf.music.core.audio.QueueSaver
 import com.tsf.music.core.audio.RawKeyValueStore
 import com.tsf.music.core.audio.SleepTimer
-import com.tsf.music.core.audio.SmartVolumeController
 import com.tsf.music.core.audio.VolumeBus
 import com.tsf.music.core.audio.freshNetworkKind
 import com.tsf.music.core.audio.networkPrewarmResolver
@@ -223,18 +221,20 @@ class TsfAudioGraph(
                 prefetcher = HttpImagePrefetcher,
                 scope = prewarmScope,
             )
-            val bus = VolumeBus { volume -> engine.applyBusVolume(volume) }
-            val smartVolume = SmartVolumeController(
-                bus = bus,
-                getPersisted = { withContext(Dispatchers.IO) { store.getSmartVolume() } },
-                persist = { on -> withContext(Dispatchers.IO) { store.setSmartVolume(on) } },
-            )
-            val crossfade = CrossfadeEngine(
-                bus = bus,
-                persist = { seconds ->
+            // #147: adopt the process-wide shared volume stack so the app
+            // graph and PlaybackService share one VolumeBus/SmartVolume/
+            // CrossfadeEngine over the shared engine (D25 single writer).
+            val stack = PlaybackEngineGraph.acquireVolumeStack(
+                engine = engine,
+                getSmartVolume = { withContext(Dispatchers.IO) { store.getSmartVolume() } },
+                persistSmartVolume = { on -> withContext(Dispatchers.IO) { store.setSmartVolume(on) } },
+                persistCrossfade = { seconds ->
                     withContext(Dispatchers.IO) { store.setCrossfadeSeconds(seconds) }
                 },
             )
+            val bus = stack.bus
+            val smartVolume = stack.smartVolume
+            val crossfade = stack.crossfade
             val rate = PlaybackRateController(
                 store = rawKv,
                 applyRate = { r -> engine.setRate(r) },

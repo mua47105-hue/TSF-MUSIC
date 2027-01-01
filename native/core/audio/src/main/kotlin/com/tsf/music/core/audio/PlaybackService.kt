@@ -285,18 +285,20 @@ class PlaybackService : MediaSessionService() {
             prefetcher = HttpImagePrefetcher,
             scope = prewarmScope,
         )
-        bus = VolumeBus { volume -> engine.applyBusVolume(volume) }
-        val smartVolume = SmartVolumeController(
-            bus = bus,
-            getPersisted = {
+        // #147: adopt the process-wide shared volume stack (D25 single
+        // writer). Whichever owner boots first creates it; the other adopts
+        // the same bus/smart-volume/crossfade instances over the shared engine.
+        val stack = PlaybackEngineGraph.acquireVolumeStack(
+            engine = engine,
+            getSmartVolume = {
                 rawKv.getRaw("tsf.smartVolume.v1")?.let { parseStoredBoolean(it, true) }
             },
-            persist = { on -> rawKv.setRaw("tsf.smartVolume.v1", on.toString()) },
+            persistSmartVolume = { on -> rawKv.setRaw("tsf.smartVolume.v1", on.toString()) },
+            persistCrossfade = { seconds -> rawKv.setRaw(CROSSFADE_KEY, seconds.toString()) },
         )
-        val crossfade = CrossfadeEngine(
-            bus = bus,
-            persist = { seconds -> rawKv.setRaw(CROSSFADE_KEY, seconds.toString()) },
-        )
+        bus = stack.bus
+        val smartVolume = stack.smartVolume
+        val crossfade = stack.crossfade
         val rate = PlaybackRateController(
             store = rawKv,
             applyRate = { r -> engine.setRate(r) },
