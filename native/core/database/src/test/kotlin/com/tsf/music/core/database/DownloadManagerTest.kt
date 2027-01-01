@@ -153,4 +153,141 @@ class DownloadManagerTest {
             server.stop(0)
         }
     }
+
+    @Test
+    @DisplayName("#170: fresh download progress starts near zero, increases monotonically, and ends at 1.0")
+    fun p170FreshDownloadReportsMonotonicProgress() {
+        val body = ByteArray(40_000) { (it % 251).toByte() }
+        val server = HttpServer.create(java.net.InetSocketAddress(0), 0)
+        server.createContext("/fresh") { exchange ->
+            exchange.sendResponseHeaders(200, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+        server.start()
+        try {
+            val target = File(dir.toString(), "fresh${Downloads.EXT}")
+            val progress = ArrayList<Float>()
+            val status = OkHttpDownloadHttp().downloadTo(
+                "http://127.0.0.1:${server.address.port}/fresh",
+                target.path,
+                progress::add,
+            )
+            assertEquals(200, status)
+            assertEquals(body.size.toLong(), target.length())
+            assertTrue(progress.isNotEmpty(), "fresh download must report progress")
+            assertTrue(progress.first() <= 16_384f / 40_000f + 1e-4f, "first progress must not jump past the first read")
+            assertEquals(1f, progress.last(), 1e-6f)
+            assertTrue(progress.zipWithNext().all { (a, b) -> b >= a }, "progress must be monotonic")
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    @DisplayName("#170: 206 resume progress counts the retained prefix in numerator and denominator")
+    fun p170ResumeProgressCountsExistingBytes() {
+        val retained = 5_000
+        val body = ByteArray(40_000) { (it % 241).toByte() }
+        val server = HttpServer.create(java.net.InetSocketAddress(0), 0)
+        server.createContext("/resume") { exchange ->
+            exchange.responseHeaders.set("Content-Range", "bytes $retained-${retained + body.size - 1}/${retained + body.size}")
+            exchange.sendResponseHeaders(206, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+        server.start()
+        try {
+            val target = File(dir.toString(), "resume${Downloads.EXT}")
+            target.writeBytes(ByteArray(retained) { 7 })
+            val progress = ArrayList<Float>()
+            val status = OkHttpDownloadHttp().downloadTo(
+                "http://127.0.0.1:${server.address.port}/resume",
+                target.path,
+                progress::add,
+            )
+            assertEquals(206, status)
+            assertEquals((retained + body.size).toLong(), target.length())
+            assertTrue(progress.isNotEmpty())
+            assertTrue(progress.first() > retained / (retained + body.size).toFloat(), "resume progress starts above the retained prefix")
+            assertEquals(1f, progress.last(), 1e-6f)
+            assertTrue(progress.zipWithNext().all { (a, b) -> b >= a })
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    @DisplayName("#170: 200 restart after a large partial file resets progress to the new body, not the discarded bytes")
+    fun p170RestartAfterPartialResetsProgressDenominator() {
+        val discarded = 200_000
+        val body = ByteArray(40_000) { (it % 239).toByte() }
+        val server = HttpServer.create(java.net.InetSocketAddress(0), 0)
+        server.createContext("/restart") { exchange ->
+            // Ignore Range: always reply 200 with the full body.
+            exchange.sendResponseHeaders(200, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+        server.start()
+        try {
+            val target = File(dir.toString(), "restart${Downloads.EXT}")
+            target.writeBytes(ByteArray(discarded) { 9 })
+            val progress = ArrayList<Float>()
+            val status = OkHttpDownloadHttp().downloadTo(
+                "http://127.0.0.1:${server.address.port}/restart",
+                target.path,
+                progress::add,
+            )
+            assertEquals(200, status)
+            assertEquals(body.size.toLong(), target.length())
+            assertTrue(progress.isNotEmpty())
+            assertEquals(1f, progress.last(), 1e-6f)
+            assertTrue(
+                progress.dropLast(1).all { it < 0.82f },
+                "discarded partial bytes must not inflate restart progress: $progress",
+            )
+            assertTrue(progress.zipWithNext().all { (a, b) -> b >= a })
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    @DisplayName("#170: unknown Content-Length skips progress instead of emitting misleading 100%")
+    fun p170UnknownContentLengthSkipsProgress() {
+        val body = ByteArray(30_000) { (it % 233).toByte() }
+        val server = HttpServer.create(java.net.InetSocketAddress(0), 0)
+        server.createContext("/chunked") { exchange ->
+            // Response length 0 selects chunked transfer encoding (Content-Length unknown).
+            exchange.sendResponseHeaders(200, 0)
+            exchange.responseBody.use { it.write(body) }
+        }
+        server.createContext("/chunked-resume") { exchange ->
+            exchange.responseHeaders.set("Content-Range", "bytes 3-${3 + body.size - 1}/${3 + body.size}")
+            exchange.sendResponseHeaders(206, 0)
+            exchange.responseBody.use { it.write(body) }
+        }
+        server.start()
+        try {
+            val http = OkHttpDownloadHttp()
+            val freshTarget = File(dir.toString(), "chunked${Downloads.EXT}")
+            val freshProgress = ArrayList<Float>()
+            assertEquals(
+                200,
+                http.downloadTo("http://127.0.0.1:${server.address.port}/chunked", freshTarget.path, freshProgress::add),
+            )
+            assertEquals(body.size.toLong(), freshTarget.length())
+            assertTrue(freshProgress.isEmpty(), "unknown length must not fabricate progress: $freshProgress")
+
+            val resumeTarget = File(dir.toString(), "chunked-resume${Downloads.EXT}")
+            resumeTarget.writeBytes("abc".toByteArray())
+            val resumeProgress = ArrayList<Float>()
+            assertEquals(
+                206,
+                http.downloadTo("http://127.0.0.1:${server.address.port}/chunked-resume", resumeTarget.path, resumeProgress::add),
+            )
+            assertEquals((3 + body.size).toLong(), resumeTarget.length())
+            assertTrue(resumeProgress.isEmpty(), "unknown resume length must not clamp to 1.0: $resumeProgress")
+        } finally {
+            server.stop(0)
+        }
+    }
 }

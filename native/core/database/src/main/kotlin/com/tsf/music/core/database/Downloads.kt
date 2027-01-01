@@ -54,11 +54,20 @@ class OkHttpDownloadHttp : DownloadHttp {
             val append = existing > 0L && status == 206
             if (status != 200 && !append) return status
             val body = response.body
-            val total = existing + body.contentLength().coerceAtLeast(0L)
+            val contentLength = body.contentLength()
+            // #170: on a 200 restart the partial file is truncated, so the
+            // transfer and denominator both start from zero; only a 206 append
+            // counts the retained prefix. Unknown length (-1) means no honest
+            // total, so skip progress instead of coercing -1 to zero.
+            val total: Long = when {
+                contentLength < 0L -> -1L
+                append -> existing + contentLength
+                else -> contentLength
+            }
             FileOutputStream(file, append).use { out ->
                 val source = body.byteStream()
                 val buffer = ByteArray(16 * 1024)
-                var written = existing
+                var written = if (append) existing else 0L
                 while (true) {
                     val read = source.read(buffer)
                     if (read < 0) break
