@@ -336,6 +336,9 @@ class Media3PlaybackEngine(
                 isPlaying = false,
             )
             publish()
+            // #152: removing the last row changes active → null through the
+            // same active-track transition contract as other switches.
+            if (wasActive) events?.onActiveTrackChanged(null)
             return@onMain true
         }
         if (wasActive) {
@@ -346,6 +349,10 @@ class Media3PlaybackEngine(
             activeIndex -= 1
         }
         publishQueueState()
+        // #152: removing the active row switches playback to the next row;
+        // emit its active-track transition so listeners/transitions instrument
+        // the new track (finished/started, DSP, recents, prewarm).
+        if (wasActive) events?.onActiveTrackChanged(queue.getOrNull(activeIndex))
         true
     }
 

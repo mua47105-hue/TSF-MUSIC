@@ -174,6 +174,9 @@ class PlaybackController(
             val engineQueue = engine.getQueue()
             if (engineQueue.isNotEmpty()) {
                 val active = engine.getActiveTrack()
+                // #168: D3 engine-first boot must preserve the surviving
+                // queue as the canonical shuffle-OFF order.
+                originalQueue = engineQueue.filter { !it.isRecommended }
                 _state.value = _state.value.copy(
                     queue = engineQueue,
                     active = active,
@@ -249,7 +252,9 @@ class PlaybackController(
                 optimistic = if (active != null) _state.value.optimistic?.takeIf { it.id != active.id } else _state.value.optimistic,
             )
             _state.value = next
-            if (instrument && active != null) handleActiveTrack(active, q)
+            if (instrument) {
+                if (active != null) handleActiveTrack(active, q) else finalizeActiveListen()
+            }
             maybeSaveQueue()
         } catch (t: Throwable) {
             rethrowCancellation(t)
@@ -370,7 +375,9 @@ class PlaybackController(
             _state.value = _state.value.copy(optimistic = null)
             return 0
         }
-        originalQueue = sourceTracks.filter { t -> mapped.any { it.id == t.id } }
+        // #168: canonical shuffle-OFF order contains only non-recommended
+        // base rows; injected smart-shuffle picks are layered on top.
+        originalQueue = sourceTracks.filter { t -> !t.isRecommended && mapped.any { it.id == t.id } }
         engine.play()
         try {
             rate.reapplyPlaybackRate()
@@ -522,7 +529,9 @@ class PlaybackController(
                 val refs = upcoming.map { SpreadTrackRef(it.id, it.artist, it) }
                 spreadShuffle(refs, seededRandom(seed)).map { it.track }
             } else {
-                originalQueue.filter { it.id != currentId }
+                // #168: defensive fallback if no canonical snapshot exists yet.
+                originalQueue.ifEmpty { q.filter { !it.isRecommended } }
+                    .filter { it.id != currentId }
             }
             prewarm.resetPrewarm()
             val removeIndices = q.indices.filter { it != currentIdx }.sortedDescending()
@@ -610,6 +619,8 @@ class PlaybackController(
                 }
             }
         }
+        // #168: injected recommendations are not canonical base rows, so
+        // originalQueue stays untouched (shuffle OFF must not resurrect them).
         refreshQueue()
     }
 
@@ -700,6 +711,8 @@ class PlaybackController(
             return false
         }
         pinnedIds.add(track.id)
+        // #168: keep the canonical queue in sync with the pinned insert.
+        insertBaseAfterActive(listOf(playable.rows[0].track))
         refreshQueue()
         try {
             mindbeat.queueAdded(track, surfaceRef)
@@ -727,6 +740,9 @@ class PlaybackController(
         }
         val added = engine.addToQueue(playable.rows[0].track, -1)
         if (!added) return false
+        // #168: append non-recommended base rows to the canonical order too.
+        val row = playable.rows[0].track
+        if (!row.isRecommended) originalQueue = originalQueue + row
         refreshQueue()
         platform.toast("Added to queue: ${track.title}")
         return true
@@ -739,8 +755,14 @@ class PlaybackController(
             val idx = q.indexOfFirst { it.id == trackId }
             if (idx >= 0) {
                 val wasRec = q[idx].isRecommended
+                val wasActive = engine.getActiveTrack()?.id == trackId
                 engine.removeAt(idx)
-                refreshQueue()
+                // #168: a manually removed row must not be resurrected by a
+                // later shuffle OFF.
+                originalQueue = originalQueue.filter { it.id != trackId }
+                // #152: removing the active row is an active-track
+                // transition (or final listen when the queue empties).
+                refreshQueue(instrument = wasActive)
                 try {
                     mindbeat.queueRemoved(trackId, wasRec)
                 } catch (t: Throwable) {
@@ -767,10 +789,12 @@ class PlaybackController(
         val currentIdx = engine.getActiveIndex()
         var insertAt = (currentIdx ?: -1) + 1
         var added = 0
+        val insertedBase = mutableListOf<Track>()
         for (row in playable.rows) {
             if (engine.addToQueue(row.track, insertAt)) {
                 insertAt += 1
                 added += 1
+                if (!row.track.isRecommended) insertedBase.add(row.track)
                 try {
                     mindbeat.queueAdded(row.track, surfaceRef)
                 } catch (t: Throwable) {
@@ -779,6 +803,8 @@ class PlaybackController(
                 }
             }
         }
+        // #168: mirror the inserted base rows into the canonical order.
+        insertBaseAfterActive(insertedBase)
         refreshQueue()
         return added
     }
@@ -808,6 +834,8 @@ class PlaybackController(
             for (i in removeIndices) engine.removeAt(i)
             val playable = builder.build(result.order)
             for (row in playable.rows) engine.addToQueue(row.track, -1)
+            // #168: vibe sort establishes a new canonical base order.
+            originalQueue = engine.getQueue().filter { !it.isRecommended }
             refreshQueue()
             return VibeSortOutcome(
                 count = playable.rows.size,
@@ -820,7 +848,50 @@ class PlaybackController(
         }
     }
 
+    /**
+     * #168: inserts base rows into the canonical shuffle-OFF order directly
+     * after the active base row (or before the next base row when the active
+     * row is a smart-shuffle recommendation), matching the live engine queue
+     * so shuffle OFF restores every added/pinned row in order.
+     */
+    private suspend fun insertBaseAfterActive(rows: List<Track>) {
+        val base = rows.filter { !it.isRecommended }
+        if (base.isEmpty()) return
+        val activeId = engine.getActiveTrack()?.id ?: _state.value.active?.id
+        val activeIdx = originalQueue.indexOfFirst { it.id == activeId }
+        val insertAt = if (activeIdx >= 0) {
+            activeIdx + 1
+        } else {
+            val q = engine.getQueue()
+            val liveActiveIdx = q.indexOfFirst { it.id == activeId }
+            val nextBaseId = if (liveActiveIdx >= 0) {
+                q.drop(liveActiveIdx + 1)
+                    .firstOrNull { !it.isRecommended && base.none { b -> b.id == it.id } }
+                    ?.id
+            } else {
+                null
+            }
+            val idx = if (nextBaseId != null) originalQueue.indexOfFirst { it.id == nextBaseId } else -1
+            if (idx >= 0) idx else originalQueue.size
+        }
+        val mutable = originalQueue.toMutableList()
+        mutable.addAll(insertAt, base)
+        originalQueue = mutable
+    }
+
     // ── Track transition instrumentation (D14/D40) ──────────────────────
+    private suspend fun finalizeActiveListen() {
+        if (prevTrackId.isEmpty()) return
+        try {
+            mindbeat.trackFinished(pendingSkip, if (pendingSkip) "skip" else "jump")
+        } catch (t: Throwable) {
+            rethrowCancellation(t)
+        }
+        pendingSkip = false
+        prevTrackId = ""
+        recentPushed = ""
+    }
+
     suspend fun handleActiveTrack(active: Track?, queue: List<Track>? = null) {
         if (active == null || active.id.isEmpty() || active.id == prevTrackId) return
         val q = queue ?: try { engine.getQueue() } catch (t: Throwable) { rethrowCancellation(t); emptyList() }

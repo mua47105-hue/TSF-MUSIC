@@ -139,6 +139,9 @@ class FakePlaybackEngine : PlaybackEngine {
         queue.removeAt(index)
         if (queue.isEmpty()) {
             activeIndex = -1
+            isPlaying = false
+            positionMs = 0L
+            durationMs = 0L
         } else if (index < activeIndex) {
             activeIndex -= 1
         } else if (index == activeIndex) {
