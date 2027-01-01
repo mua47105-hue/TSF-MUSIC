@@ -426,6 +426,12 @@ class Media3PlaybackEngine(
 
     override suspend fun pause() {
         onMain {
+            // #163: an in-flight crossfade may already be playing the
+            // secondary deck. Abort/reset the fade (pausing, stopping and
+            // clearing the secondary + zeroing its ramp gain) before pausing
+            // the active deck so isPlaying=false matches audible output and a
+            // later play() resumes only the active track.
+            resetFadeInternal()
             activePlayer.pause()
             _state.value = _state.value.copy(isPlaying = false)
             publish()
@@ -492,6 +498,9 @@ class Media3PlaybackEngine(
 
     override suspend fun setRepeatMode(mode: RepeatMode) {
         onMain {
+            // #155: cycling to repeat-one mid-fade must disarm the armed
+            // next-row handoff instead of letting it complete on a later tick.
+            if (mode == RepeatMode.TRACK && fadeActive) resetFadeInternal()
             _state.value = _state.value.copy(repeatMode = mode)
             val media3Mode = if (mode == RepeatMode.TRACK) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
             playerA.repeatMode = media3Mode
@@ -557,14 +566,17 @@ class Media3PlaybackEngine(
         if (handlingEnd) return
         handlingEnd = true
         try {
-            if (fadeActive) {
-                completeHandoff()
-                return
-            }
             val mode = _state.value.repeatMode
+            // #155: repeat-one always repeats the active row; a stale fade
+            // (e.g. mode changed at the very end) must never hand off first.
             if (mode == RepeatMode.TRACK) {
+                if (fadeActive) resetFadeInternal()
                 activePlayer.seekTo(0L)
                 activePlayer.play()
+                return
+            }
+            if (fadeActive) {
+                completeHandoff()
                 return
             }
             val next = when {
@@ -597,6 +609,12 @@ class Media3PlaybackEngine(
             val remaining = durationMs - positionMs
             if (durationMs <= 0L || remaining <= 0L) return@runOnMain
             if (remaining > fadeMs) {
+                if (fadeActive) resetFadeInternal()
+                return@runOnMain
+            }
+            // #155: repeat-one repeats the active row (via handleActiveEnded).
+            // Never select/load another queue row into the secondary deck.
+            if (_state.value.repeatMode == RepeatMode.TRACK) {
                 if (fadeActive) resetFadeInternal()
                 return@runOnMain
             }
