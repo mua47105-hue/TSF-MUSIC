@@ -3,6 +3,9 @@ package com.tsf.music
 import android.os.Looper
 import com.tsf.music.core.model.Track
 import com.tsf.music.core.model.TrackSource
+import com.tsf.music.core.network.FetchFn
+import com.tsf.music.core.network.FetchResponse
+import com.tsf.music.core.network.NetworkRuntime
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -40,6 +43,7 @@ class TsfVibeActionsTest {
 
     @After
     fun tearDown() {
+        NetworkRuntime.fetchImpl = null
         TsfContainer.resetForTests()
     }
 
@@ -168,6 +172,46 @@ class TsfVibeActionsTest {
 
         assertEquals(listOf("a", "b", "c"), fake.surpriseExcludes.single())
         assertEquals("s1", graph.audio.state.value.active?.id)
+    }
+
+    @Test
+    fun surpriseMeWithSmartShuffleOnStillLandsOnThePinnedPick() {
+        // #176: even when the active row is a recommended Smart Shuffle row,
+        // Surprise Me must skip onto its pinned playNext pick, not a rewoven rec.
+        NetworkRuntime.fetchImpl = FetchFn { _, _, _ -> FetchResponse(200, """{"results":[]}""") }
+        val surprise = queueTrack("s1")
+        val fake = FakeVibe(emptyList(), surprise = surprise)
+        val graph = TsfAudioGraph.build(
+            app = app,
+            store = TsfContainer.get().store,
+            haptics = TsfContainer.get().haptics,
+            vibeActions = fake,
+        )
+        awaitBoot(graph)
+        val controller = graph.player
+        runBlocking {
+            graph.audio.setSmartShuffle(true)
+            graph.engine.setQueue(
+                listOf(
+                    queueTrack("b0"),
+                    queueTrack("recA").copy(isRecommended = true),
+                    queueTrack("b1"),
+                ),
+                1,
+            )
+            graph.audio.refreshQueue()
+        }
+        assertTrue(graph.audio.state.value.smartShuffle)
+        assertEquals("recA", graph.audio.state.value.active?.id)
+
+        controller.surpriseMe()
+        awaitMain { graph.audio.state.value.active?.id == "s1" }
+
+        assertEquals("s1", graph.audio.state.value.active?.id)
+        assertEquals(
+            listOf("b0", "recA", "s1", "b1"),
+            graph.audio.state.value.queue.map { it.id },
+        )
     }
 
     @Test

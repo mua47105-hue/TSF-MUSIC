@@ -23,6 +23,7 @@ import java.io.File
 import java.net.URLDecoder
 import java.util.Collections
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -268,11 +269,16 @@ class TsfHomeHydrationTest {
         val editorialRaw = runtime.store.getRaw("tsf.homeFeedCache.v1")!!
 
         val albumPages = AtomicInteger(0)
+        val firstAlbumGate = CompletableDeferred<Unit>()
         NetworkRuntime.fetchImpl = FetchFn { url, _, _ ->
             calls += url
             when {
                 url.contains("search.getAlbumResults") -> {
                     val page = albumPages.incrementAndGet()
+                    // #178: hold the first response until the scroll to the
+                    // footer has settled so its layout change cannot interleave
+                    // with scroll settling and trigger a second false→true footer reveal.
+                    if (page == 1) firstAlbumGate.await()
                     if (page <= 8) {
                         val rows = (1..12).joinToString(",") { i ->
                             """{"id":"pager-$page-$i","title":"Pager Album $page $i","image":"https://cdn.test/p.jpg","subtitle":"Album","song_count":"5"}"""
@@ -296,7 +302,13 @@ class TsfHomeHydrationTest {
             runCatching { compose.onNodeWithTag("home-feed").assertExists() }.isSuccess
         }
         compose.onNodeWithTag("home-feed").performScrollToNode(hasTestTag("endless-feed-footer"))
-        awaitCondition("first pager album batch") { albumPages.get() >= 1 }
+        compose.waitForIdle()
+        awaitCondition("first pager album request in flight") { albumPages.get() >= 1 }
+        compose.waitForIdle()
+        firstAlbumGate.complete(Unit)
+        awaitCondition("first pager album batch settled") {
+            runCatching { compose.onNodeWithTag("endless-feed-loading").assertDoesNotExist() }.isSuccess
+        }
         compose.waitForIdle()
         assertEquals("footer staying visible must not chain batches", 1, albumPages.get())
         compose.onNodeWithTag("home-feed").performScrollToNode(hasTestTag("home-refresh"))

@@ -144,12 +144,31 @@ class CrossfadeEngine(
         }
     }
 
-    fun tick(positionSec: Double, durationSec: Double) {
+    /**
+     * Feeds the ramp from a playback progress tick.
+     *
+     * When [applyBusFade] is true (single-deck playback) the fade factor is
+     * written to the [VolumeBus] as [FadeOwner.CROSSFADE]. When a dual-deck
+     * [CrossfadeSurface] owns the equal-power per-deck ramp (D21), callers
+     * pass false: the two deck gains already carry `cos`/`sin`, so also
+     * applying the same `cos` fade on the bus would stack to `cos²`/`cos·sin`
+     * (a −3 dB dip and near-silent incoming deck at handoff, #174). Any
+     * stale bus-owned crossfade fade is released so the bus supplies only
+     * the base `smartVolume × replayGain × sleep/focus` product.
+     */
+    fun tick(positionSec: Double, durationSec: Double, applyBusFade: Boolean = true) {
         if (positionSec < lastPositionSec - CrossfadeTuning.BACK_JUMP_TOLERANCE_SEC) {
             resetRamp()
         }
         lastPositionSec = positionSec
         if (seconds <= 0) return
+        if (!applyBusFade) {
+            if (lastApplied != 1.0) {
+                lastApplied = 1.0
+                bus.clearFadeFactor(FadeOwner.CROSSFADE)
+            }
+            return
+        }
         val f = fadeFactor(positionSec, durationSec)
         if (f == lastApplied) return
         lastApplied = f

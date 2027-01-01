@@ -96,6 +96,16 @@ class AudioDspVisualizerTest {
         assertNull(bus.activeFadeOwner())
         assertEquals(1.0, bus.activeFadeFactor(), 1e-15)
 
+        // #174: dual-deck surfaces suppress the bus fade and release any stale
+        // crossfade fade so the bus carries only the base product.
+        engine.setSeconds(8)
+        engine.tick(96.0, 100.0)
+        assertEquals(FadeOwner.CROSSFADE, bus.activeFadeOwner())
+        engine.tick(96.0, 100.0, applyBusFade = false)
+        assertNull(bus.activeFadeOwner())
+        assertEquals(1.0, bus.activeFadeFactor(), 1e-15)
+        assertEquals(1.0, writes.last(), 1e-15)
+
         engine.loadPersisted("6")
         assertEquals(6, engine.seconds)
         engine.loadPersisted(null)

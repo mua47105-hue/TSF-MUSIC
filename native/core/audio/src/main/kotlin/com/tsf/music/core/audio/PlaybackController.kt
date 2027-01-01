@@ -604,7 +604,15 @@ class PlaybackController(
                 .sortedDescending()
             for (i in removeIdx) engine.removeAt(i)
         }
+        // #176: healing must never insert a recommendation ahead of rows the
+        // user pinned with playNext() (D10). Compute the insertion point on
+        // the post-removal queue and skip the pinned next rows so skipToNext
+        // lands on the pinned row, with fresh recs interleaved after it.
+        val currentQueue = if (healFrom != null) engine.getQueue() else q
         var insertAt = currentIdx + 1
+        while (insertAt < currentQueue.size && currentQueue[insertAt].id in pinnedIds) {
+            insertAt += 1
+        }
         for (rec in recs.take(6)) {
             val playable = try {
                 builder.build(listOf(rec.copy(isRecommended = true)))

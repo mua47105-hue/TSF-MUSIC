@@ -1,13 +1,28 @@
 package com.tsf.music
 
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.os.Looper
+import androidx.media3.common.Player
+import com.tsf.music.core.audio.CROSSFADE_KEY
+import com.tsf.music.core.audio.FadeOwner
 import com.tsf.music.core.audio.PlaybackEngineGraph
 import com.tsf.music.core.audio.PlaybackService
+import com.tsf.music.core.audio.PlaybackServiceLogic
 import com.tsf.music.core.model.Track
 import com.tsf.music.core.model.TrackSource
 import java.io.File
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.pow
+import kotlin.math.sin
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -64,6 +79,12 @@ class TsfPlaybackServiceIntegrationTest {
         val field = target.javaClass.getDeclaredField(name)
         field.isAccessible = true
         return field.get(target)!!
+    }
+
+    private fun privateMethod(target: Any, name: String): java.lang.reflect.Method {
+        val method = target.javaClass.getDeclaredMethod(name)
+        method.isAccessible = true
+        return method
     }
 
     private fun awaitMain(timeoutMs: Long = 5_000L, condition: () -> Boolean) {
@@ -304,5 +325,58 @@ class TsfPlaybackServiceIntegrationTest {
         assertTrue("crossfade tick must produce a fading factor", fade < 1.0)
         assertEquals(multiplier * fade, stack.bus.lastWrittenVolume, 1e-9)
         service.onDestroy()
+    }
+
+    @Test
+    fun serviceTickAppliesEqualPowerDeckRampOnceAndHandsOffAtFullBaseVolume() {
+        // #174: the service tick must let the dual-deck ramp own the cosine
+        // fade; writing it on the busy bus as well squared the ramp (0.5/0.5
+        // at midpoint) and left the incoming deck near-silent at handoff.
+        app.getSharedPreferences("tsf.store.v1", Context.MODE_PRIVATE)
+            .edit()
+            .putString(CROSSFADE_KEY, "4")
+            .commit()
+        val service = Robolectric.buildService(PlaybackService::class.java).create().get()
+        val engine = PlaybackEngineGraph.engine!!
+        val stack = PlaybackEngineGraph.volumeStack!!
+        val logic = privateField(service, "logic") as PlaybackServiceLogic
+        runBlocking { engine.setQueue(listOf(localTrack("a"), localTrack("b")), 0) }
+        stack.crossfade.loadPersisted(4)
+        val playerA = privateField(engine, "playerA") as Player
+        val playerB = privateField(engine, "playerB") as Player
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        try {
+            scope.launch { logic.onTick(28_000L, 30_000L) }
+            awaitMain { privateField(engine, "fadeActive") as Boolean }
+            assertFalse(
+                "dual-deck surface must not also write the crossfade fade on the bus",
+                stack.bus.ownsFade(FadeOwner.CROSSFADE),
+            )
+            val base = engine.state.value.volume
+            val mid = cos(PI / 4)
+            assertEquals(base * mid, playerA.volume.toDouble(), 1e-4)
+            assertEquals(base * mid, playerB.volume.toDouble(), 1e-4)
+            assertEquals(
+                base * base,
+                playerA.volume.toDouble().pow(2) + playerB.volume.toDouble().pow(2),
+                1e-5,
+            )
+
+            scope.launch { logic.onTick(29_600L, 30_000L) }
+            val p9 = 0.9 * PI / 2
+            awaitMain { abs(playerB.volume - (base * sin(p9)).toFloat()) < 1e-3f }
+            assertEquals(base * cos(p9), playerA.volume.toDouble(), 1e-4)
+            assertEquals(base * sin(p9), playerB.volume.toDouble(), 1e-4)
+            assertFalse(stack.bus.ownsFade(FadeOwner.CROSSFADE))
+
+            privateMethod(engine, "handleActiveEnded").invoke(engine)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            assertEquals("b", engine.state.value.activeId)
+            assertEquals(base, playerB.volume.toDouble(), 1e-4)
+            assertEquals(0.0, playerA.volume.toDouble(), 1e-4)
+        } finally {
+            scope.cancel()
+            service.onDestroy()
+        }
     }
 }

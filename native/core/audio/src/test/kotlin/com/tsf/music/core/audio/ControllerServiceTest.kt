@@ -544,6 +544,46 @@ class ControllerServiceTest {
     }
 
     @Test
+    fun `smart shuffle healing keeps a pinned playNext row ahead of fresh recommendations`() = runBlocking {
+        val world = AudioWorld()
+        val controller = world.controller
+        val base = listOf(
+            testTrack("b0", streamUrl = "https://cdn/b0"),
+            testTrack("b1", streamUrl = "https://cdn/b1"),
+            testTrack("b2", streamUrl = "https://cdn/b2"),
+        )
+        val recA = testTrack("recA", streamUrl = "https://cdn/recA")
+        val recB = testTrack("recB", streamUrl = "https://cdn/recB")
+        val healA = testTrack("healA", streamUrl = "https://cdn/healA")
+        val healB = testTrack("healB", streamUrl = "https://cdn/healB")
+        val pick = testTrack("pick", streamUrl = "https://cdn/pick")
+        assertEquals(3, controller.playQueue(base, 0))
+        world.mindbeat.shuffleRecsImpl = { _, _ -> listOf(recA, recB) }
+        controller.setSmartShuffle(true)
+        assertEquals(listOf("b0", "recA", "b1", "recB", "b2"), world.engine.queue.map { it.id })
+
+        // Skip a recommended row while the user has pinned a playNext pick.
+        world.engine.activeIndex = 1
+        assertTrue(world.engine.getActiveTrack()?.isRecommended == true)
+        assertTrue(controller.playNext(pick))
+        assertEquals(listOf("b0", "recA", "pick", "b1", "recB", "b2"), world.engine.queue.map { it.id })
+        world.mindbeat.shuffleRecsImpl = { _, _ -> listOf(healA, healB) }
+        controller.next()
+
+        assertEquals("pick", world.engine.getActiveTrack()?.id, "playNext pick must remain the next active row")
+        assertEquals(2, world.engine.activeIndex)
+        assertEquals(1, world.engine.skipNextCalls)
+        assertEquals(
+            listOf("b0", "recA", "pick", "healA", "b1", "healB", "b2"),
+            world.engine.queue.map { it.id },
+        )
+        assertEquals(
+            listOf("recA", "healA", "healB"),
+            world.engine.queue.filter { it.isRecommended }.map { it.id },
+        )
+    }
+
+    @Test
     fun `D9 repeat cycle prev threshold and seek ledger order`() = runBlocking {
         val world = AudioWorld()
         val controller = world.controller
@@ -864,7 +904,9 @@ class ControllerServiceTest {
         assertEquals(t1 to "user_queue", world.mindbeat.startedTracks.last())
         assertEquals(listOf(97_000L), world.mindbeat.heartbeats)
         assertEquals(listOf(Triple(97_000L, 100_000L, 4)), world.surface.advances)
-        assertTrue(world.bus.ownsFade(FadeOwner.CROSSFADE))
+        // #174: a dual-deck surface owns the equal-power ramp; the bus keeps
+        // only the base product so the cosine fade is never stacked twice.
+        assertFalse(world.bus.ownsFade(FadeOwner.CROSSFADE))
         assertTrue(world.prewarm.prewarmSize() > 0)
         assertTrue(world.imagePrewarmed.isNotEmpty())
         assertEquals(listOf(0.97), service.radioListenRatiosSnapshot())

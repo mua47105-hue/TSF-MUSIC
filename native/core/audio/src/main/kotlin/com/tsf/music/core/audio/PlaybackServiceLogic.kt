@@ -236,8 +236,16 @@ class PlaybackServiceLogic(
                 }
             }
             try {
-                crossfade.tick(positionMs / 1000.0, durationMs / 1000.0)
-                crossfadeSurface?.advanceCrossfade(positionMs, durationMs, crossfade.seconds)
+                // #174: the Media3 dual-deck surface owns the equal-power
+                // per-deck ramp; the bus must carry only the base product so
+                // the cosine fade is never applied twice.
+                val surface = crossfadeSurface
+                crossfade.tick(
+                    positionMs / 1000.0,
+                    durationMs / 1000.0,
+                    applyBusFade = surface == null,
+                )
+                surface?.advanceCrossfade(positionMs, durationMs, crossfade.seconds)
             } catch (t: Throwable) {
                 rethrowCancellation(t)
                 Unit
