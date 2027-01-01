@@ -1,5 +1,6 @@
 package com.tsf.music
 
+import android.content.Context
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -10,11 +11,12 @@ import com.tsf.music.core.network.NetworkRuntime
 import com.tsf.music.feature.core.OnboardingSpec
 import com.tsf.music.feature.core.PulseTestTags
 import com.tsf.music.feature.core.WhatsNewSpec
-import org.junit.After
+import java.io.File
 import org.junit.Assert.assertTrue
-import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.ExternalResource
+import org.junit.rules.RuleChain
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
@@ -35,26 +37,41 @@ import org.robolectric.annotation.Config
 @Config(sdk = [33], qualifiers = "w400dp-h1400dp-mdpi")
 class TsfSystemBackRoutingTest {
 
-    @get:Rule
-    val compose = createAndroidComposeRule<MainActivity>()
-
     private val app get() = RuntimeEnvironment.getApplication()
 
-    @Before
-    fun setUp() {
-        TsfContainer.resetForTests()
-        NetworkRuntime.fetchImpl = FetchFn { _, _, _ -> FetchResponse(200, "{}") }
-        val runtime = TsfContainer.init(app)
-        runtime.store.putRaw(OnboardingSpec.DONE_KEY, "1")
-        runtime.store.putRaw(WhatsNewSpec.SEEN_KEY, "1")
-        runtime.store.putRaw(WhatsNewSpec.DISMISSED_KEY, "1")
-        runtime.store.putRaw("${StoreTrustKV.PREFIX}onboardingDone", "true")
+    // #172: seed persisted state and initialize the container BEFORE the
+    // Activity is created; createAndroidComposeRule launches MainActivity
+    // before any @Before method would run and previously raced container boot.
+    private val bootRule = object : ExternalResource() {
+        override fun before() {
+            NetworkRuntime.resetForTests()
+            NetworkRuntime.fetchImpl = FetchFn { _, _, _ -> FetchResponse(200, "{}") }
+            TsfContainer.resetForTests()
+            val prefs = app.getSharedPreferences("tsf.store.v1", Context.MODE_PRIVATE)
+            prefs.edit().clear().commit()
+            prefs.edit()
+                .putString(OnboardingSpec.DONE_KEY, "1")
+                .putString(WhatsNewSpec.SEEN_KEY, "1")
+                .putString(WhatsNewSpec.DISMISSED_KEY, "1")
+                .putString("${StoreTrustKV.PREFIX}onboardingDone", "true")
+                .commit()
+            listOf("appcontent.db", "mindbeat.db", "mindbeat.db-wal", "mindbeat.db-shm").forEach {
+                File(app.filesDir, it).delete()
+            }
+            TsfContainer.init(app)
+        }
+
+        override fun after() {
+            NetworkRuntime.fetchImpl = null
+            NetworkRuntime.resetForTests()
+            TsfContainer.resetForTests()
+        }
     }
 
-    @After
-    fun tearDown() {
-        TsfContainer.resetForTests()
-    }
+    private val compose = createAndroidComposeRule<MainActivity>()
+
+    @get:Rule
+    val chain: RuleChain = RuleChain.outerRule(bootRule).around(compose)
 
     private fun pressSystemBack() {
         compose.runOnUiThread {

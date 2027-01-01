@@ -70,6 +70,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 
 /**
@@ -153,6 +154,21 @@ class MainThreadIoTest {
         TsfContainer.keyValueStoreFactory = { kv }
         val runtime = TsfContainer.init(app)
         return kv to runtime
+    }
+
+    /**
+     * #126: the graph's boot chain resumes on the paused Robolectric main
+     * looper and reads the library store; drain it before the test locks the
+     * same store from its own runBlocking block.
+     */
+    private fun awaitAudioBoot(graph: TsfAudioGraph, timeoutMs: Long = 15_000L) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (graph.bootJob.isActive && System.currentTimeMillis() < deadline) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(10L)
+        }
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        assertTrue("audio boot did not complete within ${timeoutMs}ms", graph.bootJob.isCompleted)
     }
 
     private fun warmedTrack(id: String = "warm-track-1"): Track = Track(
@@ -599,6 +615,7 @@ class MainThreadIoTest {
         assertTrue(repository.hasWarmedCacheForTests())
 
         val graph = TsfContainer.audioGraph()
+        awaitAudioBoot(graph)
         val libraryField = PlaybackController::class.java
             .getDeclaredField("library")
             .apply { isAccessible = true }
