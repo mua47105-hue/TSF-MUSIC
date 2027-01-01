@@ -3,6 +3,7 @@ package com.tsf.music
 import android.content.Context
 import android.os.Looper
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import com.tsf.music.core.audio.FocusPhase
@@ -429,6 +430,13 @@ class TsfHapticsIntegrationTest {
         awaitCompose { sink.specs.any { it == success } }
         assertEquals(1, sink.specs.count { it == success })
 
+        // #169: the crate haptic fires inside hydrateHome, before the refresh
+        // coroutine finishes and clears homeRefreshing. Await the REFRESH label
+        // (rendered only after the finally block) so the second click is not
+        // dropped by the in-flight guard under load.
+        awaitCompose {
+            compose.onAllNodesWithText("REFRESH").fetchSemanticsNodes().isNotEmpty()
+        }
         compose.onNodeWithTag("home-refresh").performClick()
         awaitCompose { sink.specs.count { it == success } >= 2 }
         assertEquals(2, sink.specs.count { it == success })
