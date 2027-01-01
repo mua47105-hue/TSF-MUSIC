@@ -910,7 +910,7 @@ fun TsfApp(
                     scope.launch {
                         try {
                             withContext(Dispatchers.IO) { store.setDataSaver(enabled) }
-                            NetworkRuntime.dataSaverActive = enabled
+                            NetworkRuntime.hydrateDataSaver(enabled)
                         } catch (c: CancellationException) {
                             throw c
                         } catch (t: Throwable) {

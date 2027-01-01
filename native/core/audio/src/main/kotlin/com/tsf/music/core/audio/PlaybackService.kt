@@ -20,6 +20,7 @@ import com.tsf.music.core.network.refreshStreamUrl
 import com.tsf.music.core.network.resolveStreamUrl
 import com.tsf.music.core.network.ytRefreshStream
 import com.tsf.music.core.network.ytStreamUrlForTrack
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -70,6 +71,19 @@ internal fun parseStoredBoolean(value: Any?, fallback: Boolean): Boolean =
 
 internal fun SharedPreferences.tsfBooleanValue(key: String, fallback: Boolean): Boolean =
     parseStoredBoolean(all[key], fallback)
+
+/** Persisted Data Saver key shared with `:core:database` `StoreKeys.DATA_SAVER`. */
+internal const val DATA_SAVER_KEY: String = "tsf.dataSaver.v1"
+
+/**
+ * #171: hydrate the process-wide Data Saver cache from the persisted raw KV
+ * off-Main. Headless service boots do not run `TsfContainer.init`, so the
+ * service must restore the user's persisted gate itself.
+ */
+suspend fun hydrateDataSaverCache(kv: RawKeyValueStore) {
+    val raw = kv.getRaw(DATA_SAVER_KEY)
+    NetworkRuntime.completeDataSaverHydration(parseStoredBoolean(raw, false))
+}
 
 /**
  * Real network ladder adapter over `:core:network` (D5/D18): Saavn sync
@@ -214,6 +228,7 @@ class PlaybackService : MediaSessionService() {
     private lateinit var prewarm: PrewarmManager
     private lateinit var imagePrewarm: ImagePrewarmManager
     private lateinit var bus: VolumeBus
+    private lateinit var dataSaverHydration: CompletableDeferred<Unit>
 
     /** True when this service adopted the app graph's shared engine (#37). */
     private var adoptedEngine: Boolean = false
@@ -261,6 +276,26 @@ class PlaybackService : MediaSessionService() {
 
         val prefs = app.getSharedPreferences("tsf.store.v1", Context.MODE_PRIVATE)
         rawKv = PrefsRawKeyValueStore(prefs)
+        // #171: a headless service boot never runs TsfContainer.init, so the
+        // process-wide Data Saver cache would stay at its default false and
+        // ignore the user's persisted setting. Hydrate it off-Main; until the
+        // read settles (or if the app already hydrated it) keep the gate
+        // conservatively closed so a cellular boot can never leak prewarm or
+        // 320-quality resolution.
+        NetworkRuntime.beginDataSaverHydration()
+        val hydration = CompletableDeferred<Unit>()
+        dataSaverHydration = hydration
+        val hydrationJob = prewarmScope.launch {
+            try {
+                hydrateDataSaverCache(rawKv)
+            } catch (t: Throwable) {
+                rethrowCancellation(t)
+                NetworkRuntime.bestEffortFailure("audio.service.dataSaverHydrate", t)
+            } finally {
+                hydration.complete(Unit)
+            }
+        }
+        hydrationJob.invokeOnCompletion { hydration.complete(Unit) }
         val library = KvPlaybackLibraryStore(rawKv)
         val resolver = NetworkPlaybackResolver()
         val downloadIndex = PrefsDownloadIndex(prefs)
@@ -322,6 +357,7 @@ class PlaybackService : MediaSessionService() {
             replayGainDsp = engine,
             crossfadeSurface = engine,
             appState = { currentAppState },
+            awaitHeadlessBoot = { dataSaverHydration.await() },
         )
 
         // #37 — service handlers join the shared event hub instead of

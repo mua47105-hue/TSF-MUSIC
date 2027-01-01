@@ -34,6 +34,7 @@ class PlaybackServiceLogic(
     private val replayGainDsp: ReplayGainDsp? = null,
     private val crossfadeSurface: CrossfadeSurface? = null,
     private val appState: () -> String = { "background" },
+    private val awaitHeadlessBoot: suspend () -> Unit = {},
 ) {
     private var headlessInitDone: Boolean = false
     var headlessInitCalls: Int = 0
@@ -49,6 +50,7 @@ class PlaybackServiceLogic(
 
     /** Headless persisted prefs: lazy, idempotent, catch-swallowed. */
     suspend fun initHeadless() {
+        awaitHeadlessBoot()
         if (headlessInitDone) return
         headlessInitDone = true
         headlessInitCalls += 1

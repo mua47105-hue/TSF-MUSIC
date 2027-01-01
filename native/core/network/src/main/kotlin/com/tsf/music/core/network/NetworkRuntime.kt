@@ -28,6 +28,38 @@ object NetworkRuntime {
     @Volatile var now: () -> Long = { System.currentTimeMillis() }
     /** Audio-quality gate (src/player/audioQuality.ts dataSaverActive). */
     @Volatile var dataSaverActive: Boolean = false
+    /** True once [dataSaverActive] has been hydrated from persisted storage (#171). */
+    @Volatile var dataSaverHydrated: Boolean = false
+        private set
+
+    /** Publish the persisted Data Saver value read off-Main (#171). */
+    @Synchronized
+    fun hydrateDataSaver(active: Boolean) {
+        dataSaverActive = active
+        dataSaverHydrated = true
+    }
+
+    /**
+     * #171: conservative headless-boot gate. Until the persisted read lands,
+     * assume Data Saver is on so a service-first boot cannot leak cellular
+     * prewarm or 320-resolution URLs.
+     */
+    @Synchronized
+    fun beginDataSaverHydration() {
+        if (!dataSaverHydrated) dataSaverActive = true
+    }
+
+    /**
+     * Publish an async headless hydration unless a newer container/UI
+     * hydration already won the race; a late boot read must not overwrite the
+     * user's live setting.
+     */
+    @Synchronized
+    fun completeDataSaverHydration(active: Boolean) {
+        if (dataSaverHydrated) return
+        dataSaverActive = active
+        dataSaverHydrated = true
+    }
     /** Persistent KV for the parsed YT cipher program (A29–A32). The app
      *  wires its DataStore-backed store here; tests inject in-memory deps. */
     @Volatile var cipherCacheDeps: CipherCacheDeps? = null
@@ -55,6 +87,7 @@ object NetworkRuntime {
 
     fun nowMs(): Long = now()
 
+    @Synchronized
     fun resetForTests() {
         saavnApi = "https://www.jiosaavn.com/api.php"
         itunesSearch = "https://itunes.apple.com/search"
@@ -65,6 +98,7 @@ object NetworkRuntime {
         fetchImpl = null
         now = { System.currentTimeMillis() }
         dataSaverActive = false
+        dataSaverHydrated = false
         cipherCacheDeps = null
         onBestEffortFailure = null
     }

@@ -128,7 +128,7 @@ object TsfContainer {
         // changes (Wi-Fi <-> cellular <-> offline) instead of freezing the
         // boot-time snapshot; probe failures are observable, never thrown.
         installNetworkCallback(manager)
-        NetworkRuntime.dataSaverActive = store.getDataSaver()
+        NetworkRuntime.hydrateDataSaver(store.getDataSaver())
         // #32: assemble the real MINDBEAT graph at app boot so both the UI
         // audio graph and the background PlaybackService resolve the same
         // SQLite ledger + persistent trust/profile runtime.
