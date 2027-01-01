@@ -267,7 +267,9 @@ class PlaybackService : MediaSessionService() {
 
         prewarm = PrewarmManager(
             defaultResolver = networkPrewarmResolver(resolver),
-            dataSaverActive = { prefs.tsfBooleanValue("tsf.dataSaver.v1", false) },
+            // #126: share the in-memory cache hydrated off-Main at boot; the
+            // service tick loop must not hit SharedPreferences on Main.
+            dataSaverActive = { NetworkRuntime.dataSaverActive },
             networkKind = { freshNetworkKind() },
             rangeFetcher = HttpRangeFetcher,
             scope = prewarmScope,
@@ -280,7 +282,7 @@ class PlaybackService : MediaSessionService() {
             fresh = { freshNetworkKind() },
         )
         imagePrewarm = ImagePrewarmManager(
-            dataSaverActive = { prefs.tsfBooleanValue("tsf.dataSaver.v1", false) },
+            dataSaverActive = { NetworkRuntime.dataSaverActive },
             networkState = networkState,
             prefetcher = HttpImagePrefetcher,
             scope = prewarmScope,
