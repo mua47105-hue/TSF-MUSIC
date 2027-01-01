@@ -3,9 +3,13 @@ package com.tsf.music
 import com.tsf.music.core.database.TsfStore
 import com.tsf.music.core.model.Track
 import com.tsf.music.core.network.NetworkRuntime
+import com.tsf.music.core.network.fetchPlainLyrics
 import com.tsf.music.core.network.fetchSyncedLyrics
+import com.tsf.music.feature.core.PlayerTrackLyrics
 import com.tsf.music.feature.core.PulseOverlayStorage
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 
 /** #45 production ledger adapter: durable KV writes over the app-owned [TsfStore]. */
 internal class StoreOverlayLedger(
@@ -33,4 +37,33 @@ internal suspend fun loadSyncedLyricsForTrack(track: Track): String? {
         return null
     }
     return fetched?.takeIf { it.isNotBlank() }
+}
+
+/**
+ * #119 — one LRCLIB resolution for the Player lyrics card. Both shapes are
+ * requested through the shared `:core:network` cache (in-flight dedupe keeps
+ * this to one HTTP call per row); neither shape ever throws.
+ */
+internal suspend fun loadTrackLyricsForTrack(track: Track): PlayerTrackLyrics = coroutineScope {
+    val plain = async {
+        try {
+            fetchPlainLyrics(track.title, track.artist)?.takeIf { it.isNotBlank() }
+        } catch (c: CancellationException) {
+            throw c
+        } catch (t: Throwable) {
+            NetworkRuntime.bestEffortFailure("app.lyrics.plain", t)
+            null
+        }
+    }
+    val synced = async {
+        try {
+            fetchSyncedLyrics(track.title, track.artist)?.takeIf { it.isNotBlank() }
+        } catch (c: CancellationException) {
+            throw c
+        } catch (t: Throwable) {
+            NetworkRuntime.bestEffortFailure("app.lyrics.synced", t)
+            null
+        }
+    }
+    PlayerTrackLyrics(plainLyrics = plain.await(), syncedLrc = synced.await())
 }

@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -53,6 +54,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -150,6 +152,10 @@ fun PlayerScreen(
     lyricsExcerpt: String? = null,
     syncedLines: List<LrcLine> = emptyList(),
     lyricMiss: Boolean = false,
+    /** #119: explicit in-flight fetch state so the card never fakes terminal copy. */
+    lyricsLoading: Boolean = false,
+    /** #119: tap on the honest-miss card re-fetches plain + synced shapes. */
+    onRetryLyrics: () -> Unit = {},
     story: String? = null,
     vibeLabel: String = "WARMING UP",
     vibeEnergy: Double = 0.0,
@@ -985,10 +991,23 @@ fun PlayerScreen(
                 var memOpen by remember(shown?.id) { mutableStateOf(false) }
                 var tagEditorOpen by remember(shown?.id) { mutableStateOf(false) }
                 var tagNote by remember(shown?.id) { mutableStateOf("") }
+                val canRetryLyrics = lyricMiss && lyricsExcerpt.isNullOrBlank() && syncedLines.isEmpty()
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 16.dp, bottom = 10.dp)
+                        .testTag(PulseTestTags.PLAYER_LYRICS_CARD)
+                        .pointerInput(canRetryLyrics) {
+                            if (canRetryLyrics) detectTapGestures { onRetryLyrics() }
+                        }
+                        .semantics {
+                            if (canRetryLyrics) {
+                                onClick(label = "retry lyrics") {
+                                    onRetryLyrics()
+                                    true
+                                }
+                            }
+                        }
                         .border(2.dp, PulseColors.ink)
                         .background(PulseColors.paper2)
                         .padding(13.dp),
@@ -1041,7 +1060,8 @@ fun PlayerScreen(
                             syncedLines.isNotEmpty() -> "SYNCED · TAP ANY LINE TO JUMP THERE"
                             !lyricsExcerpt.isNullOrBlank() -> "PLAIN LYRICS · ON DEVICE LOOKUP"
                             lyricMiss -> "NO LYRICS FILED · INSTRUMENTAL OR OFF-DESK — TAP TO RETRY"
-                            else -> "FETCHING FROM THE LYRICS DESK…"
+                            lyricsLoading -> "FETCHING FROM THE LYRICS DESK…"
+                            else -> "LYRICS · ON DEVICE LOOKUP"
                         },
                         size = 9.5.sp,
                         color = PulseColors.ink40,

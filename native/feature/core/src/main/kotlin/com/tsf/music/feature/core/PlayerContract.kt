@@ -88,6 +88,33 @@ data class PlayerUiState(
     val repeatOne: Boolean get() = repeatMode.isRepeatOne
 }
 
+/**
+ * #119 — raw LRCLIB payload pair for the active player track. Plain lyrics
+ * drive the 3-line excerpt; synced LRC drives the SingAlong card. Both null
+ * (or an LRC-stamp-only file with no timed lines) is the honest terminal
+ * miss that the Player card retries on tap.
+ */
+data class PlayerTrackLyrics(
+    val plainLyrics: String? = null,
+    val syncedLrc: String? = null,
+)
+
+private val LRC_LINE_PREFIX = Regex("^(?:\\s*\\[[^\\]]*\\])+\\s*")
+
+/**
+ * #119 — port of `src/screens/PlayerScreen.tsx` excerpt derivation: strip
+ * leading LRC stamps, drop blank and stamp-only lines, keep at most
+ * [maxLines] lines joined with newlines. Null when nothing remains.
+ */
+fun lyricsExcerptFromPlain(raw: String?, maxLines: Int = 3): String? {
+    if (raw.isNullOrBlank()) return null
+    val lines = raw.split(Regex("\\r?\\n"))
+        .map { it.replace(LRC_LINE_PREFIX, "").trim() }
+        .filter { it.isNotEmpty() && !it.startsWith("[") }
+    if (lines.isEmpty()) return null
+    return lines.take(maxLines.coerceAtLeast(0)).joinToString("\n").ifBlank { null }
+}
+
 interface PlayerController {
     val state: StateFlow<PlayerUiState>
 

@@ -593,6 +593,12 @@ fun PulseApp(
      * momentarily stale.
      */
     intelOffProvider: (() -> Boolean)? = null,
+    /**
+     * #119 host seam: real LRCLIB plain+synced lookup keyed by active track
+     * and retry attempt. Null keeps the deterministic preview/demo fallback
+     * (snippet + [syncedLyricsByTrack] map) for standalone shells/tests.
+     */
+    lyricsLoader: (suspend (Track) -> PlayerTrackLyrics)? = null,
 ) {
     val fallbackController = remember { InMemoryPlayerController() }
     val playerController = controller ?: fallbackController
@@ -1224,8 +1230,54 @@ fun PulseApp(
             playerVibe = playerController.sessionReadout()
         }
     }
-    val activeSyncedLines = remember(syncedLyricsByTrack, activeShown?.id) {
+    // #119: explicit fetch lifecycle keyed on (active track, retry attempt).
+    // The loader owns fetch + miss; retries clear the previous miss and
+    // re-run both plain and synced shapes through the host seam.
+    var lyricAttempt by remember { mutableIntStateOf(0) }
+    var loadedLyrics by remember { mutableStateOf<Pair<String, PlayerTrackLyrics>?>(null) }
+    var lyricMiss by remember { mutableStateOf(false) }
+    var lyricLoading by remember { mutableStateOf(false) }
+    val hasLyricsLoader = lyricsLoader != null
+    LaunchedEffect(activeShown?.id, lyricAttempt, hasLyricsLoader) {
+        val track = activeShown
+        val loader = lyricsLoader
+        loadedLyrics = null
+        lyricMiss = false
+        lyricLoading = false
+        if (track == null || loader == null) return@LaunchedEffect
+        lyricLoading = true
+        val fetched = try {
+            loader(track)
+        } catch (c: CancellationException) {
+            throw c
+        } catch (t: Throwable) {
+            NetworkRuntime.bestEffortFailure("player.lyrics.load", t)
+            PlayerTrackLyrics()
+        }
+        if (activeShown?.id != track.id) return@LaunchedEffect
+        loadedLyrics = track.id to fetched
+        val hasExcerpt = lyricsExcerptFromPlain(fetched.plainLyrics) != null
+        val hasSynced = parseLrc(fetched.syncedLrc).isNotEmpty()
+        lyricMiss = !hasExcerpt && !hasSynced
+        lyricLoading = false
+    }
+    val legacySyncedLines = remember(syncedLyricsByTrack, activeShown?.id) {
         parseLrc(syncedLyricsByTrack[activeShown?.id])
+    }
+    val activeSyncedLines = if (hasLyricsLoader) {
+        parseLrc(loadedLyrics?.takeIf { it.first == activeShown?.id }?.second?.syncedLrc)
+    } else {
+        legacySyncedLines
+    }
+    val shownLyricsExcerpt = if (hasLyricsLoader) {
+        lyricsExcerptFromPlain(loadedLyrics?.takeIf { it.first == activeShown?.id }?.second?.plainLyrics)
+    } else {
+        activeShown?.lyricsSnippet
+    }
+    val shownLyricMiss = if (hasLyricsLoader) {
+        lyricMiss && loadedLyrics?.first == activeShown?.id
+    } else {
+        activeShown?.hasLyrics == false
     }
     val activeMemories = remember(appRepository, activeShown?.id, memoriesVersion) {
         activeShown?.let { appRepository.memories(it) }.orEmpty()
@@ -1406,9 +1458,18 @@ fun PulseApp(
                             metaOverrideLens = metaOverrideLens,
                             onSaveMetaOverride = onSaveMetaOverride,
                             onResetMetaOverride = onResetMetaOverride,
-                            lyricsExcerpt = activeShown?.lyricsSnippet,
-                            lyricMiss = activeShown?.hasLyrics == false,
+                            lyricsExcerpt = shownLyricsExcerpt,
+                            lyricMiss = shownLyricMiss,
+                            lyricsLoading = hasLyricsLoader && (lyricLoading || (activeShown != null && loadedLyrics?.first != activeShown?.id && !shownLyricMiss)),
                             syncedLines = activeSyncedLines,
+                            onRetryLyrics = {
+                                if (hasLyricsLoader && activeShown != null) {
+                                    loadedLyrics = null
+                                    lyricMiss = false
+                                    lyricLoading = true
+                                    lyricAttempt += 1
+                                }
+                            },
                             intelOff = liveIntelOff,
                             onQueueSheetOpen = {
                                 liveIntelOff = intelOffProvider?.invoke() ?: intelOff

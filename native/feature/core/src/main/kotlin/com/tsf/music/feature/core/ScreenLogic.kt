@@ -29,6 +29,7 @@ object PulseTestTags {
     const val PLAYER_REPEAT_DOT = "player-repeat-dot"
     const val PROGRESS_BAR = "progress-bar"
     const val SONG_STORY_LINE = "song-story-line"
+    const val PLAYER_LYRICS_CARD = "player-lyrics-card"
     const val MEMORY_CHIP = "memory-chip"
     const val MEMORY_LIST = "memory-list"
     const val MEMORY_TAG_BTN = "memory-tag-btn"

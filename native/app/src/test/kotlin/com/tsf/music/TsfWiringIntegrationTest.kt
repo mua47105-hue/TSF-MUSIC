@@ -39,6 +39,7 @@ import com.tsf.music.feature.ai.encodeTasteDna
 import com.tsf.music.feature.core.OnboardingSpec
 import com.tsf.music.feature.core.PlayerController
 import com.tsf.music.feature.core.PlayerUiState
+import com.tsf.music.feature.core.PulseTestTags
 import com.tsf.music.feature.core.WhatsNewSpec
 import java.io.File
 import java.net.URLDecoder
@@ -552,6 +553,115 @@ class TsfWiringIntegrationTest {
         }
         compose.onNodeWithTag("singalong-scroll").assertExists()
         compose.onNodeWithText("second line").assertExists()
+    }
+
+    @Test
+    fun shippedPlayerFetchesPlainOnlyLyricsIntoThreeLineExcerpt() {
+        val app = RuntimeEnvironment.getApplication()
+        val runtime = TsfContainer.init(app)
+        markOverlaysDone(runtime)
+        NetworkRuntime.fetchImpl = FetchFn { url, _, _ ->
+            if (url.contains("lrclib.net")) {
+                fetchedLyrics.incrementAndGet()
+                FetchResponse(
+                    200,
+                    """[{"trackName":"Plain Song","artistName":"Plain Singer","plainLyrics":"[00:01.00]First plain line\n[00:02.00]Second plain line\n[00:03.00]Third plain line\n[00:04.00]Fourth plain line","syncedLyrics":""}]""",
+                )
+            } else {
+                FetchResponse(200, "{}")
+            }
+        }
+        val track = Track(
+            id = "plain-lyrics-1",
+            title = "Plain Song",
+            artist = "Plain Singer",
+            artwork = "",
+            duration = 210.0,
+            source = TrackSource.SAAVN,
+        )
+        val fake = RecordingController(
+            PlayerUiState(
+                queue = listOf(track),
+                active = track,
+                isPlaying = true,
+                positionMs = 1200L,
+                durationMs = 210_000L,
+            ),
+        )
+        compose.setContent { TsfApp(controllerOverride = fake) }
+        awaitCondition {
+            runCatching { compose.onNodeWithTag("mini-player").assertExists() }.isSuccess &&
+                fetchedLyrics.get() == 1
+        }
+        compose.onNodeWithTag("mini-player").performClick()
+        awaitCondition {
+            runCatching {
+                compose.onNodeWithText("First plain line\nSecond plain line\nThird plain line").assertExists()
+            }.isSuccess
+        }
+        compose.onNodeWithText("PLAIN LYRICS · ON DEVICE LOOKUP").assertExists()
+        compose.onNodeWithText("Fourth plain line", substring = true).assertDoesNotExist()
+        assertEquals(1, fetchedLyrics.get())
+    }
+
+    @Test
+    fun shippedPlayerMissingLyricsShowsHonestMissAndTapRetries() {
+        val app = RuntimeEnvironment.getApplication()
+        val runtime = TsfContainer.init(app)
+        markOverlaysDone(runtime)
+        val clock = AtomicLong(1_000_000L)
+        NetworkRuntime.now = { clock.get() }
+        NetworkRuntime.fetchImpl = FetchFn { url, _, _ ->
+            if (url.contains("lrclib.net")) {
+                fetchedLyrics.incrementAndGet()
+                FetchResponse(200, "[]")
+            } else {
+                FetchResponse(200, "{}")
+            }
+        }
+        val track = Track(
+            id = "missing-lyrics-1",
+            title = "No Words Track",
+            artist = "Silent Singer",
+            artwork = "",
+            duration = 210.0,
+            source = TrackSource.SAAVN,
+        )
+        val fake = RecordingController(
+            PlayerUiState(
+                queue = listOf(track),
+                active = track,
+                isPlaying = true,
+                positionMs = 1200L,
+                durationMs = 210_000L,
+            ),
+        )
+        compose.setContent { TsfApp(controllerOverride = fake) }
+        // LRCLIB's two-shot contract issues precise + free-form requests when
+        // the first returns no rows; both shapes still dedupe to one attempt.
+        awaitCondition {
+            runCatching { compose.onNodeWithTag("mini-player").assertExists() }.isSuccess &&
+                fetchedLyrics.get() >= 2
+        }
+        val firstAttemptCalls = fetchedLyrics.get()
+        assertEquals(2, firstAttemptCalls)
+        compose.onNodeWithTag("mini-player").performClick()
+        awaitCondition {
+            runCatching {
+                compose.onNodeWithText(
+                    "NO LYRICS FILED · INSTRUMENTAL OR OFF-DESK — TAP TO RETRY",
+                ).assertExists()
+            }.isSuccess
+        }
+        // The core LRCLIB null tombstone is 60s; retry after expiry must
+        // re-fetch both shapes instead of leaving the card dead.
+        clock.addAndGet(61_000L)
+        compose.onNodeWithTag(PulseTestTags.PLAYER_LYRICS_CARD).performClick()
+        awaitCondition { fetchedLyrics.get() >= 4 }
+        compose.onNodeWithText(
+            "NO LYRICS FILED · INSTRUMENTAL OR OFF-DESK — TAP TO RETRY",
+        ).assertExists()
+        assertEquals(4, fetchedLyrics.get())
     }
 
     @Test

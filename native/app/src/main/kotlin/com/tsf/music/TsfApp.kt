@@ -76,6 +76,7 @@ import com.tsf.music.feature.core.OnboardingSpec
 import com.tsf.music.feature.core.PagerHomeFeed
 import com.tsf.music.feature.core.PlayerController
 import com.tsf.music.feature.core.PlayerMetaEditResult
+import com.tsf.music.feature.core.PlayerTrackLyrics
 import com.tsf.music.feature.core.PulseApp
 import com.tsf.music.feature.core.SharedPreferencesOverlayStorage
 import kotlinx.coroutines.CancellationException
@@ -502,23 +503,35 @@ fun TsfApp(
     }
 
     val activeTrack = playerUiState.active ?: playerUiState.optimistic
-    LaunchedEffect(activeTrack?.id) {
-        val track = activeTrack ?: return@LaunchedEffect
-        if (syncedLyricsByTrack.containsKey(track.id)) return@LaunchedEffect
-        val lrc = loadSyncedLyricsForTrack(track)
-        if (!lrc.isNullOrBlank()) {
-            syncedLyricsByTrack = putSyncedLyricsBounded(syncedLyricsByTrack, track.id, lrc)
-            // C33 (#56): score fetched lyrics into the persisted LRU-1000
-            // cache off the main thread; failures never block SingAlong.
-            try {
-                withContext(Dispatchers.IO) {
-                    runtime.mindbeat.mindbeat.noteLyricsFetched(track.title, track.artist, lrc)
-                }
-            } catch (c: CancellationException) {
-                throw c
-            } catch (t: Throwable) {
-                NetworkRuntime.bestEffortFailure("app.lyrics.mood", t)
+    // #119: one LRCLIB resolution for both plain excerpt + synced LRC,
+    // keyed inside PulseApp on (active track, retry attempt). Retains the
+    // bounded UI map cap and C33 lyric-mood scoring off Main.
+    val trackLyricsLoader: suspend (Track) -> PlayerTrackLyrics = remember(runtime) {
+        { track ->
+            val loaded = loadTrackLyricsForTrack(track)
+            val lrc = loaded.syncedLrc
+            if (!lrc.isNullOrBlank()) {
+                syncedLyricsByTrack = putSyncedLyricsBounded(syncedLyricsByTrack, track.id, lrc)
             }
+            val plain = loaded.plainLyrics
+            if (!plain.isNullOrBlank() || !lrc.isNullOrBlank()) {
+                try {
+                    withContext(Dispatchers.IO) {
+                        val mindbeat = runtime.mindbeat.mindbeat
+                        if (!plain.isNullOrBlank()) {
+                            mindbeat.noteLyricsFetched(track.title, track.artist, plain)
+                        }
+                        if (!lrc.isNullOrBlank()) {
+                            mindbeat.noteLyricsFetched(track.title, track.artist, lrc)
+                        }
+                    }
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (t: Throwable) {
+                    NetworkRuntime.bestEffortFailure("app.lyrics.mood", t)
+                }
+            }
+            loaded
         }
     }
 
@@ -730,6 +743,7 @@ fun TsfApp(
                     }
                 },
                 syncedLyricsByTrack = syncedLyricsByTrack,
+                lyricsLoader = trackLyricsLoader,
                 onSingAlongVisible = { visible ->
                     runtime.mindbeat.mindbeat.noteSingAlongVisible(visible)
                 },
