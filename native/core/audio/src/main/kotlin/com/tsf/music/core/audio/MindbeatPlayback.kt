@@ -7,6 +7,12 @@ import com.tsf.music.core.mindbeat.loadFeatureTable
 import com.tsf.music.core.mindbeat.lookupBakedFeatures
 import com.tsf.music.core.model.SourceSurface
 import com.tsf.music.core.model.Track
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Playback → MINDBEAT seam. The production adapter below calls the real
@@ -175,6 +181,125 @@ class MindbeatPlaybackAdapter(
     override suspend fun saveSession(vibe: String, seedIds: List<String>, startedAt: Long, endedAt: Long) {
         mindbeat.saveSessionSnapshot(vibe, seedIds, startedAt, endedAt)
     }
+}
+
+/**
+ * #126: resolves the app-installed MINDBEAT provider off the Main looper.
+ * Android service lifecycle runs on Main, and building the real runtime opens
+ * `mindbeat.db` and executes schema/migration SQL synchronously. The provider
+ * is therefore invoked once on IO; suspend calls await that single result and
+ * `markPendingSkip()` (the only non-suspend hook) is applied on resolution.
+ */
+internal class OffMainPlaybackMindbeat(
+    scope: CoroutineScope,
+    private val resolve: () -> PlaybackMindbeat,
+) : PlaybackMindbeat {
+    private val ready = CompletableDeferred<PlaybackMindbeat>()
+    private val lock = Any()
+    private var target: PlaybackMindbeat? = null
+    private var pendingSkip: Boolean = false
+
+    init {
+        scope.launch {
+            try {
+                val built = withContext(Dispatchers.IO) { resolve() }
+                val skip = synchronized(lock) {
+                    target = built
+                    val pending = pendingSkip
+                    pendingSkip = false
+                    pending
+                }
+                if (skip) built.markPendingSkip()
+                ready.complete(built)
+            } catch (c: CancellationException) {
+                ready.completeExceptionally(c)
+                throw c
+            } catch (t: Throwable) {
+                ready.completeExceptionally(t)
+            }
+        }
+    }
+
+    private suspend fun delegate(): PlaybackMindbeat {
+        val built = ready.await()
+        val skip = synchronized(lock) {
+            val pending = pendingSkip
+            pendingSkip = false
+            pending
+        }
+        if (skip) built.markPendingSkip()
+        return built
+    }
+
+    override suspend fun init() = delegate().init()
+
+    override suspend fun warmHeavyTables() = delegate().warmHeavyTables()
+
+    override suspend fun appActive() = delegate().appActive()
+
+    override suspend fun appBackground() = delegate().appBackground()
+
+    override suspend fun trackStarted(track: Track, surface: String) =
+        delegate().trackStarted(track, surface)
+
+    override suspend fun trackFinished(skip: Boolean, cause: String) =
+        delegate().trackFinished(skip, cause)
+
+    override fun markPendingSkip() {
+        val direct = synchronized(lock) {
+            val built = target
+            if (built == null) {
+                pendingSkip = true
+                null
+            } else {
+                built
+            }
+        }
+        direct?.markPendingSkip()
+    }
+
+    override suspend fun seek(fromMs: Long, toMs: Long) = delegate().seek(fromMs, toMs)
+
+    override suspend fun liked(track: Track, surface: String) = delegate().liked(track, surface)
+
+    override suspend fun unliked(track: Track) = delegate().unliked(track)
+
+    override suspend fun queueAdded(track: Track, surface: String) =
+        delegate().queueAdded(track, surface)
+
+    override suspend fun queueRemoved(trackId: String, wasRecommended: Boolean) =
+        delegate().queueRemoved(trackId, wasRecommended)
+
+    override suspend fun heartbeat(positionMs: Long) = delegate().heartbeat(positionMs)
+
+    override suspend fun bakedEnergy(track: Track): Double? = delegate().bakedEnergy(track)
+
+    override suspend fun bakedLoudness(track: Track): Double? = delegate().bakedLoudness(track)
+
+    override suspend fun featuresEnergy(track: Track): Double = delegate().featuresEnergy(track)
+
+    override suspend fun shuffleRecs(upcoming: List<Track>, healFrom: Track?): List<Track> =
+        delegate().shuffleRecs(upcoming, healFrom)
+
+    override suspend fun recommendations(seeds: List<Track>, limit: Int): List<Track> =
+        delegate().recommendations(seeds, limit)
+
+    override suspend fun radio(seed: Track, count: Int): List<Track> = delegate().radio(seed, count)
+
+    override suspend fun legacyRadio(seed: Track, count: Int): List<Track> =
+        delegate().legacyRadio(seed, count)
+
+    override suspend fun stationEnded(count: Int, avgRatio: Double) =
+        delegate().stationEnded(count, avgRatio)
+
+    override suspend fun sessionVibe(): String = delegate().sessionVibe()
+
+    override suspend fun saveSession(
+        vibe: String,
+        seedIds: List<String>,
+        startedAt: Long,
+        endedAt: Long,
+    ) = delegate().saveSession(vibe, seedIds, startedAt, endedAt)
 }
 
 /** Production seam installed by the app process so PlaybackService resolves the real MINDBEAT graph (#32). */

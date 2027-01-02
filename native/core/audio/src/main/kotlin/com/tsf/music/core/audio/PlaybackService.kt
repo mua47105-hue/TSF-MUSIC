@@ -351,7 +351,9 @@ class PlaybackService : MediaSessionService() {
             bus = bus,
             crossfade = crossfade,
             rate = rate,
-            mindbeat = mindbeatProvider(app),
+            // #126: build the real MINDBEAT runtime off Main (headless boot
+            // opens mindbeat.db + schema SQL); suspend calls await it once.
+            mindbeat = OffMainPlaybackMindbeat(prewarmScope) { mindbeatProvider(app) },
             library = library,
             kv = rawKv,
             replayGainDsp = engine,
