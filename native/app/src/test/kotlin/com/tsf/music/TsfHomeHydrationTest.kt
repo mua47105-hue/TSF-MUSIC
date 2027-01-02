@@ -270,6 +270,7 @@ class TsfHomeHydrationTest {
 
         val albumPages = AtomicInteger(0)
         val firstAlbumGate = CompletableDeferred<Unit>()
+        val secondAlbumGate = CompletableDeferred<Unit>()
         NetworkRuntime.fetchImpl = FetchFn { url, _, _ ->
             calls += url
             when {
@@ -279,6 +280,11 @@ class TsfHomeHydrationTest {
                     // footer has settled so its layout change cannot interleave
                     // with scroll settling and trigger a second false→true footer reveal.
                     if (page == 1) firstAlbumGate.await()
+                    // A load in flight ignores a fresh footer reveal (the pager
+                    // busy latch). Hold page 2 so the test can observe the
+                    // loading state and wait for the batch to settle before it
+                    // scrolls away/back to request page 3.
+                    if (page == 2) secondAlbumGate.await()
                     if (page <= 8) {
                         val rows = (1..12).joinToString(",") { i ->
                             """{"id":"pager-$page-$i","title":"Pager Album $page $i","image":"https://cdn.test/p.jpg","subtitle":"Album","song_count":"5"}"""
@@ -314,7 +320,15 @@ class TsfHomeHydrationTest {
         compose.onNodeWithTag("home-feed").performScrollToNode(hasTestTag("home-refresh"))
         compose.waitForIdle()
         compose.onNodeWithTag("home-feed").performScrollToNode(hasTestTag("endless-feed-footer"))
-        awaitCondition("second pager album batch after scroll away/back") { albumPages.get() >= 2 }
+        awaitCondition("second pager album request in flight") { albumPages.get() >= 2 }
+        compose.waitForIdle()
+        awaitCondition("second pager album loading visible") {
+            runCatching { compose.onNodeWithTag("endless-feed-loading").assertExists() }.isSuccess
+        }
+        secondAlbumGate.complete(Unit)
+        awaitCondition("second pager album batch settled") {
+            runCatching { compose.onNodeWithTag("endless-feed-loading").assertDoesNotExist() }.isSuccess
+        }
         compose.waitForIdle()
         assertEquals("pager batches must not grow the editorial cache", editorialRaw, runtime.store.getRaw("tsf.homeFeedCache.v1"))
         val kept = runtime.store.getHomeFeedCache()!!
