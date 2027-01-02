@@ -19,6 +19,8 @@ import com.tsf.music.feature.core.PlayerUiState
 import com.tsf.music.feature.core.PlayerVibe
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -61,6 +63,9 @@ class TsfPlayerController(
     private var surpriseNoticeSeq = 0L
     private val autoplayOverride = MutableStateFlow<Boolean?>(null)
     private val unsubscribers = mutableListOf<() -> Unit>()
+    private val focusArmLock = Any()
+    private var focusArmJob: Job? = null
+    private var focusArmGeneration = 0L
 
     init {
         unsubscribers += sleep.subscribeSleepTimer { next ->
@@ -203,24 +208,77 @@ class TsfPlayerController(
         publish()
     }
 
-    override fun armFocus(minutes: Int) {
-        val wasPlaying = audio.state.value.isPlaying
-        focus.armFocus(minutes, wasPlaying = wasPlaying)
-        focusState = focus.getFocusState()
-        // TS PlayerScreen.armFocusSession: queue Mindbeat.focusPicks(active)
-        // first (baked energy <= 0.45, 12 picks, affinity pool + catalog
-        // fallback); the timer still arms if the kill switch/ledger yields none.
-        val active = audio.state.value.active
-        launchAudio("focus.playlist") {
-            val picks = mindbeat?.focusPicks(active).orEmpty()
-            if (picks.isNotEmpty()) {
-                audio.playQueue(picks, 0, surface = "ai_playlist")
-            }
+    private fun cancelPendingFocusArm() {
+        synchronized(focusArmLock) {
+            focusArmGeneration += 1
+            focusArmJob?.cancel()
+            focusArmJob = null
         }
-        publish()
+    }
+
+    private fun ensureFocusArmCurrent(generation: Long) {
+        if (!synchronized(focusArmLock) { focusArmGeneration == generation }) {
+            throw CancellationException("focus arm superseded")
+        }
+    }
+
+    override fun armFocus(minutes: Int) {
+        // TS PlayerScreen.armFocusSession (armingFocus ref): a second tap
+        // while picks resolve must never double-queue.
+        val active = audio.state.value.active
+        val wasPlaying = audio.state.value.isPlaying
+        synchronized(focusArmLock) {
+            if (focusArmJob?.isActive == true) return
+            val generation = ++focusArmGeneration
+            val job = scope.launch {
+                try {
+                    // TS queues Mindbeat.focusPicks(active) (baked energy
+                    // <= 0.45, 12 picks, affinity pool + catalog fallback)
+                    // and plays them BEFORE arming the timer; failures still
+                    // arm (honest, not blocking), cancellation does not.
+                    val picks = try {
+                        mindbeat?.focusPicks(active).orEmpty()
+                    } catch (c: CancellationException) {
+                        throw c
+                    } catch (t: Throwable) {
+                        NetworkRuntime.bestEffortFailure("app.player.focus.picks", t)
+                        emptyList()
+                    }
+                    ensureActive()
+                    ensureFocusArmCurrent(generation)
+                    if (picks.isNotEmpty()) {
+                        try {
+                            audio.playQueue(picks, 0, surface = "ai_playlist")
+                        } catch (c: CancellationException) {
+                            throw c
+                        } catch (t: Throwable) {
+                            NetworkRuntime.bestEffortFailure("app.player.focus.queue", t)
+                        }
+                    }
+                    ensureActive()
+                    ensureFocusArmCurrent(generation)
+                    focus.armFocus(minutes, wasPlaying = wasPlaying)
+                    focusState = focus.getFocusState()
+                    publish()
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (t: Throwable) {
+                    NetworkRuntime.bestEffortFailure("app.player.focus.arm", t)
+                } finally {
+                    synchronized(focusArmLock) {
+                        if (focusArmGeneration == generation) focusArmJob = null
+                    }
+                }
+            }
+            focusArmJob = job
+        }
     }
 
     override fun cancelFocus() {
+        // Cancelling/skipping while focus picks are still resolving must
+        // never start the focus playlist or arm the timer afterward
+        // (TS arms only after queueing; a cancel before that is final).
+        cancelPendingFocusArm()
         // TS PlayerScreen cancelFocus(isPlaying): resume only when the player
         // is currently playing at cancel time; arm-time state is never used.
         val resumePlayback = audio.state.value.isPlaying
@@ -228,6 +286,7 @@ class TsfPlayerController(
     }
 
     override fun skipFocusPhase() {
+        cancelPendingFocusArm()
         launchAudio("focus.skip") { focus.skipFocusPhase() }
     }
 

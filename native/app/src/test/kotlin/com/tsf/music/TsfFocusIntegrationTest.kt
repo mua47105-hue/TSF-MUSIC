@@ -27,6 +27,8 @@ import com.tsf.music.core.mindbeat.Mindbeat
 import com.tsf.music.core.model.Track
 import com.tsf.music.core.model.TrackSource
 import com.tsf.music.feature.core.PlayerFocusPhase
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -61,7 +63,11 @@ class TsfFocusIntegrationTest {
         val graph = TsfContainer.audioGraph()
         val controller = graph.player
 
-        controller.armFocus(15)
+        // #179: TsfPlayerController.armFocus now resolves Mindbeat focusPicks
+        // before arming (TS ordering). Drive the shipped FocusMode directly
+        // here so this fade/break/projection lock stays network-independent;
+        // the controller's async ordering is locked below with fake catalogs.
+        graph.focus.armFocus(15)
         val armed = controller.state.value
         assertEquals(PlayerFocusPhase.FOCUS, armed.focusPhase)
         assertEquals(15, armed.focusMinutes)
@@ -398,6 +404,210 @@ class TsfFocusIntegrationTest {
         assertEquals(PlayerFocusPhase.FOCUS, disabledHarness.second.state.value.focusPhase)
         assertTrue("disabled facade must not queue focus picks", disabledHarness.second.state.value.queue.isEmpty())
         assertFalse(disabledHarness.second.state.value.isPlaying)
+    }
+
+    @Test
+    fun armFocusResolvesAndQueuesPicksBeforeArmingWithReentryLatch() = runBlocking {
+        val rows = calmTracks()
+        val catalog = GatedCatalog(rows)
+        val mindbeat = Mindbeat(catalog = catalog, ledgerStore = MemoryLedgerStore())
+        mindbeat.init()
+        var fakeNow = 1_000_000L
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val harness = createFocusHarness(scope = scope, mindbeat = mindbeat, now = { fakeNow })
+        val controller = harness.controller
+
+        controller.armFocus(15)
+        assertNull("timer must not arm before focus picks resolve", controller.state.value.focusPhase)
+        assertNull(controller.state.value.focusEndAtMs)
+        assertTrue("no queue before picks resolve", controller.state.value.queue.isEmpty())
+        assertEquals(1, catalog.searchCalls.get())
+
+        // A second tap while resolving is ignored (TS armingFocus latch).
+        controller.armFocus(25)
+        assertEquals("re-entry must not double-query", 1, catalog.searchCalls.get())
+
+        // Elapsed pick-resolution time must not shorten the countdown.
+        fakeNow = 1_006_000L
+        catalog.gate.complete(Unit)
+        val armed = controller.state.value
+        assertEquals(PlayerFocusPhase.FOCUS, armed.focusPhase)
+        assertEquals(15, armed.focusMinutes)
+        assertEquals(fakeNow + 15L * 60_000L, armed.focusEndAtMs)
+        assertEquals(rows.map { it.id }, armed.queue.map { it.id })
+        assertTrue("focus picks must play on ai_playlist", armed.isPlaying)
+        assertEquals(1, catalog.searchCalls.get())
+    }
+
+    @Test
+    fun cancelFocusDuringPickResolutionSuppressesPendingQueueAndArm() = runBlocking {
+        val catalog = GatedCatalog(calmTracks())
+        val mindbeat = Mindbeat(catalog = catalog, ledgerStore = MemoryLedgerStore())
+        mindbeat.init()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val harness = createFocusHarness(scope = scope, mindbeat = mindbeat)
+        val controller = harness.controller
+        val original = Track(
+            id = "orig-1",
+            title = "Original Song",
+            artist = "Original Artist",
+            artwork = "",
+            duration = 180.0,
+            source = TrackSource.SAAVN,
+            localUri = "file:///orig-1.mp3",
+        )
+        controller.playQueue(listOf(original), 0)
+        assertTrue(controller.state.value.isPlaying)
+        val playCallsBeforeArm = harness.engine.playCalls
+
+        controller.armFocus(15)
+        assertNull(controller.state.value.focusPhase)
+        controller.cancelFocus()
+        catalog.gate.complete(Unit)
+
+        assertNull("cancel mid-fetch must not arm the timer", controller.state.value.focusPhase)
+        assertNull(controller.state.value.focusEndAtMs)
+        assertEquals("original playback queue must stay untouched", listOf("orig-1"), controller.state.value.queue.map { it.id })
+        assertEquals("orig-1", controller.state.value.active?.id)
+        assertTrue("original playback keeps playing", controller.state.value.isPlaying)
+        assertEquals("cancel mid-fetch must not toggle playback", playCallsBeforeArm, harness.engine.playCalls)
+    }
+
+    @Test
+    fun skipFocusPhaseDuringPickResolutionSuppressesPendingQueueAndArm() = runBlocking {
+        val catalog = GatedCatalog(calmTracks())
+        val mindbeat = Mindbeat(catalog = catalog, ledgerStore = MemoryLedgerStore())
+        mindbeat.init()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val harness = createFocusHarness(scope = scope, mindbeat = mindbeat)
+        val controller = harness.controller
+        val original = Track(
+            id = "orig-1",
+            title = "Original Song",
+            artist = "Original Artist",
+            artwork = "",
+            duration = 180.0,
+            source = TrackSource.SAAVN,
+            localUri = "file:///orig-1.mp3",
+        )
+        controller.playQueue(listOf(original), 0)
+        assertTrue(controller.state.value.isPlaying)
+        val playCallsBeforeArm = harness.engine.playCalls
+
+        controller.armFocus(15)
+        assertNull(controller.state.value.focusPhase)
+        controller.skipFocusPhase()
+        catalog.gate.complete(Unit)
+
+        assertNull("skip mid-fetch must not arm the timer", controller.state.value.focusPhase)
+        assertNull(controller.state.value.focusEndAtMs)
+        assertEquals("original playback queue must stay untouched", listOf("orig-1"), controller.state.value.queue.map { it.id })
+        assertEquals("orig-1", controller.state.value.active?.id)
+        assertTrue("original playback keeps playing", controller.state.value.isPlaying)
+        assertEquals("skip mid-fetch must not toggle playback", playCallsBeforeArm, harness.engine.playCalls)
+    }
+
+    private fun calmTracks(): List<Track> = listOf(
+        Track(
+            id = "calm-1",
+            title = "Calm Morning",
+            artist = "Calm Artist",
+            artwork = "",
+            duration = 180.0,
+            source = TrackSource.SAAVN,
+            localUri = "file:///calm-1.mp3",
+        ),
+        Track(
+            id = "calm-2",
+            title = "Calm Evening",
+            artist = "Calm Artist",
+            artwork = "",
+            duration = 180.0,
+            source = TrackSource.SAAVN,
+            localUri = "file:///calm-2.mp3",
+        ),
+    )
+
+    private class GatedCatalog(private val rows: List<Track>) : CatalogApi {
+        val gate = CompletableDeferred<Unit>()
+        val searchCalls = AtomicInteger(0)
+
+        override suspend fun search(query: String, limit: Int): List<Track> {
+            searchCalls.incrementAndGet()
+            gate.await()
+            return rows.take(limit)
+        }
+
+        override suspend fun artistTracks(artist: String, limit: Int): List<Track> = emptyList()
+
+        override suspend fun trending(limit: Int): List<Track> = emptyList()
+    }
+
+    private class FocusHarness(
+        val controller: TsfPlayerController,
+        val engine: FocusFakeEngine,
+    )
+
+    private fun createFocusHarness(
+        scope: CoroutineScope,
+        mindbeat: Mindbeat? = null,
+        now: () -> Long = { 1_000_000L },
+    ): FocusHarness {
+        val engine = FocusFakeEngine()
+        val kv = MemoryRawKeyValueStore()
+        val library = KvPlaybackLibraryStore(kv)
+        val resolver = NetworkPlaybackResolver(
+            fetchSongById = { null },
+            resolveSyncUrl = { null },
+        )
+        val prewarm = PrewarmManager()
+        val imagePrewarm = ImagePrewarmManager()
+        val builder = PlayableBuilder(resolver, prewarm, MemoryDownloadIndex())
+        val deps = object : QueuePersistenceDeps {
+            override suspend fun getRaw(key: String): String? = kv.getRaw(key)
+            override suspend fun setRaw(key: String, value: String) = kv.setRaw(key, value)
+            override fun now(): Long = now()
+        }
+        val bus = VolumeBus()
+        val smartVolume = SmartVolumeController(bus = bus)
+        val crossfade = CrossfadeEngine(bus = bus)
+        val rate = PlaybackRateController(store = kv)
+        val audio = PlaybackController(
+            engine = engine,
+            builder = builder,
+            prewarm = prewarm,
+            imagePrewarm = imagePrewarm,
+            library = library,
+            mindbeat = NullPlaybackMindbeat,
+            queueSaver = QueueSaver(deps, scope),
+            queueDeps = deps,
+            bus = bus,
+            smartVolume = smartVolume,
+            crossfade = crossfade,
+            rate = rate,
+            platform = ControllerPlatform(apiLevel = 34),
+            scope = scope,
+        )
+        val focus = createShippedFocusMode(
+            bus = bus,
+            pause = { if (audio.state.value.isPlaying) audio.togglePlay() },
+            play = { if (!audio.state.value.isPlaying) audio.togglePlay() },
+            hapticPulse = {},
+            scope = scope,
+            now = now,
+        )
+        val controller = TsfPlayerController(
+            audio = audio,
+            sleep = SleepTimer(bus = bus, pause = {}, scope = scope),
+            focus = focus,
+            smartVolume = smartVolume,
+            crossfade = crossfade,
+            rate = rate,
+            library = library,
+            scope = scope,
+            mindbeat = mindbeat,
+        )
+        return FocusHarness(controller, engine)
     }
 
     private class FocusFakeEngine : PlaybackEngine {
